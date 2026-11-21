@@ -54,6 +54,21 @@ int main() {
         const std::size_t at = find(w, FNegate, 32);
         CHECK(at != 0 && w[at] == ((4u << 16) | FNegate) && w[at + 1] == 1 && w[at + 3] == 20);
     }
+    {   // fneg2: the bits of a value that is not a float get a bitcast first; the id bound grows by one
+        Words w = module(0x80000000u, false, false);
+        const std::size_t n = w.size();
+        CHECK(Mask("fneg2") == kFneg2);
+        CHECK(Apply(w, kFneg2));
+        CHECK(w.size() == n + 4 && w[3] == 65);
+        const std::size_t at = find(w, FNegate, 32);
+        CHECK(at != 0 && w[at + 3] == 64);
+        CHECK(w[at - 4] == ((4u << 16) | Bitcast) && w[at - 3] == 1 && w[at - 2] == 64 && w[at - 1] == 30);
+        Words v = module(0x80000000u, true, true);   // (float-born bits: in place, as fneg)
+        const std::size_t m = v.size();
+        CHECK(Apply(v, kFneg2) && v.size() == m && v[3] == 64);
+        Words u = module(0x7fffffffu, false, false);
+        CHECK(!Apply(u, kFneg2));
+    }
     {   // another constant: left alone
         Words w = module(0x7fffffffu, true, false);
         CHECK(!Apply(w, kFneg));
