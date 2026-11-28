@@ -89,7 +89,7 @@ def main():
     assert "meter_zero_on()" in sb and "meter_hold_on()" in sb and "memory_is_meter(host->gpu_guest(gpu))" in sb, \
         "the bound does not need the zeroing, the hold and the meter's page"
     i_strict = inv.index("if (strict_bounded_for(size, gpu))")
-    i_unb = inv.index("wait_value(v);", i_strict)
+    i_unb = inv.index("wait_value(v, \"invalidate (strict)\");", i_strict)
     assert inv.index("wait_value_bounded(v)", i_strict) < i_unb and "} else {" in inv[i_strict:i_unb], \
         "the other ranges no longer take the unbounded wait"
     assert "(readback_strict_wanted(size) || readback_strict_slow(size)) && v > completed()" in inv, "the strict wait's condition changed"

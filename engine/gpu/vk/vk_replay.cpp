@@ -944,27 +944,27 @@ void wait_value(uint64_t v, const char* who = "wait_value") {
     wi.semaphoreCount = 1;
     wi.pSemaphores = &timeline;
     wi.pValues = &v;
+    int slot = -1;   // (the watch lists the waiters, with the net on or off)
+    for (int i = 0; i < kWaitNetSlots && slot < 0; i++) {
+        uint64_t zero = 0;
+        if (wn_slots[i].v.compare_exchange_strong(zero, v ? v : 1, std::memory_order_acq_rel)) slot = i;
+    }
+    if (slot >= 0) {
+        wn_slots[slot].since.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+        wn_slots[slot].tid.store((uint32_t)GetCurrentThreadId(), std::memory_order_relaxed);
+        wn_slots[slot].who.store(who, std::memory_order_release);
+    }
     if (!wait_net_on()) {
         vkWaitSemaphores(dev.device, &wi, UINT64_MAX);
     } else {
-        int slot = -1;
-        for (int i = 0; i < kWaitNetSlots && slot < 0; i++) {
-            uint64_t zero = 0;
-            if (wn_slots[i].v.compare_exchange_strong(zero, v ? v : 1, std::memory_order_acq_rel)) slot = i;
-        }
-        if (slot >= 0) {
-            wn_slots[slot].since.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
-            wn_slots[slot].tid.store((uint32_t)GetCurrentThreadId(), std::memory_order_relaxed);
-            wn_slots[slot].who.store(who, std::memory_order_release);
-        }
         for (;;) {
             const VkResult res = vkWaitSemaphores(dev.device, &wi, 250000000ull);
             if (res != VK_TIMEOUT) break;
             st_net_slices.fetch_add(1, std::memory_order_relaxed);
             wait_net_catch(v, who);
         }
-        if (slot >= 0) wn_slots[slot].v.store(0, std::memory_order_release);
     }
+    if (slot >= 0) wn_slots[slot].v.store(0, std::memory_order_release);
     (void)completed();   // (RX_VK_POOL_MIRROR: its staged write-backs applied)
 }
 bool wait_recorded_own(uint64_t f, uint64_t timeout_ns, int* ok);
