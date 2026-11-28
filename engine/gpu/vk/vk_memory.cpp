@@ -1059,6 +1059,9 @@ bool mem_diag_on();
 size_t nvn_pool_count();
 extern std::atomic<int64_t> dg_wb_pools, dg_wb_runs;
 extern std::atomic<int64_t> dg_excl_copies, dg_excl_copy_ns, dg_excl_copy_entries;
+extern std::atomic<int64_t> dg_cr_calls, dg_cr_ns, dg_ref_runs, dg_ref_ns, dg_ref_pools, dg_reb_runs, dg_reb_ns, dg_reb_rec_ns, dg_reb_merge_ns,
+    dg_reb_clip_ns, dg_reb_rec_n, dg_reb_gpu_n, dg_reb_imp_n, dg_reb_out_n;
+extern bool dg_refresh_ran;
 void mem_diag_report(double born_ms, double take_ms, double owned_ms, double loop_ms, double bump_ms, double free_ms, int64_t calls,
                      int64_t with_pages, int64_t pages, int64_t excl_skipped, int64_t in_capture, int64_t stamped, int64_t owned_sum);
 }
@@ -1138,7 +1141,7 @@ void memory_collect_written() {
         dg_born += dms(t0, t1), dg_take += dms(t1, t2), dg_free += dms(t5, t6);
         if (n > 0) dg_owned += dms(t2, t3), dg_loop += dms(t3, t4), dg_bump += dms(t4, t5), dg_with++;
         if (++dg_calls % 600 == 0) {
-            mem_diag_report(dg_born, dg_take, dg_owned, dg_loop, dg_bump, dg_free, dg_calls, dg_with, dg_pages, dg_skip, dg_incap, dg_stamped, dg_owned_n);
+            mem_diag_report(dg_born, dg_take, dg_owned, dg_loop, dg_bump, dg_free, 600, dg_with, dg_pages, dg_skip, dg_incap, dg_stamped, dg_owned_n);
             dg_born = dg_take = dg_owned = dg_loop = dg_bump = dg_free = 0;
             dg_with = dg_pages = dg_skip = dg_incap = dg_stamped = dg_owned_n = 0;
         }
@@ -1802,6 +1805,7 @@ void refresh_pool_ranges_locked() {   // (cap_ranges_mu held)
     const bool periodic = !reuse || expiry || cap_only_gpu();
     if (g == pool_cap_gen && (!reuse || built_once) && (!periodic || captures_made - pool_cap_built < 64)) return;   // (and every 64: the old ones out)
     built_once = true;
+    dg_refresh_ran = true;
     pool_cap_gen = g, pool_cap_built = captures_made;
     static std::vector<std::array<uint64_t, 2>> list(8192);
     const int n = host->gpu_pools(reinterpret_cast<uint64_t(*)[2]>(list.data()), (int)list.size());
@@ -2094,13 +2098,26 @@ std::vector<std::pair<uint64_t, uint64_t>> capture_union_locked() {
         // made it (until another pool is made over it). The host's counted list lost live pools: one bound for 46 s was in no
         // pool of it (a pool object finalized twice untracked a newer pool's entry: nvn_native.c), and a pool finalized after a
         // submission's capture may still be bound by its replay. A record stays: never left out while it can be bound
+        const bool dg = mem_diag_on();   // (DEGRADE4, RX_VK_MEM_DIAG: the parts of the rebuild timed)
+        const auto dg_a = dg ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         std::vector<std::pair<uint64_t, uint64_t>> gpu = all_pool_ranges;
+        const size_t live_n = gpu.size();
         nvn_pool_record_ranges(gpu);
+        const auto dg_b = dg ? std::chrono::steady_clock::now() : dg_a;
+        if (dg) dg_reb_rec_n.fetch_add((int64_t)gpu.size() - (int64_t)live_n, std::memory_order_relaxed), dg_reb_imp_n.fetch_add((int64_t)imp.size(), std::memory_order_relaxed);
         gpu = ranges_merged(std::move(gpu));
+        if (dg) dg_reb_gpu_n.fetch_add((int64_t)gpu.size(), std::memory_order_relaxed);
         std::vector<std::pair<uint64_t, uint64_t>> keep = gpu;
         keep.insert(keep.end(), tex_cap_ranges.begin(), tex_cap_ranges.end());
         keep = ranges_merged(keep);
+        const auto dg_c = dg ? std::chrono::steady_clock::now() : dg_a;
         std::vector<std::pair<uint64_t, uint64_t>> excl = ranges_clip(imp, keep, false);
+        if (dg) {
+            const auto dg_d = std::chrono::steady_clock::now();
+            dg_reb_rec_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(dg_b - dg_a).count(), std::memory_order_relaxed);
+            dg_reb_merge_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(dg_c - dg_b).count(), std::memory_order_relaxed);
+            dg_reb_clip_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(dg_d - dg_c).count(), std::memory_order_relaxed);
+        }
         {
             std::lock_guard lk(cap_excl_mu);
             cap_excl.swap(excl);
@@ -2171,6 +2188,9 @@ bool mem_diag_on() {
 }
 std::atomic<int64_t> dg_wb_pools{0}, dg_wb_runs{0};
 std::atomic<int64_t> dg_excl_copies{0}, dg_excl_copy_ns{0}, dg_excl_copy_entries{0};
+std::atomic<int64_t> dg_cr_calls{0}, dg_cr_ns{0}, dg_ref_runs{0}, dg_ref_ns{0}, dg_ref_pools{0}, dg_reb_runs{0}, dg_reb_ns{0}, dg_reb_rec_ns{0},
+    dg_reb_merge_ns{0}, dg_reb_clip_ns{0}, dg_reb_rec_n{0}, dg_reb_gpu_n{0}, dg_reb_imp_n{0}, dg_reb_out_n{0};
+bool dg_refresh_ran = false;
 void mem_diag_report(double born_ms, double take_ms, double owned_ms, double loop_ms, double bump_ms, double free_ms, int64_t calls,
                      int64_t with_pages, int64_t pages, int64_t excl_skipped, int64_t in_capture, int64_t stamped, int64_t owned_sum) {
     const double k = 1.0 / (double)std::max<int64_t>(1, calls);
@@ -2192,6 +2212,20 @@ void mem_diag_report(double born_ms, double take_ms, double owned_ms, double loo
          "(a call is a submit)", (long long)calls, (long long)(c - l_c), c > l_c ? (double)(e - l_e) / (double)(c - l_c) : 0.0, (ns - l_ns) / 1e6,
          (wp - l_p) * k, (wr - l_r) * k);
     l_c = c, l_e = e, l_ns = ns, l_p = wp, l_r = wr;
+    {   // (the capture range list: calls, refreshes of the pool list, rebuilds of the union; ms a call = total / 600 calls of the window)
+        static int64_t q[16];
+        const int64_t v[14] = {dg_cr_calls.load(), dg_cr_ns.load(), dg_ref_runs.load(), dg_ref_ns.load(), dg_ref_pools.load(), dg_reb_runs.load(),
+                               dg_reb_ns.load(), dg_reb_rec_ns.load(), dg_reb_merge_ns.load(), dg_reb_clip_ns.load(), dg_reb_rec_n.load(),
+                               dg_reb_gpu_n.load(), dg_reb_imp_n.load(), dg_reb_out_n.load()};
+        int64_t d[14];
+        for (int i = 0; i < 14; i++) d[i] = v[i] - q[i], q[i] = v[i];
+        const double rr = (double)std::max<int64_t>(1, d[2]), br = (double)std::max<int64_t>(1, d[5]);
+        logf("vk: mem diag: capture_ranges_merged in this window: %lld calls, %.4f ms a call (lock wait included); pool-list refreshes %lld "
+             "(%.3f ms each, %.0f merged pool ranges); union rebuilds %lld (%.3f ms each: records appended %.0f, gpu list %.0f, imports %.0f, out %.0f; "
+             "records %.3f ms, merges %.3f ms, clip %.3f ms)", (long long)d[0], d[1] / 1e6 / (double)std::max<int64_t>(1, d[0]), (long long)d[2],
+             d[3] / 1e6 / rr, d[4] / rr, (long long)d[5], d[6] / 1e6 / br, d[10] / br, d[11] / br, d[12] / br, d[13] / br, d[7] / 1e6 / br,
+             d[8] / 1e6 / br, d[9] / 1e6 / br);
+    }
     {   // the game's live pools (the host's counted list): count, MB, by size
         using LivePools = int (*)(uint64_t (*)[2], int);
         static const LivePools live_fn = (LivePools)(void*)GetProcAddress(GetModuleHandleA(nullptr), "hos_gpu_live_pools");
@@ -3847,12 +3881,24 @@ const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged() {
     // (no capture is ever made without the replay thread (RX_VK_ASYNC=0): the mirrored pools' writes were left for one
     // that never came, and the pools kept their first contents: a grey world)
     if (!capture_on() || !captures_seen.load(std::memory_order_relaxed)) return none;
+    const bool dg = mem_diag_on();   // (DEGRADE4, RX_VK_MEM_DIAG: the lock, the pool-list refresh and the union rebuild timed and counted)
+    const auto dg_t0 = dg ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     std::lock_guard lk(cap_ranges_mu);
+    const auto dg_t1 = dg ? std::chrono::steady_clock::now() : dg_t0;
+    dg_refresh_ran = false;
     refresh_pool_ranges_locked();   // (a pool made since the last capture: the next one takes its pages, not this)
+    const auto dg_t2 = dg ? std::chrono::steady_clock::now() : dg_t0;
+    if (dg && dg_refresh_ran) dg_ref_runs.fetch_add(1, std::memory_order_relaxed), dg_ref_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(dg_t2 - dg_t1).count(), std::memory_order_relaxed), dg_ref_pools.fetch_add((int64_t)all_pool_ranges.size(), std::memory_order_relaxed);
     if (ver != cap_ranges_ver) {
         ver = cap_ranges_ver;
         merged = capture_union_locked();
+        if (dg) {
+            dg_reb_runs.fetch_add(1, std::memory_order_relaxed);
+            dg_reb_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dg_t2).count(), std::memory_order_relaxed);
+            dg_reb_out_n.fetch_add((int64_t)merged.size(), std::memory_order_relaxed);
+        }
     }
+    if (dg) dg_cr_calls.fetch_add(1, std::memory_order_relaxed), dg_cr_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dg_t0).count(), std::memory_order_relaxed);
     return merged;
 }
 // (TICK-036, RX_VK_LOG_INHERIT) 64 bytes at the watched address: the retired mirror, guest memory and the new mirror, read back
