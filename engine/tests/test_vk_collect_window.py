@@ -145,6 +145,8 @@ int cap_only_gpu() { return 0; }
 bool cap_excl_hit(uint64_t, uint64_t) { return false; }
 void cap_born_take(std::vector<std::pair<uint64_t, uint64_t>>& out) { out.clear(); }
 void memory_stamp(uint64_t, uint64_t) {}
+bool mem_diag_on() { return false; }   // (DEGRADE4's log-only timers: off)
+void mem_diag_report(double, double, double, double, double, double, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t) {}
 bool scan_split_on() { return false; }
 const std::vector<uint32_t>& collect_split(const std::vector<std::pair<uint64_t, uint64_t>>&) { static std::vector<uint32_t> none; return none; }
 @COLLECT@

@@ -1053,6 +1053,15 @@ void stamp_page(uint64_t p, uint32_t g) {
 
 namespace { void cap_view_bump(); }   // (defined with cap_view_gen below, in this file's anonymous namespace)
 namespace { int cap_only_gpu(); bool cap_excl_hit(uint64_t lo, uint64_t hi); void cap_born_take(std::vector<std::pair<uint64_t, uint64_t>>& out); }   // (RX_VK_CAP_ONLY_GPU: below)
+// (DEGRADE4, RX_VK_MEM_DIAG=1, log only: timers and counts inside the memory work of a submit, a line every 600; defined below)
+namespace {
+bool mem_diag_on();
+size_t nvn_pool_count();
+extern std::atomic<int64_t> dg_wb_pools, dg_wb_runs;
+extern std::atomic<int64_t> dg_excl_copies, dg_excl_copy_ns, dg_excl_copy_entries;
+void mem_diag_report(double born_ms, double take_ms, double owned_ms, double loop_ms, double bump_ms, double free_ms, int64_t calls,
+                     int64_t with_pages, int64_t pages, int64_t excl_skipped, int64_t in_capture, int64_t stamped, int64_t owned_sum);
+}
 // (RX_VK_CAP_ONLY_GPU's report of a read into a left-out range: the back end's record of the game's pool at g, below)
 bool nvn_pool_record_at(uint64_t g, uint64_t* lo, uint64_t* hi, uint32_t* flags, uint64_t* made_ns);
 // (RX_VK_CAP_ONLY_GPU: every pool the back end has a record of, page-aligned, appended to out; below)
@@ -1067,23 +1076,34 @@ bool cap_dead_diag();
 void cap_dead_note(uint64_t g, uint64_t n, bool written);
 const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged();
 void memory_collect_written() {
+    // (DEGRADE4, RX_VK_MEM_DIAG=1: log only, the parts of this call timed and counted; about 8 clock reads a call, ~0.3 us)
+    const bool dg = mem_diag_on();
+    using DgClock = std::chrono::steady_clock;
+    static double dg_born = 0, dg_take = 0, dg_owned = 0, dg_loop = 0, dg_bump = 0, dg_free = 0;
+    static int64_t dg_calls = 0, dg_with = 0, dg_pages = 0, dg_skip = 0, dg_incap = 0, dg_stamped = 0, dg_owned_n = 0;
+    const auto dms = [](DgClock::time_point a, DgClock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    DgClock::time_point t0{}, t1{}, t2{}, t3{}, t4{}, t5{};
+    if (dg) t0 = DgClock::now();
     if (cap_only_gpu() == 1) {   // (pools made since: their pages' earlier writes were dropped as heap memory's, see below)
         static thread_local std::vector<std::pair<uint64_t, uint64_t>> born;
         cap_born_take(born);
         for (const auto& [lo, hi] : born) memory_stamp(lo, hi - lo);
         born.clear();
     }
+    if (dg) t1 = DgClock::now();
     uint32_t* pages = nullptr;
     int64_t n = 0;
     {   // (from taking the marks to marking the captured pages again: no capture scans in between, collect_mu)
         std::lock_guard lk(collect_mu);
         n = host->collect_written(&pages);
+        if (dg) t2 = DgClock::now();
         if (n > 0) {
             const uint32_t g = ++gen_now;
             gen_cpu_last = g;
             // (the captured ranges once a call: a lock, a pool-list refresh and three searches for every dirty page cost the
             // replay thousands of lock cycles a submit, the cost that retired gpu_pages' lock below)
             const auto& owned = capture_ranges_merged();
+            if (dg) t3 = DgClock::now(), dg_owned_n += (int64_t)owned.size();
             const auto in_capture = [&owned](uint64_t guest) {
                 auto it = std::upper_bound(owned.begin(), owned.end(), std::make_pair(guest, ~uint64_t(0)));
                 return it != owned.begin() && guest < std::prev(it)->second;
@@ -1093,21 +1113,36 @@ void memory_collect_written() {
                 const uint64_t guest = (uint64_t)pages[i] << kPageShift;
                 // (RX_VK_CAP_ONLY_GPU=1: heap memory between the pools of an imported chunk, which no GPU address reaches: not
                 // stamped, so no mirror sync copies it either)
-                if (only_gpu && cap_excl_hit(guest, guest + 4096)) continue;
+                if (only_gpu && cap_excl_hit(guest, guest + 4096)) { dg_skip++; continue; }
                 if (!owned.empty() && in_capture(guest)) {   // (written after its submit's capture: the next capture takes it, as it is then)
                     uint64_t avail = 0;
                     if (const uint8_t* q = host->gpu_ptr(guest, &avail)) host->mark_written(q, 4096);
+                    dg_incap++;
                     continue;
                 }
                 stamp_page(pages[i], g);
+                dg_stamped++;
             }
+            dg_pages += n;
+            if (dg) t4 = DgClock::now();
         }
     }
     if (n > 0) {
         pages_collected += (uint64_t)n;
         cap_view_bump();
     }
+    if (dg) t5 = DgClock::now();
     if (pages) host->free_pages(pages);
+    if (dg) {
+        const auto t6 = DgClock::now();
+        dg_born += dms(t0, t1), dg_take += dms(t1, t2), dg_free += dms(t5, t6);
+        if (n > 0) dg_owned += dms(t2, t3), dg_loop += dms(t3, t4), dg_bump += dms(t4, t5), dg_with++;
+        if (++dg_calls % 600 == 0) {
+            mem_diag_report(dg_born, dg_take, dg_owned, dg_loop, dg_bump, dg_free, dg_calls, dg_with, dg_pages, dg_skip, dg_incap, dg_stamped, dg_owned_n);
+            dg_born = dg_take = dg_owned = dg_loop = dg_bump = dg_free = 0;
+            dg_with = dg_pages = dg_skip = dg_incap = dg_stamped = dg_owned_n = 0;
+        }
+    }
 }
 uint32_t memory_generation() {
     return gen_now;
@@ -2097,9 +2132,16 @@ bool cap_excl_hit(uint64_t lo, uint64_t hi) {
         thread_local uint64_t seen = ~0ull;
         if (!snap) snap = new std::vector<std::pair<uint64_t, uint64_t>>();
         if (cap_excl_gen.load(std::memory_order_acquire) != seen) {
+            const bool dgc = mem_diag_on();
+            const auto dg_t0 = dgc ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             std::lock_guard lk(cap_excl_mu);
             *snap = cap_excl;
             seen = cap_excl_gen.load(std::memory_order_relaxed);
+            if (dgc) {   // (DEGRADE4, RX_VK_MEM_DIAG: this thread's copy of the left-out ranges taken again)
+                dg_excl_copies.fetch_add(1, std::memory_order_relaxed);
+                dg_excl_copy_entries.fetch_add((int64_t)snap->size(), std::memory_order_relaxed);
+                dg_excl_copy_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dg_t0).count(), std::memory_order_relaxed);
+            }
         }
         const bool hit = ranges_hit(*snap, lo, hi);
         // (RX_VK_DRAW_CHECK=1: and under the lock, as before; a pool made at that very moment may differ, a steady state does not)
@@ -2118,6 +2160,57 @@ bool cap_excl_hit(uint64_t lo, uint64_t hi) {
     }
     std::lock_guard lk(cap_excl_mu);
     return ranges_hit(cap_excl, lo, hi);
+}
+// ---- (DEGRADE4, RX_VK_MEM_DIAG=1, default off, log only) what the memory work of a submit is made of, and with what counts ----
+// The frame's "memory sync" figure (PROF_MEMSYNC) is submit_memory_work: the pools mapped, the capture taken, memory_collect_written.
+// Every 600 collections, one line of the collection's parts (ms a call, over all the calls) and of its counts, one of the game's live
+// pools (hos_gpu_live_pools: count, MB, by size) and of the back end's tables, one of the write-backs' copy runs
+bool mem_diag_on() {
+    static const bool v = getenv("RX_VK_MEM_DIAG") && atoi(getenv("RX_VK_MEM_DIAG")) != 0;
+    return v;
+}
+std::atomic<int64_t> dg_wb_pools{0}, dg_wb_runs{0};
+std::atomic<int64_t> dg_excl_copies{0}, dg_excl_copy_ns{0}, dg_excl_copy_entries{0};
+void mem_diag_report(double born_ms, double take_ms, double owned_ms, double loop_ms, double bump_ms, double free_ms, int64_t calls,
+                     int64_t with_pages, int64_t pages, int64_t excl_skipped, int64_t in_capture, int64_t stamped, int64_t owned_sum) {
+    const double k = 1.0 / (double)std::max<int64_t>(1, calls);
+    size_t excl_n = 0;
+    {
+        std::lock_guard lk(cap_excl_mu);
+        excl_n = cap_excl.size();
+    }
+    const size_t rec_n = nvn_pool_count();
+    logf("vk: mem diag (RX_VK_MEM_DIAG) collection, ms a call over %lld calls: born pools %.4f, host collect_written (with collect_mu) %.4f, "
+         "capture_ranges_merged %.4f, page loop %.4f, cap_view_bump %.4f, free_pages %.4f; sum %.4f; calls with pages %lld; pages a call %.1f "
+         "(left out by the excl list %.1f, in the capture %.1f, stamped %.1f); capture ranges %.0f a call; left-out list %zu, records %zu",
+         (long long)calls, born_ms * k, take_ms * k, owned_ms * k, loop_ms * k, bump_ms * k, free_ms * k,
+         (born_ms + take_ms + owned_ms + loop_ms + bump_ms + free_ms) * k, (long long)with_pages, pages * k, excl_skipped * k, in_capture * k,
+         stamped * k, with_pages ? (double)owned_sum / with_pages : 0.0, excl_n, rec_n);
+    static int64_t l_c, l_e, l_ns, l_p, l_r;
+    const int64_t c = dg_excl_copies.load(), e = dg_excl_copy_entries.load(), ns = dg_excl_copy_ns.load(), wp = dg_wb_pools.load(), wr = dg_wb_runs.load();
+    logf("vk: mem diag: threads' left-out list copies in these %lld calls: %lld (%.0f entries each, %.3f ms in all); write-back pools %.2f and copy runs %.2f a call "
+         "(a call is a submit)", (long long)calls, (long long)(c - l_c), c > l_c ? (double)(e - l_e) / (double)(c - l_c) : 0.0, (ns - l_ns) / 1e6,
+         (wp - l_p) * k, (wr - l_r) * k);
+    l_c = c, l_e = e, l_ns = ns, l_p = wp, l_r = wr;
+    {   // the game's live pools (the host's counted list): count, MB, by size
+        using LivePools = int (*)(uint64_t (*)[2], int);
+        static const LivePools live_fn = (LivePools)(void*)GetProcAddress(GetModuleHandleA(nullptr), "hos_gpu_live_pools");
+        if (!live_fn) return;
+        static std::vector<std::array<uint64_t, 2>> lp(16384);
+        const int n = live_fn(reinterpret_cast<uint64_t(*)[2]>(lp.data()), (int)lp.size());
+        int64_t cnt[4] = {0, 0, 0, 0};
+        uint64_t mb[4] = {0, 0, 0, 0}, all = 0;
+        for (int i = 0; i < n; i++) {
+            if (lp[i][1] <= lp[i][0]) continue;
+            const uint64_t sz = lp[i][1] - lp[i][0];
+            const int cls = sz < (64u << 10) ? 0 : sz <= (1u << 20) ? 1 : sz <= (16u << 20) ? 2 : 3;
+            cnt[cls]++, mb[cls] += sz, all += sz;
+        }
+        logf("vk: mem diag: the game's live pools %d, %llu MB (sum of their own sizes); by size: under 64 KB %lld (%llu MB), to 1 MB %lld (%llu MB), "
+             "to 16 MB %lld (%llu MB), over %lld (%llu MB)", n, (unsigned long long)(all >> 20), (long long)cnt[0], (unsigned long long)(mb[0] >> 20),
+             (long long)cnt[1], (unsigned long long)(mb[1] >> 20), (long long)cnt[2], (unsigned long long)(mb[2] >> 20), (long long)cnt[3],
+             (unsigned long long)(mb[3] >> 20));
+    }
 }
 /// (2026-11-14) a pool just made, [lo, hi): one of the pools at once, and out of the left-out ranges at once, so no binding
 /// of it can come before (the play session's reads into left-out ranges came after zone changes: pools made since the last
@@ -5119,6 +5212,7 @@ void dead_rebuild_locked() {   // (nvn_pools_mu held)
     dead_rng.swap(v);
     dead_gen.fetch_add(1, std::memory_order_release);
 }
+size_t nvn_pool_count() { std::lock_guard lk(nvn_pools_mu); return nvn_pools.size(); }   // (DEGRADE4's diag line)
 std::unordered_set<uint32_t> cpu_pages, skipped_pages;   // (guest pages the CPU writes, and the ones whose GPU writes were left out; nvn_pools_mu held)
 constexpr uint64_t kLazyWarm = 600;
 std::atomic<uint64_t> nvn_pools_gen{1};   // (bumped when a pool is made: lazy_cpu_page's cache)
@@ -10015,6 +10109,7 @@ void end_submission_impl(VkCommandBuffer cmd, MemSub& sub) {
             cut_cpu_words(*p, runs);
             if (wb_lazy_on()) lazy_filter(*p, runs);   // (TICK-015)
             if (runs.empty()) continue;
+            if (mem_diag_on()) dg_wb_pools.fetch_add(1, std::memory_order_relaxed), dg_wb_runs.fetch_add((int64_t)runs.size(), std::memory_order_relaxed);
             if (!p->memory && p->never_imported) {   // (RX_VK_POOL_MIRROR: into this submission's staging, written at its value)
                 for (const VkBufferCopy& r : runs) {
                     staged.runs.push_back({p->lo + r.dstOffset, staged.bytes, r.size});
