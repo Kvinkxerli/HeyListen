@@ -9758,6 +9758,10 @@ bool wait_net_catch(uint64_t v, const char* who) {
     const uint64_t sent = ns.last_signal_sent = tl_signal_sent.load(std::memory_order_acquire);
     const uint64_t dm = ns.done_max = done_max;   // (replay_mu's; read as it stands: a value below v means a recording is still to come)
     if (!timeline_order::wait_net_catches(ns, v)) return false;
+    // The recordings whose signal was capped or left out were submitted all the same, and no signal says when the GPU is done with
+    // them: the queue is waited idle first (its lock is held: nothing else is submitted meanwhile), so the value sent from the CPU is
+    // true and a read-back that waited for it reads finished work
+    vkQueueWaitIdle(dev.queue);
     VkSemaphoreSignalInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
     si.semaphore = timeline;
     si.value = v;
