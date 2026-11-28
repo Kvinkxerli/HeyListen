@@ -47,6 +47,8 @@ Spans tex_spans;
 std::vector<std::pair<uint64_t, uint64_t>> tex_merged, tex_cap_ranges, dropped;
 bool tex_spans_changed = false;
 uint64_t tex_merged_bytes = 0, cap_ranges_ver = 0;
+static bool mem_diag_on() { return false; }
+int64_t dg_ver_tex;   // (DEGRADE5: the diag counter)
 std::mutex shadow_mu, cap_ranges_mu;
 void shadow_drop_range(uint64_t lo, uint64_t hi) { dropped.push_back({lo, hi}); }
 ''' + publish + r'''

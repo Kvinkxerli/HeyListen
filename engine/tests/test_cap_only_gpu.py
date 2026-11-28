@@ -43,7 +43,7 @@ def main():
             raise SystemExit(f"cap_pool_born_now does not use {want!r}")
     if "hos_gpu_live_pools" not in block(source, "void refresh_pool_ranges_locked("):
         raise SystemExit("the pool list's refresh does not read the host's live pools")
-    union = block(source, "std::vector<std::pair<uint64_t, uint64_t>> capture_union_locked(")
+    union = block(source, "std::vector<std::pair<uint64_t, uint64_t>> capture_union_build_locked(")
     if "nvn_pool_record_ranges(gpu);" not in union or "ranges_clip(imp, gpu, true)" not in union:
         raise SystemExit("the clip does not keep every pool the back end has a record of")
     # (DEGRADE5) a finalized pool's record leaves the capture's list only once the submissions recorded before the finalize are taken
@@ -58,7 +58,7 @@ def main():
         raise SystemExit("a buffer binding into a dropped record does not bring it back")
     if "cap_pool_born_now(lo, hi - lo)" not in block(source, "void cap_dead_touch(uint64_t g) {"):
         raise SystemExit("a revived record is not made GPU-visible and stamped at once")
-    if "if (np.dropped) continue;" not in block(source, "void nvn_pool_record_ranges(std::vector<std::pair<uint64_t, uint64_t>>& out) {"):
+    if "nvn_listed" not in block(source, "void nvn_pool_record_ranges(std::vector<std::pair<uint64_t, uint64_t>>& out) {"):
         raise SystemExit("the list still takes a dropped record")
     if "o->magic == NVN_MAGIC('P', 'O', 'O', 'L')" not in block((ROOT / "host" / "nvn_native.c").read_text(encoding="utf-8"),
                                                                 "NV(nvnMemoryPoolFinalize)"):

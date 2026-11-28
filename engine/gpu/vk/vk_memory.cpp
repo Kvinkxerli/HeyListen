@@ -1061,6 +1061,7 @@ extern std::atomic<int64_t> dg_wb_pools, dg_wb_runs;
 extern std::atomic<int64_t> dg_excl_copies, dg_excl_copy_ns, dg_excl_copy_entries;
 extern std::atomic<int64_t> dg_cr_calls, dg_cr_ns, dg_ref_runs, dg_ref_ns, dg_ref_pools, dg_reb_runs, dg_reb_ns, dg_reb_rec_ns, dg_reb_merge_ns,
     dg_reb_clip_ns, dg_reb_rec_n, dg_reb_gpu_n, dg_reb_imp_n, dg_reb_out_n;
+extern std::atomic<int64_t> dg_ver_expire, dg_ver_all, dg_ver_poolcap, dg_ver_tex, dg_ver_born, dg_ver_pub, dg_pub_same, dg_born_covered, dg_fin, dg_made;   // (DEGRADE5: what moves cap_ranges_ver)
 extern bool dg_refresh_ran;
 void mem_diag_report(double born_ms, double take_ms, double owned_ms, double loop_ms, double bump_ms, double free_ms, int64_t calls,
                      int64_t with_pages, int64_t pages, int64_t excl_skipped, int64_t in_capture, int64_t stamped, int64_t owned_sum);
@@ -1838,10 +1839,11 @@ void refresh_pool_ranges_locked() {   // (cap_ranges_mu held)
         }
     }
     bool changed = !reuse;
-    if (cap_only_gpu() && nvn_records_expire()) changed = true;   // (DEGRADE5: records of pools whose last submission is replayed)
+    const bool dgv = mem_diag_on();
+    if (cap_only_gpu() && nvn_records_expire()) changed = true, dgv && ++dg_ver_expire;   // (DEGRADE5: records of pools whose last submission is replayed)
     {
         auto all = ranges_merged(std::move(every));
-        if (all != all_pool_ranges) all_pool_ranges = std::move(all), changed = true;
+        if (all != all_pool_ranges) all_pool_ranges = std::move(all), changed = true, dgv && ++dg_ver_all;
     }
     std::sort(v.begin(), v.end());
     std::vector<std::pair<uint64_t, uint64_t>> m;
@@ -1851,7 +1853,7 @@ void refresh_pool_ranges_locked() {   // (cap_ranges_mu held)
     }
     if (!reuse || m != pool_cap_ranges) {
         pool_cap_ranges.swap(m);
-        changed = true;
+        changed = true, dgv && ++dg_ver_poolcap;
     }
     if (changed) cap_ranges_ver++;
 }
@@ -2087,10 +2089,11 @@ void publish_tex_spans(uint64_t frame) {
     std::lock_guard lk2(cap_ranges_mu);
     tex_cap_ranges.swap(v);
     cap_ranges_ver++;
+    if (mem_diag_on()) dg_ver_tex++;
 }
 /// the captures' ranges: the mirrored imports (clipped to the pools with RX_VK_CAP_ONLY_GPU=1), the texture storage, the small
 /// pools; their union, sorted and merged (cap_ranges_mu held). The left-out ranges published for the check
-std::vector<std::pair<uint64_t, uint64_t>> capture_union_locked() {
+std::vector<std::pair<uint64_t, uint64_t>> capture_union_build_locked() {
     std::vector<std::pair<uint64_t, uint64_t>> imp = cap_ranges;
     if (cap_only_gpu()) {
         imp = ranges_merged(imp);
@@ -2128,6 +2131,23 @@ std::vector<std::pair<uint64_t, uint64_t>> capture_union_locked() {
     imp.insert(imp.end(), tex_cap_ranges.begin(), tex_cap_ranges.end());
     imp.insert(imp.end(), pool_cap_ranges.begin(), pool_cap_ranges.end());
     return ranges_merged(std::move(imp));
+}
+/// (DEGRADE5) the union, built once for each version of the three lists and handed to every thread that asks (the replay's collection,
+/// the submitting threads' captures, each kept its own and rebuilt it at every version: 100-200 rebuilds in 600 submits late in a tour,
+/// 0.5 ms each). Its side effects (the left-out list published) are the build's, once a version (cap_ranges_mu held)
+bool cap_union_share() {   // (RX_VK_CAP_UNION_SHARE=0: each thread builds its own, a mirrored-import list republished unchanged still moves the version, as before)
+    static const bool v = !getenv("RX_VK_CAP_UNION_SHARE") || atoi(getenv("RX_VK_CAP_UNION_SHARE")) != 0;
+    return v;
+}
+std::vector<std::pair<uint64_t, uint64_t>> capture_union_locked() {
+    static uint64_t cached_ver = ~uint64_t(0);
+    static std::vector<std::pair<uint64_t, uint64_t>> cached;
+    if (!cap_union_share()) return capture_union_build_locked();
+    if (cached_ver != cap_ranges_ver) {
+        cached = capture_union_build_locked();
+        cached_ver = cap_ranges_ver;
+    }
+    return cached;
 }
 /// whether [lo, hi) reaches into one of the ranges of v (sorted, merged)
 bool ranges_hit(const std::vector<std::pair<uint64_t, uint64_t>>& v, uint64_t lo, uint64_t hi) {
@@ -2190,6 +2210,7 @@ std::atomic<int64_t> dg_wb_pools{0}, dg_wb_runs{0};
 std::atomic<int64_t> dg_excl_copies{0}, dg_excl_copy_ns{0}, dg_excl_copy_entries{0};
 std::atomic<int64_t> dg_cr_calls{0}, dg_cr_ns{0}, dg_ref_runs{0}, dg_ref_ns{0}, dg_ref_pools{0}, dg_reb_runs{0}, dg_reb_ns{0}, dg_reb_rec_ns{0},
     dg_reb_merge_ns{0}, dg_reb_clip_ns{0}, dg_reb_rec_n{0}, dg_reb_gpu_n{0}, dg_reb_imp_n{0}, dg_reb_out_n{0};
+std::atomic<int64_t> dg_ver_expire{0}, dg_ver_all{0}, dg_ver_poolcap{0}, dg_ver_tex{0}, dg_ver_born{0}, dg_ver_pub{0}, dg_pub_same{0}, dg_born_covered{0}, dg_fin{0}, dg_made{0};
 bool dg_refresh_ran = false;
 void mem_diag_report(double born_ms, double take_ms, double owned_ms, double loop_ms, double bump_ms, double free_ms, int64_t calls,
                      int64_t with_pages, int64_t pages, int64_t excl_skipped, int64_t in_capture, int64_t stamped, int64_t owned_sum) {
@@ -2225,6 +2246,16 @@ void mem_diag_report(double born_ms, double take_ms, double owned_ms, double loo
              "records %.3f ms, merges %.3f ms, clip %.3f ms)", (long long)d[0], d[1] / 1e6 / (double)std::max<int64_t>(1, d[0]), (long long)d[2],
              d[3] / 1e6 / rr, d[4] / rr, (long long)d[5], d[6] / 1e6 / br, d[10] / br, d[11] / br, d[12] / br, d[13] / br, d[7] / 1e6 / br,
              d[8] / 1e6 / br, d[9] / 1e6 / br);
+    }
+    {   // (DEGRADE5: what moved the union's version in this window, and the pools made and finalized)
+        static int64_t w[10];
+        const int64_t u[10] = {dg_ver_expire.load(), dg_ver_all.load(), dg_ver_poolcap.load(), dg_ver_tex.load(), dg_ver_born.load(), dg_ver_pub.load(),
+                              dg_fin.load(), dg_made.load(), dg_born_covered.load(), dg_pub_same.load()};
+        int64_t d[10];
+        for (int i = 0; i < 10; i++) d[i] = u[i] - w[i], w[i] = u[i];
+        logf("vk: mem diag: version bumps of the capture's list in this window (600 submits): records dropped %lld, pool list changed %lld, small-pool list "
+             "changed %lld, texture storage %lld, a pool made %lld, mirrored imports %lld; pools finalized %lld, made %lld (of those made over a listed range %lld); mirrored-import lists published unchanged %lld",
+             (long long)d[0], (long long)d[1], (long long)d[2], (long long)d[3], (long long)d[4], (long long)d[5], (long long)d[6], (long long)d[7], (long long)d[8], (long long)d[9]);
     }
     {   // the game's live pools (the host's counted list): count, MB, by size
         using LivePools = int (*)(uint64_t (*)[2], int);
@@ -2269,6 +2300,7 @@ void cap_pool_born_now(uint64_t gpu, uint64_t size) {
         cap_pool_born(all_pool_ranges, cap_excl, gpu, gpu + size);
         cap_excl_gen.fetch_add(1, std::memory_order_acq_rel);
         cap_ranges_ver++;
+        if (mem_diag_on()) dg_ver_born++;
     }
     if (cap_only_gpu() == 1) {
         std::lock_guard bk(born_mu);
@@ -5249,6 +5281,9 @@ std::atomic<int64_t> st_dead_distinct{0};
 std::mutex dead_mu;
 std::vector<std::pair<uint64_t, uint64_t>> dead_rng;
 std::atomic<uint64_t> dead_gen{1};
+// (DEGRADE5) the records the capture's list takes (lo -> hi): every record, less the ones dropped. The list's rebuild walks this, not
+// all the records (14,000 after twenty minutes of zone changes, a walk of the whole map at each of the ~100 rebuilds in 600 submits)
+std::map<uint64_t, uint64_t> nvn_listed;   // (nvn_pools_mu)
 int64_t st_rec_revived = 0, st_rec_inuse = 0;   // (nvn_pools_mu)
 void dead_rebuild_locked() {   // (nvn_pools_mu held)
     std::vector<std::pair<uint64_t, uint64_t>> v;
@@ -5920,10 +5955,8 @@ uint64_t cap_records_lag() {
 }
 void nvn_pool_record_ranges(std::vector<std::pair<uint64_t, uint64_t>>& out) {
     std::lock_guard lk(nvn_pools_mu);
-    for (auto& [lo, np] : nvn_pools) {
-        if (np.dropped) continue;
-        out.push_back({lo & ~4095ull, (np.hi + 4095) & ~4095ull});
-    }
+    out.reserve(out.size() + nvn_listed.size());
+    for (const auto& [lo, hi] : nvn_listed) out.push_back({lo & ~4095ull, (hi + 4095) & ~4095ull});
 }
 void nvn_rec_counts(int64_t* fin, int64_t* drop, int64_t* rev, int64_t* use) {
     std::lock_guard lk(nvn_pools_mu);
@@ -5944,6 +5977,7 @@ bool nvn_records_expire() {   // (cap_ranges_mu held, nvn_pools_mu taken here: t
             nvn_fin_pending[i] = nvn_fin_pending.back(), nvn_fin_pending.pop_back();
         } else if (taken >= sub + 1 + lag) {
             it->second.dropped = true, it->second.drop_ns = (uint64_t)host->now_ns(), any = true, st_rec_dropped++;
+            nvn_listed.erase(lo);
             nvn_fin_pending[i] = nvn_fin_pending.back(), nvn_fin_pending.pop_back();
         } else i++;
     }
@@ -5987,7 +6021,7 @@ void cap_dead_touch(uint64_t g) {
         st_rec_inuse++;
         was_dropped = np->dropped;
         hi = np->hi;
-        if (was_dropped) np->dropped = false, np->revived++, n_rev = ++st_rec_revived;
+        if (was_dropped) np->dropped = false, np->revived++, n_rev = ++st_rec_revived, nvn_listed[lo] = np->hi;
         dropped_s = ((int64_t)host->now_ns() - (int64_t)np->drop_ns) / 1e9;
         fin_s = ((int64_t)host->now_ns() - (int64_t)np->fin_ns) / 1e9;
         since_fin_sub = submits_taken.load(std::memory_order_acquire) - np->fin_sub;
@@ -7458,16 +7492,23 @@ BufferRef gpu_buffer(uint64_t gpu, uint64_t size, int use) {
     return {p->buffer, guest - p->lo, size, p->address + (guest - p->lo)};
 }
 
-void memory_pool_flags(uint64_t gpu, uint64_t size, uint32_t flags) {   // (TICK-015: the game's pools and their flags, for the write-backs left out)
+void memory_pool_flags(uint64_t gpu, uint64_t size, uint32_t flags) {
+    if (mem_diag_on()) dg_made++;   // (TICK-015: the game's pools and their flags, for the write-backs left out)
     if (!size || gpu >= (1ull << 40)) return;
     cap_pool_born_now(gpu, size);   // (RX_VK_CAP_ONLY_GPU: a pool from the moment it is made)
     if (ledger_on()) ledger_pool_made(gpu, size);
     std::lock_guard lk(nvn_pools_mu);
     auto it = nvn_pools.upper_bound(gpu);
     if (it != nvn_pools.begin() && std::prev(it)->second.hi > gpu) --it;
-    bool had_dropped = false;
-    while (it != nvn_pools.end() && it->first < gpu + size) had_dropped |= it->second.fin_ns != 0, it = nvn_pools.erase(it);   // (memory reused)
+    bool had_dropped = false, over_old = false;
+    while (it != nvn_pools.end() && it->first < gpu + size) {   // (memory reused)
+        had_dropped |= it->second.fin_ns != 0;
+        over_old = true;
+        nvn_listed.erase(it->first);
+        it = nvn_pools.erase(it);
+    }
     if (had_dropped) dead_rebuild_locked();   // (DEGRADE5)
+    if (over_old && mem_diag_on()) dg_born_covered++;
     // (a new pool over memory an older one left out write-backs of: those GPU bytes are no one's now)
     if (!skipped_pages.empty())
         for (uint64_t q = gpu >> kPageShift; q < (gpu + size + 4095) >> kPageShift; q++) skipped_pages.erase((uint32_t)q);
@@ -7475,6 +7516,7 @@ void memory_pool_flags(uint64_t gpu, uint64_t size, uint32_t flags) {   // (TICK
     np.hi = gpu + size, np.flags = flags;
     np.made_ns = (uint64_t)host->now_ns();
     nvn_pools[gpu] = np;
+    nvn_listed[gpu] = np.hi;
     nvn_pools_gen.fetch_add(1, std::memory_order_relaxed);
 }
 void memory_pool_created(uint64_t gpu, uint64_t size) {
@@ -7541,8 +7583,13 @@ void publish_cap_ranges() {
     for (const auto& [lo, pool] : imported)
         if (pool.mstate == Pool::MIRROR_ON || pool.was_mirrored) v.push_back({pool.lo, pool.hi});
     std::lock_guard lk(cap_ranges_mu);
+    if (cap_union_share() && v == cap_ranges) {   // (DEGRADE5: the same list again: no new version)
+        if (mem_diag_on()) dg_pub_same++;
+        return;
+    }
     cap_ranges.swap(v);
     cap_ranges_ver++;
+    if (mem_diag_on()) dg_ver_pub++;
 }
 // (EvilOOT, 11-07) the game's own memory pool holding a GPU address (below 1 TB, where the address is the guest's), not the
 // import that happens to cover it: imports are 16 MB chunks around what was bound, and since upstream 1c7c9c7 only around
@@ -8635,6 +8682,7 @@ void finalize_retire() {   // (pools_mu held, at a submission's start)
     }
 }
 void memory_pool_finalized(uint64_t gpu, uint64_t size) {   // (the game's thread, at nvnMemoryPoolFinalize of a live pool)
+    if (mem_diag_on()) dg_fin++;
     if (size && gpu < (1ull << 40) && cap_only_gpu() && (cap_records_drop() || cap_dead_diag())) nvn_record_finalized(gpu, size);   // (DEGRADE5)
     if (!pool_finalize_on() || !size || gpu >= (1ull << 40) || !capture_on()) return;
     std::lock_guard lk(fin_mu);
