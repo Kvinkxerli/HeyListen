@@ -44,6 +44,7 @@ using Range = std::pair<uint64_t, uint64_t>;
 static uint64_t captures_made, pool_cap_built, cap_ranges_ver = 1, expiry;
 static uint32_t pool_cap_gen, generation = 1;
 static unsigned scans;
+static bool dg_refresh_ran;   // (DEGRADE4's log-only flag)
 static int only_gpu;
 static std::vector<Range> pool_cap_ranges, all_pool_ranges;
 struct PoolStartHash { size_t operator()(uint64_t k) const { return (size_t)k; } };
