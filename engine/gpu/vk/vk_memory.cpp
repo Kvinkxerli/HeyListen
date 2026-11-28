@@ -1056,8 +1056,15 @@ namespace { int cap_only_gpu(); bool cap_excl_hit(uint64_t lo, uint64_t hi); voi
 // (RX_VK_CAP_ONLY_GPU's report of a read into a left-out range: the back end's record of the game's pool at g, below)
 bool nvn_pool_record_at(uint64_t g, uint64_t* lo, uint64_t* hi, uint32_t* flags, uint64_t* made_ns);
 // (RX_VK_CAP_ONLY_GPU: every pool the back end has a record of, page-aligned, appended to out; below)
-void nvn_pool_record_ranges(std::vector<std::pair<uint64_t, uint64_t>>& out,
-                            const std::vector<std::pair<uint64_t, uint64_t>>* live = nullptr);
+void nvn_pool_record_ranges(std::vector<std::pair<uint64_t, uint64_t>>& out);
+// (DEGRADE5: records of finalized pools whose last submission is replayed leave the list: true when some did; below)
+bool nvn_records_expire();
+void nvn_rec_counts(int64_t* fin, int64_t* drop, int64_t* rev, int64_t* use);
+void nvn_record_finalized(uint64_t gpu, uint64_t size);
+void cap_dead_touch(uint64_t g);
+bool cap_records_drop();
+bool cap_dead_diag();
+void cap_dead_note(uint64_t g, uint64_t n, bool written);
 const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged();
 void memory_collect_written() {
     if (cap_only_gpu() == 1) {   // (pools made since: their pages' earlier writes were dropped as heap memory's, see below)
@@ -1792,6 +1799,7 @@ void refresh_pool_ranges_locked() {   // (cap_ranges_mu held)
         }
     }
     bool changed = !reuse;
+    if (cap_only_gpu() && nvn_records_expire()) changed = true;   // (DEGRADE5: records of pools whose last submission is replayed)
     {
         auto all = ranges_merged(std::move(every));
         if (all != all_pool_ranges) all_pool_ranges = std::move(all), changed = true;
@@ -2052,8 +2060,7 @@ std::vector<std::pair<uint64_t, uint64_t>> capture_union_locked() {
         // pool of it (a pool object finalized twice untracked a newer pool's entry: nvn_native.c), and a pool finalized after a
         // submission's capture may still be bound by its replay. A record stays: never left out while it can be bound
         std::vector<std::pair<uint64_t, uint64_t>> gpu = all_pool_ranges;
-        const std::vector<std::pair<uint64_t, uint64_t>> live_now = gpu;   // (DEGRADE3: the records' age is told against it)
-        nvn_pool_record_ranges(gpu, &live_now);
+        nvn_pool_record_ranges(gpu);
         gpu = ranges_merged(std::move(gpu));
         std::vector<std::pair<uint64_t, uint64_t>> keep = gpu;
         keep.insert(keep.end(), tex_cap_ranges.begin(), tex_cap_ranges.end());
@@ -3654,6 +3661,11 @@ std::unique_ptr<Capture> capture_make() {
                 }
                 std::vector<std::pair<uint64_t, uint64_t>> rec;
                 nvn_pool_record_ranges(rec);
+                int64_t r_fin, r_drop, r_rev, r_use;
+                nvn_rec_counts(&r_fin, &r_drop, &r_rev, &r_use);
+                if (cap_records_drop())
+                    logf("vk: RX_VK_CAP_RECORDS_DROP: records finalized %lld, dropped %lld, revived %lld (a binding began in a dropped one: 0 expected), "
+                         "marked in use %lld", (long long)r_fin, (long long)r_drop, (long long)r_rev, (long long)r_use);
                 size_t n_spans;
                 {
                     std::lock_guard lk(shadow_mu);
@@ -5077,12 +5089,36 @@ struct NvnPool {
     uint32_t flags = 0;
     uint64_t first_wb = 0;   // (mirror_epoch + 1 of its first write-back)
     uint64_t made_ns = 0;    // (host->now_ns() when the game made it)
-    uint64_t seen_ns = 0;    // (DEGRADE3: the last time the capture's list found it inside a live pool)
+    uint64_t fin_ns = 0;     // (DEGRADE5: host->now_ns() at the game's finalize of it, 0 while live)
+    uint64_t fin_sub = 0;    // (DEGRADE5: submits_queued at that finalize: the submissions recorded before it are the ones below this count)
+    bool dropped = false;    // (DEGRADE5: out of the capture's range list; the record stays for the flags' lookups)
+    uint64_t dead_hits = 0;  // (DEGRADE5, RX_VK_CAP_DEAD_DIAG: buffer bindings that began in it after its finalize)
+    uint64_t drop_ns = 0;    // (DEGRADE5: when it left the capture's list)
+    uint32_t revived = 0;    // (DEGRADE5: how many times a binding brought it back)
+    bool in_use = false;     // (DEGRADE5: a binding began in it after its finalize: never dropped)
     bool eager = false, skipped = false;
     uint8_t why = 0;   // (eager: 1 read by the CPU, 2 written by it)
 };
 std::mutex nvn_pools_mu;   // (after pools_mu when both)
 std::map<uint64_t, NvnPool> nvn_pools;   // by guest lo
+std::vector<std::pair<uint64_t, uint64_t>> nvn_fin_pending;   // (DEGRADE5: lo and fin_sub of the finalized records still in the list; nvn_pools_mu)
+int64_t st_rec_finalized = 0, st_rec_dropped = 0;   // (nvn_pools_mu)
+std::atomic<int64_t> st_dead_distinct{0};
+// (DEGRADE5) the exact bounds of the records dropped from the capture's list, sorted (disjoint: a record is replaced by the pool made
+// over it), for the buffer bindings' lock-free test: a binding that begins in one brings it back (nvn_record_revive). Each thread
+// searches its own copy, taken again when dead_gen moved
+std::mutex dead_mu;
+std::vector<std::pair<uint64_t, uint64_t>> dead_rng;
+std::atomic<uint64_t> dead_gen{1};
+int64_t st_rec_revived = 0, st_rec_inuse = 0;   // (nvn_pools_mu)
+void dead_rebuild_locked() {   // (nvn_pools_mu held)
+    std::vector<std::pair<uint64_t, uint64_t>> v;
+    for (const auto& [lo, np] : nvn_pools)
+        if (np.fin_ns && !np.in_use) v.push_back({lo, np.hi});   // (finalized and not seen bound since: watched, dropped or not)
+    std::lock_guard lk(dead_mu);
+    dead_rng.swap(v);
+    dead_gen.fetch_add(1, std::memory_order_release);
+}
 std::unordered_set<uint32_t> cpu_pages, skipped_pages;   // (guest pages the CPU writes, and the ones whose GPU writes were left out; nvn_pools_mu held)
 constexpr uint64_t kLazyWarm = 600;
 std::atomic<uint64_t> nvn_pools_gen{1};   // (bumped when a pool is made: lazy_cpu_page's cache)
@@ -5722,27 +5758,172 @@ void cpu_words_merge() {   // (holding cpu_words_mu)
 // NVN's CPU_NO_ACCESS flag keep no zero pages in RAM. The back end's part: no import of such a pool's pages for another pool's
 // binding (clip_noaccess below), and no upload of a texture whose storage lies in such a pool and is all reserved
 // (texture_touch: the image is made cleared to zero, which is what the storage reads as)
-// (DEGRADE3, RX_VK_CAP_RECORDS_KEEP_S=<s>, default 0: every record stays, as before) The records of pools the game freed stay
-// until their memory is made a pool again, and the capture's range list took them all: 2170 records in the Market at the
-// start of a tour, 10394 after twenty minutes of zone changes, the imports' clipped pieces and the capture's scan with them
-// (3000 -> 6700 ranges, the replay's memory work 0.6 -> 2.9 ms a frame). With a number, a record that has lain outside every
-// live pool for that many seconds (and was made that long ago) is left out of the capture's list; the record itself stays
-// for the flags' lookups
-double cap_records_keep_s() {
-    static const double v = getenv("RX_VK_CAP_RECORDS_KEEP_S") ? atof(getenv("RX_VK_CAP_RECORDS_KEEP_S")) : 0.0;
+// (DEGRADE5, RX_VK_CAP_RECORDS_DROP=1; off: every record stays, as it did) The records of pools the game freed stayed until their
+// memory was made a pool again, and the capture's range list took them all: 2170 records in the Market at the start of a tour, 13596
+// after twenty minutes of zone changes, the imports' clipped pieces and the capture's scan with them (3000 -> 6600 ranges, the
+// replay's memory work 0.6 -> 3.0 ms a frame). A record was kept because a pool finalized between a submission's capture and its
+// replay may still be bound by that replay (b9eb47c7b). So a record leaves the list once the submissions the game recorded before
+// the finalize have all been taken by the replay, and RX_VK_CAP_RECORDS_LAG more (default 20000, about 35 s of play: the first bindings after a finalize came 2-13 s later, a record the
+// game keeps binding is seen bound, and kept for good, long before). The record itself stays, for the flags' lookups and the report of a binding there
+bool cap_records_drop() {
+    static const bool v = [] {
+        const char* e = getenv("RX_VK_CAP_RECORDS_DROP");
+        const bool on = e && atoi(e) != 0;
+        logf("vk: the capture's list drops the records of finalized pools once their submissions are replayed: %s (RX_VK_CAP_RECORDS_DROP)", on ? "on" : "off");
+        return on;
+    }();
     return v;
 }
-void nvn_pool_record_ranges(std::vector<std::pair<uint64_t, uint64_t>>& out, const std::vector<std::pair<uint64_t, uint64_t>>* live) {
+uint64_t cap_records_lag() {
+    static const uint64_t v = getenv("RX_VK_CAP_RECORDS_LAG") ? (uint64_t)std::max(0, atoi(getenv("RX_VK_CAP_RECORDS_LAG"))) : 20000;
+    return v;
+}
+void nvn_pool_record_ranges(std::vector<std::pair<uint64_t, uint64_t>>& out) {
     std::lock_guard lk(nvn_pools_mu);
-    const double keep = live ? cap_records_keep_s() : 0.0;
-    const uint64_t now = keep > 0 ? (uint64_t)host->now_ns() : 0;
     for (auto& [lo, np] : nvn_pools) {
-        const uint64_t a = lo & ~4095ull, b = (np.hi + 4095) & ~4095ull;
-        if (keep > 0) {
-            if (ranges_hit(*live, a, b)) np.seen_ns = now;
-            else if ((double)(now - std::max(np.seen_ns, np.made_ns)) > keep * 1e9) continue;
+        if (np.dropped) continue;
+        out.push_back({lo & ~4095ull, (np.hi + 4095) & ~4095ull});
+    }
+}
+void nvn_rec_counts(int64_t* fin, int64_t* drop, int64_t* rev, int64_t* use) {
+    std::lock_guard lk(nvn_pools_mu);
+    *fin = st_rec_finalized, *drop = st_rec_dropped, *rev = st_rec_revived, *use = st_rec_inuse;
+}
+bool nvn_records_expire() {   // (cap_ranges_mu held, nvn_pools_mu taken here: the order nvn_pool_record_ranges has)
+    if (!cap_records_drop()) return false;
+    std::lock_guard lk(nvn_pools_mu);
+    if (nvn_fin_pending.empty()) return false;
+    const uint64_t taken = submits_taken.load(std::memory_order_acquire), lag = cap_records_lag();
+    bool any = false;
+    for (size_t i = 0; i < nvn_fin_pending.size();) {
+        const auto [lo, sub] = nvn_fin_pending[i];
+        auto it = nvn_pools.find(lo);
+        if (it == nvn_pools.end() || it->second.fin_sub != sub) {   // (made a pool again over it, or gone: nothing to drop)
+            nvn_fin_pending[i] = nvn_fin_pending.back(), nvn_fin_pending.pop_back();
+        } else if (it->second.in_use) {   // (bound after its finalize: stays for good)
+            nvn_fin_pending[i] = nvn_fin_pending.back(), nvn_fin_pending.pop_back();
+        } else if (taken >= sub + 1 + lag) {
+            it->second.dropped = true, it->second.drop_ns = (uint64_t)host->now_ns(), any = true, st_rec_dropped++;
+            nvn_fin_pending[i] = nvn_fin_pending.back(), nvn_fin_pending.pop_back();
+        } else i++;
+    }
+    if (any) dead_rebuild_locked();
+    return any;
+}
+void nvn_record_finalized(uint64_t gpu, uint64_t size) {   // (the game's thread, at the finalize of a live pool)
+    std::lock_guard lk(nvn_pools_mu);
+    auto it = nvn_pools.find(gpu);
+    if (it == nvn_pools.end() || it->second.hi != gpu + size || it->second.fin_ns) return;
+    it->second.fin_ns = (uint64_t)host->now_ns();
+    it->second.fin_sub = submits_queued.load(std::memory_order_acquire);
+    if (cap_records_drop()) nvn_fin_pending.push_back({gpu, it->second.fin_sub});
+    st_rec_finalized++;
+    if (cap_records_drop()) dead_rebuild_locked();
+}
+/// (DEGRADE5) a buffer binding of [g, ...) (a guest address): when it begins in a record dropped from the capture's list, the game
+/// still uses that memory (8 records in 1000 s of the Market's tour, bound again and again, seconds after
+/// their finalize): the record comes back into the list now, its pages stamped for the mirrors' next copy (cap_pool_born_now)
+void cap_dead_touch(uint64_t g) {
+    thread_local std::vector<std::pair<uint64_t, uint64_t>>* snap = nullptr;
+    thread_local uint64_t seen = ~0ull;
+    if (!snap) snap = new std::vector<std::pair<uint64_t, uint64_t>>();
+    if (dead_gen.load(std::memory_order_acquire) != seen) {
+        std::lock_guard lk(dead_mu);
+        *snap = dead_rng;
+        seen = dead_gen.load(std::memory_order_relaxed);
+    }
+    if (snap->empty()) return;
+    auto it = std::upper_bound(snap->begin(), snap->end(), std::make_pair(g, ~uint64_t(0)));
+    if (it == snap->begin() || g >= std::prev(it)->second) return;
+    uint64_t lo = 0, hi = 0, since_fin_sub = 0;
+    double dropped_s = 0, fin_s = 0;
+    int64_t n_rev = 0;
+    bool was_dropped = false;
+    {
+        std::lock_guard lk(nvn_pools_mu);
+        NvnPool* np = nvn_pool_at(g, &lo);
+        if (!np || !np->fin_ns || np->in_use || g >= np->hi) return;   // (another thread marked it first, or a pool is there now)
+        np->in_use = true;
+        st_rec_inuse++;
+        was_dropped = np->dropped;
+        hi = np->hi;
+        if (was_dropped) np->dropped = false, np->revived++, n_rev = ++st_rec_revived;
+        dropped_s = ((int64_t)host->now_ns() - (int64_t)np->drop_ns) / 1e9;
+        fin_s = ((int64_t)host->now_ns() - (int64_t)np->fin_ns) / 1e9;
+        since_fin_sub = submits_taken.load(std::memory_order_acquire) - np->fin_sub;
+        dead_rebuild_locked();
+    }
+    if (!was_dropped) return;
+    cap_pool_born_now(lo, hi - lo);
+    if (n_rev <= 20)
+        logf("vk: RX_VK_CAP_RECORDS_DROP: a binding of %#llx began in the dropped record %#llx..%#llx (finalized %.2f s and %llu submissions ago, "
+             "out of the list %.2f s): back in the list, a revive (#%lld)", (unsigned long long)g, (unsigned long long)lo, (unsigned long long)hi, fin_s,
+             (unsigned long long)since_fin_sub, dropped_s, (long long)n_rev);
+}
+// (DEGRADE5, RX_VK_CAP_DEAD_DIAG=1, a measurement: it takes a lock at each binding) where a buffer binding begins: in no record, in a
+// live pool's record, or in the record of a finalized pool: how many submissions and seconds after the finalize, whether the record
+// was dropped from the list by then, and how many different dead records are bound
+bool cap_dead_diag() {
+    static const bool v = getenv("RX_VK_CAP_DEAD_DIAG") && atoi(getenv("RX_VK_CAP_DEAD_DIAG")) != 0;
+    return v;
+}
+void cap_dead_note(uint64_t g, uint64_t n, bool written) {
+    if (!cap_dead_diag() || g >= (1ull << 40)) return;
+    static std::atomic<int64_t> none{0}, live{0}, dead{0}, dead_dropped{0}, dead_written{0}, runs_past{0};
+    static std::atomic<int64_t> sub_h[9], sec_h[8];   // (submissions since the finalize: <0 not replayed yet, 0, 1-7, 8-15, 16-63, 64-255, 256-1023, 1024-4095, more; seconds: <0.1, <0.5, <1, <5, <10, <30, <120, more)
+    static std::atomic<int64_t> next_log_ns{0};
+    int kind = 0;   // (0 none, 1 live record, 2 finalized record)
+    bool was_dropped = false, fresh = false, past = false;
+    int64_t sub_since = 0;
+    double sec_since = 0;
+    {
+        std::lock_guard lk(nvn_pools_mu);
+        NvnPool* np = nvn_pool_at(g, nullptr);
+        if (np && g < np->hi) {
+            if (!np->fin_ns) kind = 1;
+            else {
+                kind = 2;
+                was_dropped = np->dropped;
+                fresh = !np->dead_hits++;
+                past = g + n > np->hi;
+                sub_since = (int64_t)submits_taken.load(std::memory_order_acquire) - (int64_t)np->fin_sub;
+                sec_since = ((int64_t)host->now_ns() - (int64_t)np->fin_ns) / 1e9;
+            }
         }
-        out.push_back({a, b});
+    }
+    if (kind == 0) none++;
+    else if (kind == 1) live++;
+    else {
+        if (fresh && st_dead_distinct.load() < 40)
+            logf("vk: RX_VK_CAP_DEAD_DIAG: first binding of %#llx +%#llx%s in a finalized pool's record: %lld submissions and %.2f s after the finalize%s",
+                 (unsigned long long)g, (unsigned long long)n, written ? " (written)" : "", (long long)sub_since, sec_since,
+                 was_dropped ? " (record already out of the list)" : "");
+        dead++;
+        if (written) dead_written++;
+        if (was_dropped) dead_dropped++;
+        if (past) runs_past++;
+        if (fresh) st_dead_distinct++;
+        sub_h[sub_since < 0 ? 0 : sub_since == 0 ? 1 : sub_since < 8 ? 2 : sub_since < 16 ? 3 : sub_since < 64 ? 4 : sub_since < 256 ? 5 : sub_since < 1024 ? 6 : sub_since < 4096 ? 7 : 8]++;
+        sec_h[sec_since < 0.1 ? 0 : sec_since < 0.5 ? 1 : sec_since < 1 ? 2 : sec_since < 5 ? 3 : sec_since < 10 ? 4 : sec_since < 30 ? 5 : sec_since < 120 ? 6 : 7]++;
+    }
+    const int64_t now = host->now_ns();
+    int64_t due = next_log_ns.load(std::memory_order_relaxed);
+    if (now >= due && next_log_ns.compare_exchange_strong(due, now + 10'000'000'000ll)) {
+        int64_t fin, drp, rev, inu;
+        {
+            std::lock_guard lk(nvn_pools_mu);
+            fin = st_rec_finalized, drp = st_rec_dropped, rev = st_rec_revived, inu = st_rec_inuse;
+        }
+        logf("vk: RX_VK_CAP_DEAD_DIAG: bindings in no record %lld, in a live pool's record %lld, in a finalized pool's record %lld (written %lld, "
+             "record already dropped from the list %lld, running past its end %lld; %lld different records); by submissions since the finalize "
+             "[not replayed yet %lld, 0: %lld, 1-7: %lld, 8-15: %lld, 16-63: %lld, 64-255: %lld, 256-1023: %lld, 1024-4095: %lld, more: %lld]; "
+             "by seconds [<0.1: %lld, <0.5: %lld, <1: %lld, <5: %lld, <10: %lld, <30: %lld, <120: %lld, more: %lld]; records finalized %lld, dropped %lld, revived %lld, marked in use %lld",
+             (long long)none.load(), (long long)live.load(), (long long)dead.load(), (long long)dead_written.load(), (long long)dead_dropped.load(),
+             (long long)runs_past.load(), (long long)st_dead_distinct.load(),
+             (long long)sub_h[0].load(), (long long)sub_h[1].load(), (long long)sub_h[2].load(), (long long)sub_h[3].load(), (long long)sub_h[4].load(),
+             (long long)sub_h[5].load(), (long long)sub_h[6].load(), (long long)sub_h[7].load(), (long long)sub_h[8].load(),
+             (long long)sec_h[0].load(), (long long)sec_h[1].load(), (long long)sec_h[2].load(), (long long)sec_h[3].load(), (long long)sec_h[4].load(),
+             (long long)sec_h[5].load(), (long long)sec_h[6].load(), (long long)sec_h[7].load(), (long long)fin, (long long)drp, (long long)rev, (long long)inu);
     }
 }
 bool nvn_pool_record_at(uint64_t g, uint64_t* lo, uint64_t* hi, uint32_t* flags, uint64_t* made_ns) {
@@ -7144,7 +7325,9 @@ void memory_pool_flags(uint64_t gpu, uint64_t size, uint32_t flags) {   // (TICK
     std::lock_guard lk(nvn_pools_mu);
     auto it = nvn_pools.upper_bound(gpu);
     if (it != nvn_pools.begin() && std::prev(it)->second.hi > gpu) --it;
-    while (it != nvn_pools.end() && it->first < gpu + size) it = nvn_pools.erase(it);   // (memory reused)
+    bool had_dropped = false;
+    while (it != nvn_pools.end() && it->first < gpu + size) had_dropped |= it->second.fin_ns != 0, it = nvn_pools.erase(it);   // (memory reused)
+    if (had_dropped) dead_rebuild_locked();   // (DEGRADE5)
     // (a new pool over memory an older one left out write-backs of: those GPU bytes are no one's now)
     if (!skipped_pages.empty())
         for (uint64_t q = gpu >> kPageShift; q < (gpu + size + 4095) >> kPageShift; q++) skipped_pages.erase((uint32_t)q);
@@ -7353,6 +7536,8 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     if (written) rbearly_note_written(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size);   // (ORDER2, RX_VK_RB_EARLY: an overlap taints a served range)
     if (written && rbwho_on()) rbwho_write(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size);
     if (cap_only_gpu()) cap_excl_note(gpu, size, written ? "a buffer binding (written)" : "a buffer binding", __builtin_return_address(0));
+    if (cap_records_drop()) cap_dead_touch(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu);   // (DEGRADE5)
+    if (cap_dead_diag()) cap_dead_note(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size, written);   // (DEGRADE5)
     // (below 1 TB a GPU address is the guest address itself, and a pool holds the whole range or nothing: the host's
     // two translations are for the virtual pools above)
     uint64_t guest = gpu;
@@ -8310,6 +8495,7 @@ void finalize_retire() {   // (pools_mu held, at a submission's start)
     }
 }
 void memory_pool_finalized(uint64_t gpu, uint64_t size) {   // (the game's thread, at nvnMemoryPoolFinalize of a live pool)
+    if (size && gpu < (1ull << 40) && cap_only_gpu() && (cap_records_drop() || cap_dead_diag())) nvn_record_finalized(gpu, size);   // (DEGRADE5)
     if (!pool_finalize_on() || !size || gpu >= (1ull << 40) || !capture_on()) return;
     std::lock_guard lk(fin_mu);
     fin_notes.push_back({gpu, gpu + size, submits_queued.load(std::memory_order_acquire)});

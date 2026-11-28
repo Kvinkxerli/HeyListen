@@ -44,8 +44,22 @@ def main():
     if "hos_gpu_live_pools" not in block(source, "void refresh_pool_ranges_locked("):
         raise SystemExit("the pool list's refresh does not read the host's live pools")
     union = block(source, "std::vector<std::pair<uint64_t, uint64_t>> capture_union_locked(")
-    if "nvn_pool_record_ranges(gpu, &live_now);" not in union or "ranges_clip(imp, gpu, true)" not in union:
+    if "nvn_pool_record_ranges(gpu);" not in union or "ranges_clip(imp, gpu, true)" not in union:
         raise SystemExit("the clip does not keep every pool the back end has a record of")
+    # (DEGRADE5) a finalized pool's record leaves the capture's list only once the submissions recorded before the finalize are taken
+    if "nvn_records_expire()" not in block(source, "void refresh_pool_ranges_locked("):
+        raise SystemExit("the pool list's refresh does not expire the finalized pools' records")
+    if "nvn_record_finalized(gpu, size)" not in block(source, "void memory_pool_finalized("):
+        raise SystemExit("the finalize does not mark the pool's record")
+    expire = block(source, "bool nvn_records_expire() {")
+    if "taken >= sub + 1 + lag" not in expire or "it->second.fin_sub != sub" not in expire:
+        raise SystemExit("a record is dropped before its last submission is taken, or a newer pool's record is dropped")
+    if "cap_dead_touch(" not in block(source, "BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {"):
+        raise SystemExit("a buffer binding into a dropped record does not bring it back")
+    if "cap_pool_born_now(lo, hi - lo)" not in block(source, "void cap_dead_touch(uint64_t g) {"):
+        raise SystemExit("a revived record is not made GPU-visible and stamped at once")
+    if "if (np.dropped) continue;" not in block(source, "void nvn_pool_record_ranges(std::vector<std::pair<uint64_t, uint64_t>>& out) {"):
+        raise SystemExit("the list still takes a dropped record")
     if "o->magic == NVN_MAGIC('P', 'O', 'O', 'L')" not in block((ROOT / "host" / "nvn_native.c").read_text(encoding="utf-8"),
                                                                 "NV(nvnMemoryPoolFinalize)"):
         raise SystemExit("a pool finalized twice untracks its range twice")

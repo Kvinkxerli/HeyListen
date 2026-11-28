@@ -52,6 +52,7 @@ static std::vector<Range> pools = {{0x2000, 0x1000}};
 static uint64_t capture_pool_max() { return 1u << 20; }
 static uint64_t eager_captures() { return expiry; }
 static int cap_only_gpu() { return only_gpu; }
+static bool nvn_records_expire() { return false; }   // (DEGRADE5: no finalized records in this fixture)
 static void* GetModuleHandleA(const char*) { return nullptr; }
 static void* GetProcAddress(void*, const char*) { return nullptr; }
 struct Host {
