@@ -159,6 +159,8 @@ stutters more than usual. The second start is smooth again.
 * **Above 120 fps, a sign's or a chest's text can take up to 6 seconds to appear** when Link takes a step back before
   reading. At a frame rate limit of 120 or less the text comes at once: set the limit there if it bothers you. The
   game's log has a `talk:` line for each text box with the time it took.
+* **A loading screen can, rarely, never end** (seen once; the fix is in progress). Close the game and start it again;
+  `RX_VK_ORDER_THREAD=0` in `hookshot_env.txt` avoids it.
 * **A rare crash a few seconds after entering an area** (seen in Dodongo's Cavern).
 * **A rare one-frame white floor in Gerudo Fortress**, and **a rare single black frame of the 3D picture** with the HUD
   intact.
