@@ -5933,7 +5933,9 @@ void cpu_words_merge() {   // (holding cpu_words_mu)
 // NVN's CPU_NO_ACCESS flag keep no zero pages in RAM. The back end's part: no import of such a pool's pages for another pool's
 // binding (clip_noaccess below), and no upload of a texture whose storage lies in such a pool and is all reserved
 // (texture_touch: the image is made cleared to zero, which is what the storage reads as)
-// (DEGRADE5, RX_VK_CAP_RECORDS_DROP=1; off: every record stays, as it did) The records of pools the game freed stayed until their
+// (DEGRADE5, on by default; RX_VK_CAP_RECORDS_DROP=0: every record stays, as it did. On the RTX 5070 over a 19-minute tour the
+// Market at its fourth visit: 90.7 fps with it, 78.5 with the shared union alone, 74.4 with neither; 0 revives at the default lag;
+// the "capture leaves out" count 287K with it against 292K without) The records of pools the game freed stayed until their
 // memory was made a pool again, and the capture's range list took them all: 2170 records in the Market at the start of a tour, 13596
 // after twenty minutes of zone changes, the imports' clipped pieces and the capture's scan with them (3000 -> 6600 ranges, the
 // replay's memory work 0.6 -> 3.0 ms a frame). A record was kept because a pool finalized between a submission's capture and its
@@ -5943,7 +5945,7 @@ void cpu_words_merge() {   // (holding cpu_words_mu)
 bool cap_records_drop() {
     static const bool v = [] {
         const char* e = getenv("RX_VK_CAP_RECORDS_DROP");
-        const bool on = e && atoi(e) != 0;
+        const bool on = e ? atoi(e) != 0 : true;   // (on by default since 28 Nov: proof in the comment above)
         logf("vk: the capture's list drops the records of finalized pools once their submissions are replayed: %s (RX_VK_CAP_RECORDS_DROP)", on ? "on" : "off");
         return on;
     }();

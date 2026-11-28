@@ -63,6 +63,11 @@ stutters more than usual. The second start is smooth again.
   the game was never told how much memory it used, so it never gave any back; its memory grew by several GB in the first
   minutes, until the system ran short and the frame rate collapsed, or the game closed. It is told on every PC now
   (`HOS_MEMINFO_OLD=1` in `hookshot_env.txt` gives the old behaviour back).
+* **Frame rate falling during a long session with many area changes**: the renderer kept a record of every block of
+  graphics memory the game had ever freed and went through all of them several times a frame, more and more often as
+  areas were visited (in a 20-minute tour of areas, Castle Town's market went from 100 to 74 fps; it now ends at 91).
+  The records the game no longer uses are let go, and the list is built once and shared
+  (`RX_VK_CAP_RECORDS_DROP=0` and `RX_VK_CAP_UNION_SHARE=0` in `hookshot_env.txt` give the old behaviour back).
 * **Textures starved for a whole session on PCs whose page file is managed by Windows**: when the system's memory
   commit ran close to its limit, the game gave up its textures' memory and never got it back, because Windows only
   grows the page file when a request does not fit. The game now asks Windows for more first (Windows may grow the page
@@ -146,15 +151,14 @@ stutters more than usual. The second start is smooth again.
 * **On an integrated GPU, the first start after installing can freeze about 20 seconds** when play begins. Later starts do
   not.
 * **A freeze of 1 to 2 seconds at the start of play**, and shorter ones when an area loads.
-* **The frame rate falls during a long session with many area changes** (about a quarter lower after ten areas; older
-  than this release; restarting the game restores it). One cause is found; `RX_VK_CAP_RECORDS_DROP=1` in
-  `hookshot_env.txt` is an experimental cure for it (it keeps the capture's memory list from growing with every area
-  visited), so it is not on by default.
+* **The frame rate can still fall during a long session on cards with 8 GB of video memory or less**, after many area
+  changes (the graphics card's own time grows as its memory fills; restarting the game restores it). Older than this
+  release; under investigation.
 * **Above 60 fps, the pieces of a cut sign and other debris can fall slowly** on some PCs (reported at about 160 fps;
   normal at a 60 limit). Under investigation.
-* **A sign's or a chest's text can take 2 to 5 seconds to appear**, now and then (reported in Goron City). The game's
-  log now has a `talk:` line for each text box with the time it took: a `hookshot_log.txt` from a session where it
-  happens tells where the seconds go.
+* **Above 120 fps, a sign's or a chest's text can take up to 6 seconds to appear** when Link takes a step back before
+  reading. At a frame rate limit of 120 or less the text comes at once: set the limit there if it bothers you. The
+  game's log has a `talk:` line for each text box with the time it took.
 * **A rare crash a few seconds after entering an area** (seen in Dodongo's Cavern).
 * **A rare one-frame white floor in Gerudo Fortress**, and **a rare single black frame of the 3D picture** with the HUD
   intact.
