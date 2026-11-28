@@ -32,4 +32,19 @@ inline bool late_fix_gives_up(bool order_thread, int64_t ns_without_progress, in
     return order_thread && ns_without_progress > limit_ns;
 }
 
+/// (HANG2, RX_VK_WAIT_NET) Whether a wait for the timeline value `v` that ran 250 ms without it may be served by a signal sent from the CPU:
+/// the order thread on and idle (nothing queued, nothing held or handed over and not done), no queue stopped at an event wait, nothing
+/// held back in a batch, the timeline below v, every signal sent already reached (none pending: a host signal above a pending one would
+/// put the timeline back) and v recorded whole (done_max). The recordings behind a present the order thread held signal below it while
+/// pushed and done_max rise to their own values; with no recording after, nothing sends the rest: the main PC's load that never ended
+struct NetState {
+    bool order_thread = false, ot_idle = false, holding = false, held_present = false, stopped_queues = false, batch_held = false;
+    uint64_t completed = 0, last_signal_sent = 0, done_max = 0;
+};
+inline bool wait_net_catches(const NetState& n, uint64_t v) {
+    if (!v || !n.order_thread || !n.ot_idle || n.holding || n.held_present || n.stopped_queues || n.batch_held) return false;
+    if (n.completed >= v || n.last_signal_sent > n.completed || n.last_signal_sent >= v) return false;
+    return n.done_max >= v;
+}
+
 }   // namespace timeline_order

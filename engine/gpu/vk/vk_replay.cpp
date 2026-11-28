@@ -890,14 +890,81 @@ void queue_flush_poll() {
 }
 } // namespace
 namespace {
-void wait_value(uint64_t v) {
+// ---- (HANG2, RX_VK_WAIT_NET=0: off) the wait for a timeline value in slices, and the net under it ----
+// The recordings the order thread runs behind a present it holds signal below that present (timeline_order::signal_at), while `pushed`
+// and done_max rise to their own values; the present then signals its own value, and what lies between is signalled by the NEXT
+// recording only. With none coming (a load whose last jobs ran behind a held present: the main PC, 28 Nov, MovieOperateThread in
+// wait_value for 35 s, the order thread idle) the timeline stays below `pushed` for ever. A wait that is not served after a slice
+// (250 ms) asks wait_net_catch (below, with the order thread): when the order thread is idle with nothing queued or held, no queue is
+// stopped, the GPU has reached every signal sent, and the value asked is one recorded whole (done_max), the missing signal is sent
+// from the CPU, once, and the wait goes on. Otherwise it waits as before
+// (RX_VK_TEST_CAP_SIGNAL=<n>, a test, default 0: off) makes the defect on purpose: from the n-th present on, the recordings signals
+// are not sent (as if the capped path had left them out and nothing came after), until the net catch-up has been sent or 10 s have
+// passed; the log says when it began and when it ended. The game goes on only if the net works
+std::atomic<int64_t> tc_began_ns{0};
+std::atomic<bool> tc_active{false}, tc_done{false};
+int64_t test_cap_n() {
+    static const int64_t n = getenv("RX_VK_TEST_CAP_SIGNAL") ? std::max<int64_t>(0, atoll(getenv("RX_VK_TEST_CAP_SIGNAL"))) : 0;
+    return n;
+}
+void test_cap_present() {
+    const int64_t n = test_cap_n();
+    if (!n || tc_done.load(std::memory_order_relaxed) || tc_active.load(std::memory_order_relaxed) || presents_now < n) return;
+    tc_began_ns.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    tc_active.store(true, std::memory_order_release);
+    logf("vk: RX_VK_TEST_CAP_SIGNAL: from present %lld on the recordings timeline signals are left out (the defect, on purpose), until the net sends one or 10 s", (long long)presents_now);
+}
+bool test_cap_suppress() {
+    if (!test_cap_n() || !tc_active.load(std::memory_order_acquire)) return false;
+    if (std::chrono::steady_clock::now().time_since_epoch().count() - tc_began_ns.load(std::memory_order_relaxed) > 10000000000ll) {
+        tc_active.store(false), tc_done.store(true);
+        logf("vk: RX_VK_TEST_CAP_SIGNAL: 10 s passed without the net: the signals go on again (the net did NOT catch it)");
+        return false;
+    }
+    return true;
+}
+bool wait_net_on() {
+    static const bool v = !getenv("RX_VK_WAIT_NET") || atoi(getenv("RX_VK_WAIT_NET")) != 0;
+    return v;
+}
+struct WaitNetSlot {
+    std::atomic<uint64_t> v{0};
+    std::atomic<int64_t> since{0};
+    std::atomic<uint32_t> tid{0};
+    std::atomic<const char*> who{nullptr};
+};
+constexpr int kWaitNetSlots = 16;
+WaitNetSlot wn_slots[kWaitNetSlots];
+std::atomic<int64_t> st_net_slices{0}, st_net_catches{0};
+bool wait_net_catch(uint64_t v, const char* who);   // (with the order thread, below)
+void wait_value(uint64_t v, const char* who = "wait_value") {
     WaitScope wait_scope(WS_VALUE);
     queue_flush_for(FR_VALUE);
     VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
     wi.semaphoreCount = 1;
     wi.pSemaphores = &timeline;
     wi.pValues = &v;
-    vkWaitSemaphores(dev.device, &wi, UINT64_MAX);
+    if (!wait_net_on()) {
+        vkWaitSemaphores(dev.device, &wi, UINT64_MAX);
+    } else {
+        int slot = -1;
+        for (int i = 0; i < kWaitNetSlots && slot < 0; i++) {
+            uint64_t zero = 0;
+            if (wn_slots[i].v.compare_exchange_strong(zero, v ? v : 1, std::memory_order_acq_rel)) slot = i;
+        }
+        if (slot >= 0) {
+            wn_slots[slot].since.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+            wn_slots[slot].tid.store((uint32_t)GetCurrentThreadId(), std::memory_order_relaxed);
+            wn_slots[slot].who.store(who, std::memory_order_release);
+        }
+        for (;;) {
+            const VkResult res = vkWaitSemaphores(dev.device, &wi, 250000000ull);
+            if (res != VK_TIMEOUT) break;
+            st_net_slices.fetch_add(1, std::memory_order_relaxed);
+            wait_net_catch(v, who);
+        }
+        if (slot >= 0) wn_slots[slot].v.store(0, std::memory_order_release);
+    }
     (void)completed();   // (RX_VK_POOL_MIRROR: its staged write-backs applied)
 }
 bool wait_recorded_own(uint64_t f, uint64_t timeout_ns, int* ok);
@@ -5512,7 +5579,7 @@ void finish_recording_deferred(uint64_t value) {
     const MemView view = memory_view();
     memory_submission_handoff(view);
     const uint64_t at = timeline_order::signal_at(done_max, oldest_unfinished(), ot_held_present.load(std::memory_order_acquire));
-    const bool signal = timeline_order::signal_moves(at, signaled);   // (DECOUPLE3: below a present the order thread holds)
+    const bool signal = timeline_order::signal_moves(at, std::max(signaled, tl_signal_sent.load(std::memory_order_acquire))) && !test_cap_suppress();   // (DECOUPLE3: below a present the order thread holds; HANG2: and the CPU catch-up)
     if (signal) signaled = at;
     EarlyGroup& G = *defer_group;
     SubmitPrep P;
@@ -5554,7 +5621,7 @@ void finish_recording(uint64_t value) {
     memory_end_submission(r.cmd);
     full_barrier(r.cmd, "barrier (recording end)");
     const uint64_t at = timeline_order::signal_at(done_max, oldest_unfinished(), ot_held_present.load(std::memory_order_acquire));
-    const bool signal = timeline_order::signal_moves(at, signaled);   // (DECOUPLE3: below a present the order thread holds)
+    const bool signal = timeline_order::signal_moves(at, std::max(signaled, tl_signal_sent.load(std::memory_order_acquire))) && !test_cap_suppress();   // (DECOUPLE3: below a present the order thread holds; HANG2: and the CPU catch-up)
     if (signal) signaled = at;
     submit_recording(r, signal, at);
 }
@@ -6223,7 +6290,7 @@ void wait_queue_empty();
 bool replay_behind();
 void finish() {
     wait_queue_empty();
-    wait_value(pushed.load());
+    wait_value(pushed.load(), "finish");
 }
 /// (the game's nvnQueueFinish; RX_VK_LAG_LOG: what the GPU and the order's stopped queues have left when it returns)
 void finish_game() {
@@ -6647,7 +6714,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
                     if (unforced && replay_behind()) wait_queue_empty();   // (not recorded whole: as before)
                     rbs.mark(1);
                     const auto p1 = steady();
-                    wait_value(v);
+                    wait_value(v, "invalidate");
                     rbs.mark(3);
                     phase_ns[readback_wait::kRecorded] += ns_since(p0, p1), phase_ns[readback_wait::kGpu] += ns_since(p1, steady());
                 } else {
@@ -6665,7 +6732,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
                                 logf("vk: readback strict: %lld waits on the light meter ran out of RX_VK_STRICT_BOUND_MS and read on", (long long)st_cut.load());
                         }
                     } else {
-                        wait_value(v);
+                        wait_value(v, "invalidate (strict)");
                     }
                     phase_ns[readback_wait::kStrict] += ns_since(s0, steady());
                     rbs.mark(4);
@@ -8135,7 +8202,8 @@ void do_present(const nvn_tex* t, const int crop[4]) {
         full_barrier(r.cmd);
         {   // (DECOUPLE3) its own value, never below a signal already sent: the recordings behind a present the order thread held
             // signal below it (timeline_order::signal_at). Were one above it, the timeline would go back (the load hang, 4.9)
-            const bool rises = timeline_order::signal_moves(value, signaled);
+            test_cap_present();   // (HANG2: RX_VK_TEST_CAP_SIGNAL counts this present)
+            const bool rises = timeline_order::signal_moves(value, std::max(signaled, tl_signal_sent.load(std::memory_order_acquire))) && !test_cap_suppress();
             static int64_t back = 0;
             if (!rises && back++ < 8)
                 logf("vk: a present's value %llu is not above the timeline's last signal %llu: not signalled", (unsigned long long)value,
@@ -9665,6 +9733,51 @@ void ot_main() {
         }
     }
 }
+/// (HANG2) the net under wait_value: called by a wait whose slice (250 ms) ended without its value. True if it sent the missing signal.
+/// The condition, all of it: the order thread on, idle (nothing queued, nothing held or handed over and not done), no queue stopped at an
+/// event wait, nothing held back in a batch, the timeline's value below the one asked, every signal sent reached by the GPU (so none is
+/// pending: a host signal above a pending one would put the timeline back), and the value asked recorded whole (done_max). Then the
+/// timeline is signalled to v from the CPU, once; dev.present_mu is taken (try) so no submit slips in between the check and the signal
+bool wait_net_catch(uint64_t v, const char* who) {
+    timeline_order::NetState ns;
+    ns.order_thread = order_thread_on();
+    if (!ns.order_thread || !v) return false;
+    ns.holding = ot_holding.load(std::memory_order_acquire), ns.held_present = ot_held_present.load(std::memory_order_acquire) != 0;
+    ns.stopped_queues = blocked_n.load(std::memory_order_acquire) != 0;
+    if (ns.holding || ns.held_present || ns.stopped_queues) return false;
+    {
+        std::lock_guard lk(ot_mu);
+        ns.ot_idle = ot_jobs.empty() && ot_seq_done.load(std::memory_order_acquire) >= ot_seq_pushed;
+    }
+    if (!ns.ot_idle) return false;
+    std::unique_lock pl(dev.present_mu, std::try_to_lock);
+    if (!pl.owns_lock()) return false;
+    ns.batch_held = !pend.cbs.empty();
+    ns.completed = completed();
+    const uint64_t c = ns.completed;
+    const uint64_t sent = ns.last_signal_sent = tl_signal_sent.load(std::memory_order_acquire);
+    const uint64_t dm = ns.done_max = done_max;   // (replay_mu's; read as it stands: a value below v means a recording is still to come)
+    if (!timeline_order::wait_net_catches(ns, v)) return false;
+    VkSemaphoreSignalInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
+    si.semaphore = timeline;
+    si.value = v;
+    const VkResult res = vkSignalSemaphore(dev.device, &si);
+    if (res != VK_SUCCESS) {
+        logf("vk: wait net: signalling the timeline to %llu failed (%d)", (unsigned long long)v, (int)res);
+        return false;
+    }
+    note_signal_sent(v);
+    const int64_t n = st_net_catches.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (tc_active.load(std::memory_order_acquire)) {
+        tc_active.store(false), tc_done.store(true);
+        logf("vk: RX_VK_TEST_CAP_SIGNAL: the net caught it");
+    }
+    if (n <= 16)
+        logf("vk: wait net (RX_VK_WAIT_NET): %s waited 250 ms for value %llu, the timeline at %llu, last signal sent %llu, recorded whole up to %llu, the order thread "
+             "idle (%llu jobs handed over, all done), nothing held or stopped: the missing signal sent from the CPU (catch %lld)", who, (unsigned long long)v,
+             (unsigned long long)c, (unsigned long long)sent, (unsigned long long)dm, (unsigned long long)ot_seq_done.load(), (long long)n);
+    return true;
+}
 uint64_t ot_progress() { return ot_seq_done.load(std::memory_order_acquire); }
 /// (DECOUPLE) the order thread's stall watch: when its done mark has not moved for 3 s with jobs handed over and not done (a load that never
 /// ends: PC 3050 matrix82 kO1 and mO3, presents stopped 4 s after "play: began"), a line says which job it is on and where every thread that
@@ -9715,6 +9828,19 @@ void ot_watch() {
             snprintf(b, sizeof b, " %s: %s %.1f s;", thread_name_of(where_slots[k].tid.load(std::memory_order_relaxed)).c_str(), kWaitSite[site], for_s);
             where += b;
         }
+        std::string waiters_s;
+        for (int k = 0; k < kWaitNetSlots; k++) {   // (HANG2: each wait_value now: the value, the timeline, the last signal sent, who, how long)
+            const uint64_t wv = wn_slots[k].v.load(std::memory_order_acquire);
+            if (!wv) continue;
+            char b[256];
+            const char* wh = wn_slots[k].who.load(std::memory_order_acquire);
+            snprintf(b, sizeof b, " [%s: %s waits for %llu (timeline %llu, last signal sent %llu) %.1f s]", thread_name_of(wn_slots[k].tid.load(std::memory_order_relaxed)).c_str(),
+                     wh ? wh : "?", (unsigned long long)wv, (unsigned long long)completed(), (unsigned long long)tl_signal_sent.load(),
+                     (now - wn_slots[k].since.load(std::memory_order_relaxed)) / 1e9);
+            waiters_s += b;
+        }
+        logf("vk: order thread watch: wait net: %lld slices ended unserved, %lld catches; value waiters:%s", (long long)st_net_slices.load(), (long long)st_net_catches.load(),
+             waiters_s.empty() ? " none" : waiters_s.c_str());
         logf("vk: order thread watch: %s; done mark still %.1f s: job %llu not done (%llu handed over, %zu queued; on job kind %d value %llu, -2: a held present), "
              "presents handed over and not shown %d, threads waiting for it %d, its done value %llu, holding %d, stopped queues %d; where:%s",
              no_present ? "no present handed over for 5 s or more" : "its done mark stopped", (now - last_move) / 1e9, (unsigned long long)(done + 1), (unsigned long long)pushed, queued, ot_cur_kind.load(),
