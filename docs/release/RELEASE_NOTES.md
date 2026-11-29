@@ -54,6 +54,9 @@ stutters more than usual. The second start is smooth again.
 
 ## Fixes
 
+* **First person: a rare crash at the start of play** (about one start in fifteen, seen once): the option's search for Navi, to
+  hide her, followed pointers of objects it only guessed at; it now checks every one lies in the game's memory before
+  reading it, skips a look-alike whose data does not, and does a bounded amount of work.
 * **One-frame brightness flashes** (the lit ground, the lights and the ground fog getting brighter or darker for a single
   frame, seen in the late-November builds; #93): found and fixed. The **order thread**, the renderer's work on a thread of
   its own that gave those builds their frame-rate gain, is **on by default again** where the game keeps a processor core

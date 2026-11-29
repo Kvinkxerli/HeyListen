@@ -1350,6 +1350,15 @@ static const char *const kHeadMaterials[] = {"Mt_Face", "Mt_Face_Eyelid", "Mt_Fa
     "Mt_Teeth", "Mt_Hairs", "Mt_Hair"};
 
 static int fp_in_main(uint64_t a) { return a >= 0x80020000ULL && a < 0x85020000ULL; }
+extern uint64_t hos_heap_size;
+/* A guest range that may be read: 8-byte aligned, all n bytes inside the heap or inside main (a guest address elsewhere, or
+   one the end of a range cuts, is not mapped: a read there is a host fault). Every pointer followed while an object is only
+   a guess goes through this first */
+static int fp_rd(uint64_t a, uint64_t n) {
+    if (a & 7) return 0;
+    if (a >= HOS_HEAP_BASE) return a < HOS_HEAP_BASE + hos_heap_size && n <= HOS_HEAP_BASE + hos_heap_size - a;
+    return a >= 0x80020000ULL && a < 0x85020000ULL && n <= 0x85020000ULL - a;
+}
 
 /* a guest call with the stack at sp and up to three arguments: x0 after it, in *ret; 0 when the function is not known */
 static int fp_guest_call(Ctx *c, uint64_t fn, uint64_t sp, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t *ret) {
@@ -1376,22 +1385,24 @@ static int fp_set_materials(Ctx *c, uint64_t components, const char *const *name
 /* (only_with: only the models that have a material of that name; NULL every model) */
 static int fp_set_materials_on(Ctx *c, uint64_t components, const char *const *names, unsigned count, int visible, int log,
                                const char *what, const char *only_with) {
+    if (!fp_rd(components + 8, 8)) return 0;
     const uint64_t comp = recomp_load64(c, components + 8);
-    if (!comp || !fp_in_main(recomp_load64(c, comp))) return 0;
+    if (!comp || !fp_rd(comp, 32) || !fp_in_main(recomp_load64(c, comp))) return 0;
+    if (!fp_rd(recomp_load64(c, comp) + 248, 8)) return 0;
     const uint64_t getter = recomp_load64(c, recomp_load64(c, comp) + 248);
     const uint64_t scratch = (c->x[31] - 256) & ~15ULL;   /* (below the guest stack: the name's pointer, then the name) */
     uint64_t holder = 0;
     if (getter == recomp_load64(c, 0x84cd9d58ULL)) holder = recomp_load64(c, comp + 24);
     else if (!fp_guest_call(c, getter, scratch - 16, comp, 0, 0, &holder)) return 0;
-    const uint64_t slots = holder ? recomp_load64(c, holder + 40) : 0;
-    if (!slots) return 0;
+    const uint64_t slots = holder && fp_rd(holder + 40, 8) ? recomp_load64(c, holder + 40) : 0;
+    if (!slots || !fp_rd(slots, 16 * 8)) return 0;   /* (a holder or a slot list that is not in the heap: not a model list) */
     int set = 0;
     for (int i = 0; i < 16; i++) {
         const uint64_t slot = recomp_load64(c, slots + i * 8);
-        const uint64_t model = slot ? recomp_load64(c, slot) : 0;
-        if (!model) break;
+        const uint64_t model = slot && fp_rd(slot, 8) ? recomp_load64(c, slot) : 0;
+        if (!model || !fp_rd(model, 8)) break;
         const uint64_t vt = recomp_load64(c, model);
-        if (!fp_in_main(vt)) break;
+        if (!fp_in_main(vt) || !fp_rd(vt + 208, 8) || !fp_rd(vt + 456, 8)) break;
         if (only_with) {   /* (the model counts only if it has that material) */
             const size_t len = strlen(only_with);
             for (size_t k = 0; k <= len; k++) recomp_store8_sp(c, scratch + 16 + k, (uint8_t)only_with[k]);
@@ -1440,14 +1451,17 @@ static const char *const kNaviMaterials[] = {"Mt_Body", "Mt_Body_AlphaMask", "Mt
    person, not only near the eye, and shown again when it is off. Her light (a small glow) stays. */
 static const char *const kNaviWings[] = {"Mt_Wings"};
 static volatile uint64_t fp_navi_vt, fp_navi_found;
-extern uint64_t hos_heap_size;
 static int fp_heap_ptr(uint64_t a) { return !(a & 7) && a >= HOS_HEAP_BASE && a + 0x1000 < HOS_HEAP_BASE + hos_heap_size; }
-static int fp_navi_try(Ctx *c, uint64_t obj, uint64_t link, uint64_t getter, int *logged) {
+/* (one search's account: the objects that reached a model look-up, at most kNaviLookups of them, each once) */
+enum { kNaviLookups = 48 };
+typedef struct { int logged, lookups; uint64_t done[kNaviLookups]; } FpNaviScan;
+static int fp_navi_try(Ctx *c, uint64_t obj, uint64_t link, uint64_t getter, FpNaviScan *scan) {
     if (obj == link || !fp_heap_ptr(obj) || !fp_in_main(recomp_load64(c, obj))) return 0;   /* (Link himself: not her) */
     const uint64_t comps = recomp_load64(c, obj + 624);
     if (!fp_heap_ptr(comps)) return 0;
     const uint64_t comp = recomp_load64(c, comps + 8);
-    if (!fp_heap_ptr(comp) || !fp_in_main(recomp_load64(c, comp)) || recomp_load64(c, recomp_load64(c, comp) + 248) != getter)
+    if (!fp_heap_ptr(comp) || !fp_in_main(recomp_load64(c, comp)) || !fp_rd(recomp_load64(c, comp) + 248, 8) ||
+        recomp_load64(c, recomp_load64(c, comp) + 248) != getter)
         return 0;
     float l2 = 0;
     for (unsigned i = 0; i < 3; i++) {
@@ -1455,9 +1469,13 @@ static int fp_navi_try(Ctx *c, uint64_t obj, uint64_t link, uint64_t getter, int
         l2 += d * d;
     }
     if (!(l2 < 25.0f)) return 0;
+    for (int i = 0; i < scan->lookups; i++)
+        if (scan->done[i] == obj) return 0;
+    if (scan->lookups >= kNaviLookups) return 0;   /* (the search's cost is bounded) */
+    scan->done[scan->lookups++] = obj;
     const int wings = fp_set_materials(c, comps, kNaviWings, 1, -1, 0, "Navi");
-    if (*logged < 24)
-        (*logged)++, hos_log("first person: Navi search: object %#llx (vtable %#llx) %.2f m from Link, wings %d", (unsigned long long)obj,
+    if (scan->logged < 24)
+        scan->logged++, hos_log("first person: Navi search: object %#llx (vtable %#llx) %.2f m from Link, wings %d", (unsigned long long)obj,
                              (unsigned long long)recomp_load64(c, obj), sqrtf(l2), wings);
     if (wings <= 0) return 0;
     fp_navi_vt = recomp_load64(c, obj), fp_navi_found = obj;
@@ -1465,28 +1483,35 @@ static int fp_navi_try(Ctx *c, uint64_t obj, uint64_t link, uint64_t getter, int
     return 1;
 }
 static void fp_navi_search(Ctx *c, uint64_t link, uint64_t components) {
+    if (!fp_rd(components + 8, 8)) return;
     const uint64_t lcomp = recomp_load64(c, components + 8);
-    if (!fp_heap_ptr(lcomp)) return;
+    if (!fp_heap_ptr(lcomp) || !fp_in_main(recomp_load64(c, lcomp)) || !fp_rd(recomp_load64(c, lcomp) + 248, 8)) return;
     const uint64_t getter = recomp_load64(c, recomp_load64(c, lcomp) + 248);
     static uint64_t first[1280];
-    int n = 0, logged = 0, tried = 0;
+    int n = 0, tried = 0;
+    FpNaviScan scan = {0, 0, {0}};
     const uint64_t roots[2][2] = {{link, 0x2000}, {components, 0x400}};
-    for (int r = 0; r < 2; r++)
+    for (int r = 0; r < 2; r++) {
+        if (!fp_rd(roots[r][0], roots[r][1])) continue;
         for (uint64_t off = 0; off < roots[r][1]; off += 8) {
             const uint64_t p = recomp_load64(c, roots[r][0] + off);
-            if (!fp_heap_ptr(p)) continue;
+            if (!fp_heap_ptr(p) || !fp_rd(p, 0x400)) continue;
+            int seen = 0;
+            for (int k = 0; k < n && !seen; k++) seen = first[k] == p;
+            if (seen) continue;
             tried++;
-            if (fp_navi_try(c, p, link, getter, &logged)) return;
+            if (fp_navi_try(c, p, link, getter, &scan)) return;
             if (n < 1280) first[n++] = p;
         }
-    for (int i = 0; i < n; i++)   /* (one step further: 0x400 bytes of each) */
+    }
+    for (int i = 0; i < n && scan.lookups < kNaviLookups; i++)   /* (one step further: 0x400 bytes of each) */
         for (uint64_t off = 0; off < 0x400; off += 8) {
             const uint64_t p = recomp_load64(c, first[i] + off);
             if (!fp_heap_ptr(p)) continue;
             tried++;
-            if (fp_navi_try(c, p, link, getter, &logged)) return;
+            if (fp_navi_try(c, p, link, getter, &scan)) return;
         }
-    hos_log("first person: Navi search: not found (%d pointers, %d objects one step on, %d with a model near Link)", tried, n, logged);
+    hos_log("first person: Navi search: not found (%d pointers, %d objects one step on, %d with a model near Link)", tried, n, scan.logged);
 }
 static void fp_navi(Ctx *c, uint64_t link, uint64_t components, int want, int64_t now) {
     static int hidden, logs, searches;

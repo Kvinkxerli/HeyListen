@@ -1177,7 +1177,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 1888
+     "line": 1913
     }
    ],
    "default": "unset",
@@ -1198,7 +1198,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 1524
+     "line": 1549
     }
    ],
    "default": "unset",
@@ -4541,7 +4541,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 1979
+     "line": 2004
     }
    ],
    "default": "unset",
@@ -5012,7 +5012,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2303
+     "line": 2328
     }
    ],
    "default": "unset",
@@ -5675,7 +5675,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 2132
+     "line": 2157
     }
    ],
    "default": "off (unset)",
@@ -5780,7 +5780,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2327
+     "line": 2352
     }
    ],
    "default": "unset",
@@ -6550,15 +6550,15 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 2017
+     "line": 2042
     },
     {
      "path": "host/hos_main.c",
-     "line": 2055
+     "line": 2080
     },
     {
      "path": "host/hos_main.c",
-     "line": 2088
+     "line": 2113
     },
     {
      "path": "host/mkw_glue.c",
@@ -8585,7 +8585,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 2124
+     "line": 2149
     }
    ],
    "default": "unset",
@@ -9369,7 +9369,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2140
+     "line": 2165
     }
    ],
    "default": "unset",
@@ -9436,7 +9436,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2051
+     "line": 2076
     }
    ],
    "default": "unset",
@@ -9616,7 +9616,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2326
+     "line": 2351
     }
    ],
    "default": "off (unset)",
@@ -10215,7 +10215,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2257
+     "line": 2282
     }
    ],
    "default": "off (unset)",
