@@ -6,8 +6,9 @@ HeyListen is licensed under the GNU General Public License, version 3 or (at you
 
 ## Scope
 
-The term applies to the material **Sacrappy authored for HeyListen**, as it is conveyed in **HeyListen v0.5.0 and every
-later version**: every file Sacrappy wrote, and every addition or change Sacrappy made to an existing file. The history
+The term applies to the material **Sacrappy authored for HeyListen**, as it is conveyed in **HeyListen v0.4.4 and every
+later version**, including what Sacrappy wrote before v0.4.4: every file Sacrappy wrote, and every addition or change
+Sacrappy made to an existing file. The history
 of this repository records it: the commits whose author is Sacrappy. New files of that kind carry this line in their
 header (or its equivalent in the file's comment syntax):
 
@@ -22,7 +23,8 @@ The term does NOT apply to:
   credits, in THIRD_PARTY_NOTICES.md and in their commit messages): that material stays under its own license and
   notices, unchanged;
 - contributions by other people, unless they agree to it in writing for their contribution;
-- versions of HeyListen published before v0.5.0, which stay under the GPL alone.
+- the copies of the versions of HeyListen published before v0.4.4: the GPL is irrevocable for them, so they stay under
+  the GPL alone (their copyright notices must still be kept, as the GPL requires).
 
 ## The term (section 7(b): author attribution)
 

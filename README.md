@@ -213,7 +213,7 @@ HeyListen: Copyright (C) 2026 Sacrappy and the HeyListen contributors
 
 It also contains code from suyu (the lifter, GPL-2.0-or-later) and Eden (the shader recompiler and parts of the Vulkan back end, GPL-3.0). Third-party parts under other GPL-compatible licenses (sirit, Dear ImGui, SDL2, Opus, zstd/ZBIC, stb_truetype, the a64-kit tools, the FidelityFX SDK headers and the Kenney input prompt fonts) keep their own notices in their folders; [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists each one with its license, and [docs/adr/0001-license.md](docs/adr/0001-license.md) explains the choice of license.
 
-From v0.5.0 on, the code Sacrappy wrote for HeyListen carries an additional term allowed by section 7(b) of the GPL:
+From v0.4.4 on, the code Sacrappy wrote for HeyListen (including what was written before) carries an additional term allowed by section 7(b) of the GPL:
 whoever conveys it, or a work based on it, must keep and show the attribution to HeyListen. It does not apply to the
 code of Hookshot or of any other project, nor to code ported from them; see [ADDITIONAL-TERMS.md](ADDITIONAL-TERMS.md).
 
