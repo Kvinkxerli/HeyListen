@@ -12,7 +12,7 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 - Work is split into job groups. Builder f_80070ea0 turns a job description (a table of jobs with ordering edges) into a group; runner f_80070b20 / f_8007fe60 hands the jobs to the main thread and five module workers with an atomic counter. READ.
 - Four group runs per steady frame (the order of the first one against the second is NOT settled: the calc step's group is started by a delegate callback of f_802eacc0; list order below is by role):
   1. the calc step's own group: about 40 job calls, 8.7 ms of job time (8 executor gates f_83b001c0 at about 0.7 ms each, 2 graphics recording jobs f_80083580 at about 1.1 ms each, sound jobs, the culling job f_800998a0 six times);
-  2. the 54-job description: 49 module wrapper jobs (run method f_83b78d80), the actor stage f_83aff1f0 (4.2 ms mean: this is the wall time of a stage that is already parallel, see section 4), three f_805591e0 jobs, two small ones; 6.6 ms of job time;
+  2. the 54-job description: 49 module wrapper jobs (run method f_83b78d80), the actor stage f_83aff1f0 (4.2 to 5.3 ms a call, measured: almost all of it waiting in the stage bracket for the other executors; see section 4), three f_805591e0 jobs, two small ones; 6.6 ms of job time;
   3. the 18-job description: all wrappers, 53 microseconds;
   4. the present step's 8-job description, whose run method f_80083960 is the render item runner (culling, recording, GPU result readers, graphics jobs).
   Two more passes run only in the first frames. READ for the order and classes, MEASURED for the times.
@@ -39,7 +39,7 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 
 ### 2.4 PrepareDraw and state diffing
 - f_8008fc00 PrepareDraw compares the draw's state with the previous one and emits only changed bindings, through a per-variant table at 0x84c29878. READ.
-- Many small memory moves per frame (about 6,100, mostly one-byte text-builder copies, not render) are visible beside it. MEASURED.
+- Many small memory moves per frame (about 6,100, mostly one-byte appends of a text builder making identifier and path strings on the executor threads, not render data) are visible beside it. MEASURED.
 - Native: a state hash per draw; diff inside the native submit loop. INFERRED.
 
 ### 2.5 The four draw-emitter groups
@@ -60,7 +60,7 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 - Creation: a create function takes a name and parameters (f_80392a70); the instance is built by f_83afdf90 and inserted into a locked list (f_83b072b0). READ.
 - A create and delete thread (handler f_83ad0bf0, polling with timed sleeps) serves a request queue; the actor system constructor is f_83afef50 and owns the instance heap; phase lists are managed by f_80ed5d00. READ.
 - A new actor counts as complete when its group state is in an allowed state, the in-flight count (f_83ad0060) is zero, the compose-record idle check (f_83b151d0) holds and the queue (f_808e9240) is empty. READ.
-- The per-frame update is NOT one serial job. The stage job f_83aff1f0 opens a bracket (begin, end, delegates, release) and itself runs the actors' dispatcher f_8004ab40 as one more participant; the eight executor gates f_83b001c0 (about 0.7 ms each) are eight more entries into the same dispatcher by other threads. The dispatcher (6,515 lines, inlined) is a lock-free task-graph scheduler over actor procs (51 compare-and-swap sites, 41 indirect job calls, 7 mutex sites, one timed sleep for idle executors). The four phases of f_806b0e80 form a chain; the six per-lane lists inside a phase are the parallel candidates. READ for the structure, MEASURED for the gate times.
+- The per-frame update is NOT one serial job. The stage job f_83aff1f0 opens a bracket (begin, end, delegates, release) and itself runs the actors' dispatcher f_8004ab40 as one more participant; the eight executor gates f_83b001c0 (about 0.7 ms each) are eight more entries into the same dispatcher by other threads. Measured: the stage job runs on one worker a frame and spends nearly all of its time waiting in the bracket helpers. The dispatcher (6,515 lines, inlined) is a lock-free task-graph scheduler over actor procs (51 compare-and-swap sites, 41 indirect job calls, 7 mutex sites, one timed sleep for idle executors). The four phases of f_806b0e80 form a chain; the six per-lane lists inside a phase are the parallel candidates. READ for the structure, MEASURED for the gate times.
 - Delete goes through the same queue; actors are not freed inside the frame. INFERRED.
 - A character actor's body table is allocated by the physics component (f_83b8a040) from the actor definition: a single physics member points to a controller-set file whose entity arrays give the body count; with no controller entities the count is zero and the allocation is skipped, leaving the body table null (the co-op puppet case). READ for the allocation rule, INFERRED for the definition members (read from the game's own player definitions, names only).
 - Native: an entity table with explicit create and destroy queues drained at a fixed point of the frame; this replaces the polling thread; the scheduler replaces the dispatcher and its bracket (the 41 actor update calls stay lifted at first).
@@ -72,8 +72,8 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 
 ## 6. Exchanges with the GPU
 - CPU to GPU: game-side uploads are ordinary stores into mapped memory; the host tracks written pages (every lifted store marks its 4 KB page) and copies them at submit (about 6 submits a frame). Flush calls declare 71-83 MB per frame while the host flush itself is empty. READ and MEASURED.
-- GPU to CPU (result rings, each read after an invalidate call through the procedure table): R1 exposure ring (f_80357060, read and reset), R2 small result ring (f_80354060, about 65 reads a frame), R3 pair ring (f_8034f440), R4 culling result (f_80365f00, about 1.7 per view), R5 big lists (f_80362ff0), R6 particle and debris state (f_80364080, a slot-table scan of 5,000 slots per call with a compute dispatch, about 1 call and 0.4 ms per frame in total). READ for the functions, MEASURED for the call rate; counts of the other rings from an earlier ledger.
-- R1 to R3 share seven callers, which belong to one per-frame parameter-update family (0x8034xxxx helpers, about 9,000 lines in six variants). One helper of the family walks a table of 736-byte entries and clamps a blended level to a fixed range; what the family updates is NOT shown to be a single renderer-parameter object, and which fields mean dynamic resolution, exposure or post is not determined. INFERRED, weak.
+- GPU to CPU (result rings, each read after an invalidate call through the procedure table): R1 exposure ring (f_80357060, read and reset), R2 small result ring (f_80354060, about 65 reads a frame), R3 pair ring (f_8034f440), R4 culling result (f_80365f00, about 1.7 per view), R5 big lists (f_80362ff0), R6 particle and debris state (f_80364080, a slot-table scan of 5,000 slots per call with a compute dispatch, about 1 call and 0.4 ms per frame in total; the u32 once read as its node count is not a count). READ for the functions, MEASURED for the call rate; counts of the other rings from an earlier ledger.
+- R1 to R3 share seven callers, which belong to one per-frame parameter-update family (0x8034xxxx helpers, about 9,000 lines in six variants). The standard variant looks a shader parameter up by name in the pass's parameter-set object and sets it (one such parameter is the dynamic resolution ratio, computed from two words of the view descriptor); the other variants read the GPU result rings in the same functions, so the family is a per-pass shader-parameter updater fed by view data and the rings. READ for the name lookup and set, INFERRED for the rest (exposure and post values are the other parameters). One helper also walks a table of 736-byte entries and clamps a blended level to a fixed range: its role is not determined.
 - Native: consume every result one frame late with a stamp; feed the lifted parameter family from native values until its object is read.
 
 ## 7. Effects (vfx)
@@ -82,7 +82,8 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 - Effect resources load on two loader threads at zone change. READ.
 - GPU particle state is the R6 block updated by a compute dispatch. READ.
 - The per-frame cost of the effect update is not measured. OPEN.
-- Native: keep the library lifted; move its uniform writes and the R6 compute to the native renderer first.
+- The per-particle work is CPU SIMD code in a few large loop bodies (about 10,000 vector operations in four functions) plus a very large unrolled expression evaluator; the other large functions run at emitter creation. READ for the code shape, per-frame cost not measured. OPEN.
+- Native: keep the library lifted; move its uniform writes and the R6 compute to the native renderer first; rewrite the four loop bodies in SIMD only if the measured frame cost justifies it.
 
 ## 8. Loading
 - The archive resource system is one linked region (0x836d0000-0x836e3000, 313 functions): request side f_801bb8e0 and f_81213920 feeding f_836e0860, get-and-wait side f_8002f220 (61 call sites), loader, compose and decompression threads. READ.
@@ -90,4 +91,4 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 - Native: an engine IO queue with the same key contract, decompression on IO threads, a pool arena committed up front, and a compose job that hands GPU-ready data over without a copy. INFERRED.
 
 ## 9. Open items
-Edge tables of the three job descriptions; the pose producer; the aim vector writer; what the 0x8034 parameter family updates (section 6); per-frame effect cost; the concrete mesh draw classes; the request keys of the resource system; per-stage physics times.
+Edge tables of the three job descriptions; the pose producer; the aim vector writer; the full list of parameters the 0x8034 family sets (section 6); per-frame effect cost; the concrete mesh draw classes; the request keys of the resource system; per-stage physics times.
