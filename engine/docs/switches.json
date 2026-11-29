@@ -2,7 +2,7 @@
  "schema": 1,
  "generated_by": "engine/scripts/list_switches.py",
  "scope": "C, C++ and headers under engine/ (engine/tests and vendored trees other than a64-kit excluded) and the Python the builder, the lifter and the scripts run: getenv, std::getenv, _wgetenv, the code's own env helpers and table-driven reads, and os.environ.",
- "count": 1609,
+ "count": 1610,
  "switches": [
   {
    "name": "A64_",
@@ -27343,6 +27343,27 @@
    "comment": "(HeyListen, TICK-033) real occlusion counts: RX_VK_OCC_REAL=<mode> ---- The samples-passed reports are written on the CPU in stream order with RX_VK_OCC_FIXED (4096, \"everything visible\"). Here every draw the replay records also runs inside a Vulkan occlusion query, one slot a draw (or dispatch) of the stream (its serial number in the stream, the same on the dry pass and on the parallel segments' threads), in a host-reset ring of 64K slots.",
    "documented_in": null,
    "source": "comment at gpu/vk/vk_draw.cpp",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "RX_VK_OLD_DCE",
+   "area": "renderer",
+   "group": "Rendering and GPU",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "gpu/vk/eden/shader_recompiler/frontend/ir/microinstruction.cpp",
+     "line": 71
+    }
+   ],
+   "default": "off (unset)",
+   "values": "on or off (0, false, off, no and empty are off); the description names `0`, `1`",
+   "explanation": "(Hookshot, #97) the warp-wide operations are convergence points of the guest program: they run even when nothing reads their result. The pseudo-operation fold turns the old-value arm of R2P's Select (VOTE.ANY P6; R2P P6, mask 0x40) into an unused value, and dead code elimination then dropped the vote; on NVIDIA the ballot/shuffle that follows then saw fewer lanes (the black leaves of issue 97). tests/test_dce_convergent_ops.py (RX_VK_OLD_DCE=1, a diagnosis switch of the Radeon build: they are dropped when nothing reads them, as in v0.4.3. In the translator's stamp: vk_shader.cpp disk_stamp takes every RX_VK_OLD_ line).",
+   "comment": "(Hookshot, #97) the warp-wide operations are convergence points of the guest program: they run even when nothing reads their result. The pseudo-operation fold turns the old-value arm of R2P's Select (VOTE.ANY P6; R2P P6, mask 0x40) into an unused value, and dead code elimination then dropped the vote; on NVIDIA the ballot/shuffle that follows then saw fewer lanes (the black leaves of issue 97). tests/test_dce_convergent_ops.py (RX_VK_OLD_DCE=1, a diagnosis switch of the Radeon build: they are dropped when nothing reads them, as in v0.4.3. In the translator's stamp: vk_shader.cpp disk_stamp takes every RX_VK_OLD_ line).",
+   "documented_in": null,
+   "source": "comment at gpu/vk/eden/shader_recompiler/frontend/ir/microinstruction.cpp",
    "documented": true,
    "set_via": "In `hookshot_env.txt`, or in the environment.",
    "use": null

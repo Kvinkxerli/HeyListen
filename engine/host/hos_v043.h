@@ -28,6 +28,7 @@ static const HosV043Entry hos_v043_table[] = {
     {"translate", "RX_VK_OLD_MESH_LOAD", "1", 1},     /* 12eb63d85: a mesh shader's global load, the first destination alone */
     {"translate", "RX_VK_HANDLE_TABLE_COUNT", "0", 1},/* 1bd249f12: a handle table bound whole */
     {"translate", "RX_VK_OLD_PIN_LIMIT", "1", 1},     /* 214df57aa: 32 lanes pinned whatever the workgroup */
+    {"translate", "RX_VK_OLD_DCE", "1", 1},           /* bdd56f2a7: a vote, ballot or shuffle nothing reads is dropped again */
     /* (the culling results the CPU reads, the readback ring) */
     {"cull", "RX_VK_RB_EARLY", "0", 1},               /* ee611db19 and after */
     {"cull", "HL_RB_LAG", "0", 1},                    /* the readback ring: the old waiting path */

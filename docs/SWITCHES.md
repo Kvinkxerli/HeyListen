@@ -10,7 +10,7 @@ python -I engine/scripts/list_switches.py
 
 and commit both files. A test (`engine/tests/test_switches_documented.py`) fails when a switch read in the source is missing here or the data file is out of date.
 
-1609 switches: 56 players may be told to use, 407 diagnostic, 1146 developer-only; 1390 have a real explanation and 219 are marked `undocumented`.
+1610 switches: 56 players may be told to use, 407 diagnostic, 1147 developer-only; 1391 have a real explanation and 219 are marked `undocumented`.
 
 ## How to set a switch
 
@@ -64,7 +64,7 @@ The entries below say what each one does, its values and default, and when it is
 
 | Area | Switches | Player | Diagnostic | Developer |
 |---|---:|---:|---:|---:|
-| [Renderer](#renderer-upscaling-frame-generation-hdr-v-sync-and-presentation) | 523 | 23 | 14 | 486 |
+| [Renderer](#renderer-upscaling-frame-generation-hdr-v-sync-and-presentation) | 524 | 23 | 14 | 487 |
 | [Shaders and pipelines](#shaders-and-pipelines) | 130 | 6 | 0 | 124 |
 | [Memory and textures](#memory-and-textures) | 231 | 10 | 0 | 221 |
 | [Audio](#audio) | 15 | 5 | 10 | 0 |
@@ -77,7 +77,7 @@ The entries below say what each one does, its values and default, and when it is
 
 ## Renderer: upscaling, frame generation, HDR, V-Sync and presentation
 
-523 switches of the renderer: the upscaler, frame generation, HDR, V-Sync and what reaches the screen.
+524 switches of the renderer: the upscaler, frame generation, HDR, V-Sync and what reaches the screen.
 
 ### Upscaling (DLSS, FSR, TAAU)
 
@@ -3626,6 +3626,16 @@ undocumented: gpu/vk/vk_draw.cpp:10837 reads it as a text value: `bool warm = gp
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
 **Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `gpu/vk/vk_draw.cpp:7186`.
+
+#### `RX_VK_OLD_DCE` - developer
+
+(Hookshot, #97) the warp-wide operations are convergence points of the guest program: they run even when nothing reads their result. The pseudo-operation fold turns the old-value arm of R2P's Select (VOTE.ANY P6; R2P P6, mask 0x40) into an unused value, and dead code elimination then dropped the vote; on NVIDIA the ballot/shuffle that follows then saw fewer lanes (the black leaves of issue 97). tests/test_dce_convergent_ops.py (RX_VK_OLD_DCE=1, a diagnosis switch of the Radeon build: they are dropped when nothing reads them, as in v0.4.3. In the translator's stamp: vk_shader.cpp disk_stamp takes every RX_VK_OLD_ line).
+
+**Values:** on or off (0, false, off, no and empty are off); the description names `0`, `1`. **Default:** off (unset).
+
+**When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
+
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `gpu/vk/eden/shader_recompiler/frontend/ir/microinstruction.cpp:71`.
 
 #### `RX_VK_OLD_PIN_LIMIT` - developer
 
