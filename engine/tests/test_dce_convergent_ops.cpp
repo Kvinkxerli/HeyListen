@@ -104,6 +104,25 @@ int main() {
             }
         }
     }
+    if (std::getenv("RX_VK_OLD_DCE") && std::atoi(std::getenv("RX_VK_OLD_DCE")) != 0) {
+        // (the diagnosis switch, run by the test's second pass: the checks above must FAIL in exactly their own way: the warp-wide
+        // operations are dropped as in v0.4.3 (9 failures: the vote of R2P and the 8 operations), and nothing else of the list
+        // loses its side effect: v0.4.4-diag3's switch also answered for ConditionRef, Reference, PhiMove..., and programs broke)
+        int wrong = bad == 9 ? 0 : 1;
+        if (wrong) std::printf("FAIL (RX_VK_OLD_DCE=1): %d operations dropped, 9 expected\n", bad);
+        const IR::Opcode kept[] = {IR::Opcode::ConditionRef, IR::Opcode::Reference, IR::Opcode::PhiMove, IR::Opcode::Prologue,
+                                   IR::Opcode::Epilogue, IR::Opcode::Join, IR::Opcode::DemoteToHelperInvocation, IR::Opcode::Barrier,
+                                   IR::Opcode::SubgroupBarrier, IR::Opcode::WorkgroupMemoryBarrier, IR::Opcode::WriteGlobal32,
+                                   IR::Opcode::SetAttribute};
+        for (IR::Opcode op : kept) {
+            if (!IR::Inst{op, 0}.MayHaveSideEffects()) {
+                std::printf("FAIL (RX_VK_OLD_DCE=1): opcode %d lost its side effect\n", static_cast<int>(op));
+                ++wrong;
+            }
+        }
+        std::printf(wrong ? "FAILED\n" : "ok (RX_VK_OLD_DCE=1): only the warp-wide operations are dropped, as in v0.4.3\n");
+        return wrong ? 1 : 0;
+    }
     std::printf(bad ? "FAILED\n" : "ok: the vote of R2P mask 0x40 and the other warp-wide operations survive dead code elimination\n");
     return bad ? 1 : 0;
 }

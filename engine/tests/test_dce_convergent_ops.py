@@ -6,6 +6,7 @@ pseudo-operation fold leaves without a reader in R2P with mask 0x40. Runs the re
 python -I -B tests/test_dce_convergent_ops.py [--cxx g++]
 """
 import argparse
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -28,6 +29,8 @@ def main():
                         "-I", str(ROOT / "gpu/compat"), str(ROOT / "tests/test_dce_convergent_ops.cpp"),
                         *map(str, sources), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
+        # (the Radeon diagnosis switch: only the warp-wide operations lose their side effect, nothing else of the list)
+        subprocess.run([str(exe)], check=True, env=dict(os.environ, RX_VK_OLD_DCE="1"))
 
 
 if __name__ == "__main__":

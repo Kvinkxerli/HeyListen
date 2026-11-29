@@ -74,6 +74,24 @@ bool OldDce() {
 } // namespace
 
 bool Inst::MayHaveSideEffects() const noexcept {
+    // (RX_VK_OLD_DCE=1: asked BEFORE the list, never inside it: every case of the list shares its one `return true`, and a return
+    // put after the shuffles' cases also answered for the cases above them (ConditionRef, Reference, PhiMove...): the translator
+    // then dropped those and nearly every program failed to build, v0.4.4-diag3)
+    if (OldDce()) {
+        switch (op) {
+        case Opcode::VoteAll:
+        case Opcode::VoteAny:
+        case Opcode::VoteEqual:
+        case Opcode::SubgroupBallot:
+        case Opcode::ShuffleIndex:
+        case Opcode::ShuffleUp:
+        case Opcode::ShuffleDown:
+        case Opcode::ShuffleButterfly:
+            return false;
+        default:
+            break;
+        }
+    }
     switch (op) {
     case Opcode::ConditionRef:
     case Opcode::Reference:
@@ -98,7 +116,6 @@ bool Inst::MayHaveSideEffects() const noexcept {
     case Opcode::ShuffleUp:
     case Opcode::ShuffleDown:
     case Opcode::ShuffleButterfly:
-        return !OldDce();
     case Opcode::WorkgroupMemoryBarrier:
     case Opcode::DeviceMemoryBarrier:
     case Opcode::EmitVertex:
