@@ -4,9 +4,9 @@ This test build is for the Radeon RX 7000 card that loses the graphics card (VK_
 
 ## Set up once
 
-1. Unzip the test build in a NEW folder (not over your old one) and build the game there as you did before.
+1. Download the Builder from this test release's page and build the game with it into a NEW folder (not over your old one), as you did before.
 2. The first start with a new line makes the game prepare its shaders again (a few minutes with a black or loading screen). That is normal.
-3. `hookshot_env.txt` goes next to `image.bin` and `hookshot.exe`. Replace its whole content with the lines of the step you run. One name=value per line.
+3. `hookshot_env.txt` goes in the game folder, next to `image.bin` and `HeyListen.exe` (create it as a plain text file if it is not there). Replace its whole content with the lines of the step you run. One name=value per line.
 4. Each run: start a NEW game and play until you reach Link's house (the first minutes in Kokiri Forest, where it used to reset). Then quit.
 5. If the game resets or the window closes, keep the files. Send `hookshot_log.txt` (the whole file) and the report the crash window offers, for EVERY crash. Say the step number.
 
