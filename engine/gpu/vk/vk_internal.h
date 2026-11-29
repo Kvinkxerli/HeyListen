@@ -303,6 +303,8 @@ void checkpoints_report();
 [[noreturn]] void device_lost();
 /// VK_AMD_buffer_marker's buffer, for RX_VK_CHECKPOINTS on a device without the NV checkpoints (vk_draw.cpp)
 void buffer_markers_init();
+/// (RADEON2) RX_VK_CHECKPOINTS_MASK / _STAGE: what is written, logged once at start-up (vk_draw.cpp)
+void checkpoint_mask_log();
 void coopmat_init();   // vk_coopmat.cpp (once the device is made)
 /// A marker of another kind of GPU work (m: mirror sync, b: write-back, u: texture upload, g: GPU unswizzle; key: its
 /// pool or texture), RX_VK_CHECKPOINTS

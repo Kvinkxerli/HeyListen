@@ -657,7 +657,7 @@ static void v043_defaults(void) {
     const char *all = getenv("RX_VK_V043"), *groups = getenv("RX_VK_V043_GROUPS");
     const size_t n = hos_v043_plan(all, groups, v043_is_set, plan, HOS_V043_N);
     if (!hos_v043_flag(all) && !(groups && *groups)) return;
-    env_note("diag: RX_VK_V043=%s RX_VK_V043_GROUPS=%s: the old (v0.4.3) behaviours of the groups asked for, %zu switches set by it; detailed diagnostics and crash report on",
+    env_note("diag: RX_VK_V043=%s RX_VK_V043_GROUPS=%s: the old (v0.4.3) behaviours of the groups asked for, %zu switches set by it; crash report on (the markers are not turned on: RX_VK_CHECKPOINTS)",
              all ? all : "-", groups ? groups : "-", n);
     for (size_t i = 0; i < n; i++) {
         char kv[96];

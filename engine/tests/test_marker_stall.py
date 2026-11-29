@@ -25,7 +25,11 @@ def main():
     shape = draw[draw.index("constexpr uint8_t kCpKnown"):draw.index("Checkpoint checkpoints[1 << 16];")]
     registry = draw[draw.index("// ---- RX_VK_CHECKPOINTS=2 (RADEON1): the command buffers"):draw.index("void set_checkpoint(VkCommandBuffer cmd")]
     report2 = draw[draw.index("// (RADEON1, RX_VK_CHECKPOINTS=2) The markers in the order the queue got them"):draw.index("// (the markers the GPU reached whose earlier work never finished")]
+    stage = draw[draw.index("uint32_t checkpoint_mask_bits() {"):draw.index("// (RX_VK_CHECKPOINTS=ext: the extension on")]   # (RADEON2: the mask and stage helpers)
     fixture = r'''
+#include "checkpoint_mask.h"
+#include <cstdlib>
+namespace cpmask = mkwvk::cpmask;
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -53,7 +57,7 @@ void logf(const char* f, ...) {
 std::atomic<uint32_t> checkpoint_n{0};
 uint32_t words[2 << 16];
 volatile uint32_t* marker_words = words;
-''' + shape + "Checkpoint checkpoints[1 << 16];\nthread_local uint32_t checkpoint_last = 0;\n" + ring + flags + work + draw[start:end] + "int checkpoint_level_value();\n" + registry + report2 + report + r'''
+''' + stage + shape + "Checkpoint checkpoints[1 << 16];\nthread_local uint32_t checkpoint_last = 0;\n" + ring + flags + work + draw[start:end] + "int checkpoint_level_value();\n" + registry + report2 + report + r'''
 // (marker s reached: its top-of-pipe word; finished: its bottom-of-pipe word, all the work before it done)
 void reach(uint32_t s) { words[2 * ((s - 1) & 0xFFFF)] = s; }
 void finish(uint32_t s) { reach(s), words[2 * ((s - 1) & 0xFFFF) + 1] = s; }
@@ -244,7 +248,7 @@ int main() {
         work = Path(tmp)
         source, exe = work / "fixture.cpp", work / "fixture"
         source.write_text(fixture, encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++17", str(source), "-o", str(exe)], check=True)
+        subprocess.run([args.cxx, "-std=c++17", "-I", str(ROOT / "gpu/vk"), str(source), "-o", str(exe)], check=True)
         out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout
         assert out.strip() == "ok", out
     print("PASS: the buffer markers' scan, a stall reported once after its time, again after progress, none with nothing "

@@ -3,7 +3,9 @@
 /* (RADEON1, the diagnostic build) RX_VK_V043=1: every behaviour that changed since v0.4.3 and has a switch is given its old value, by
    default, in one line of hookshot_env.txt. RX_VK_V043_GROUPS=<names, comma separated>: only those groups (a group not in the all-in-one
    line, "barriers" and "extra", is taken only when named). A switch the environment or hookshot_env.txt already sets keeps its value.
-   Either line also turns the detailed diagnostics on (RX_VK_CHECKPOINTS=2, the crash report's long log tail).
+   Either line also turns the crash report's long log tail on (the "crash report on" in its note, hos_main.c, which hos_crash_dialog.c reads).
+   It does NOT turn the markers on (RX_VK_CHECKPOINTS): they serialise the GPU's work and may hide the very loss being looked for (RADEON2).
+   A run that wants them says RX_VK_CHECKPOINTS=2 itself (or =0 to be sure of none).
    Plain C, no system calls: tests/test_v043_groups.py. The caller (hos_main.c) applies the plan and logs each line. */
 #ifndef HOS_V043_H
 #define HOS_V043_H
@@ -47,8 +49,6 @@ static const HosV043Entry hos_v043_table[] = {
     {"extra", "RX_VK_NULL_WRITE", "1", 0},            /* a written storage buffer that resolves to nothing gets a scratch buffer */
     {"extra", "RX_VK_MESH_OPT", "1", 0},              /* task and mesh programs built with the driver's optimizer */
     {"extra", "RX_VK_TASK_MESH_FALLBACK", "1", 0},    /* task + mesh draws as compute, mesh-only draws native */
-    /* (the detailed diagnostics, taken with either line) */
-    {"diag", "RX_VK_CHECKPOINTS", "2", 1},
 };
 #define HOS_V043_N (sizeof hos_v043_table / sizeof hos_v043_table[0])
 
@@ -68,7 +68,7 @@ static inline int hos_v043_names(const char *list, const char *group) {
 static inline int hos_v043_flag(const char *v) { return v && *v && atoi(v) != 0; }
 
 /* The entries the lines ask for, in the table's order, out[] up to max. all: RX_VK_V043's value, groups: RX_VK_V043_GROUPS's (NULL: unset).
-   Neither asks: none. "diag" goes with either. is_set(name): whether the environment already has the switch (then it is left out). */
+   Neither asks: none. is_set(name): whether the environment already has the switch (then it is left out). */
 static inline size_t hos_v043_plan(const char *all, const char *groups, int (*is_set)(const char *name), const HosV043Entry **out, size_t max) {
     const int a = hos_v043_flag(all), g = groups && *groups;
     size_t n = 0;
@@ -76,8 +76,7 @@ static inline size_t hos_v043_plan(const char *all, const char *groups, int (*is
     for (size_t i = 0; i < HOS_V043_N && n < max; i++) {
         const HosV043Entry *e = &hos_v043_table[i];
         int take;
-        if (!strcmp(e->group, "diag")) take = 1;
-        else if (g) take = hos_v043_names(groups, e->group);
+        if (g) take = hos_v043_names(groups, e->group);
         else take = e->in_all;
         if (take && !(is_set && is_set(e->name))) out[n++] = e;
     }

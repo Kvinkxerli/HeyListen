@@ -10,6 +10,7 @@
 // Pipelines persist in a VkPipelineCache next to the executable (mkw_vk_pipelines.bin).
 #include <algorithm>
 #include <tuple>
+#include "checkpoint_mask.h"
 #include <cmath>
 #include <filesystem>
 #include <iterator>
@@ -4442,6 +4443,28 @@ std::atomic<uint32_t> checkpoint_n{0};
 VkBuffer marker_buffer = VK_NULL_HANDLE;
 volatile uint32_t* marker_words = nullptr;
 
+// (RADEON2) RX_VK_CHECKPOINTS_MASK: the kinds of marker written; RX_VK_CHECKPOINTS_STAGE: where in the pipe (the AMD markers only; the NV
+// checkpoint is one call). Read once; a line that does not parse means all (the start-up log says so).
+uint32_t checkpoint_mask_bits() {
+    static const uint32_t m = [] { uint32_t v; cpmask::parse_mask(getenv("RX_VK_CHECKPOINTS_MASK"), &v); return v; }();
+    return m;
+}
+int checkpoint_stage_bits() {
+    static const int s = [] { int v; cpmask::parse_stage(getenv("RX_VK_CHECKPOINTS_STAGE"), &v); return v; }();
+    return s;
+}
+/// whether a marker of this kind is written (mesh: the draw's program is a mesh one)
+inline bool checkpoint_kind_written(char kind, bool mesh = false) {
+    return (checkpoint_mask_bits() & cpmask::class_of(kind, mesh)) != 0;
+}
+// (a marker's two words: with one stage written the other word never comes: TOP alone, "reached" stands for both; BOTTOM alone, "finished
+// its earlier work" does)
+inline bool marker_reached(uint32_t i, uint32_t s) {
+    return (checkpoint_stage_bits() == cpmask::kBottom ? marker_words[2 * i + 1] : marker_words[2 * i]) == s;
+}
+inline bool marker_done(uint32_t i, uint32_t s) {
+    return (checkpoint_stage_bits() == cpmask::kTop ? marker_words[2 * i] : marker_words[2 * i + 1]) == s;
+}
 // (RX_VK_CHECKPOINTS=ext: the extension on, no markers: which of the two keeps the device from being lost)
 bool checkpoint_markers() {
     static const bool on = !getenv("RX_VK_CHECKPOINTS") || strcmp(getenv("RX_VK_CHECKPOINTS"), "ext") != 0;
@@ -4450,6 +4473,20 @@ bool checkpoint_markers() {
 bool checkpoints_on() {
     return ((dev.checkpoints && vkCmdSetCheckpointNV) || marker_words) && checkpoint_markers();
 }
+/// What is written, once at start-up (the device's markers are known by then)
+void checkpoint_mask_log_now() {
+    if (!checkpoints_on()) return;
+    const char* me = getenv("RX_VK_CHECKPOINTS_MASK");
+    const char* se = getenv("RX_VK_CHECKPOINTS_STAGE");
+    uint32_t m; int st;
+    const bool mok = cpmask::parse_mask(me, &m), sok = cpmask::parse_stage(se, &st);
+    if (!mok) logf("vk: RX_VK_CHECKPOINTS_MASK=\"%s\" is not a list of the letters %s: all kinds are written", me, cpmask::kLetters);
+    if (!sok) logf("vk: RX_VK_CHECKPOINTS_STAGE=\"%s\" is not top, bottom or both: both", se);
+    logf("vk: RX_VK_CHECKPOINTS: kinds written \"%s\" (%s; mask %#x of %#x), stage %s%s", cpmask::letters_of(m).c_str(),
+         m == cpmask::kAll ? "all" : "some", m, (uint32_t)cpmask::kAll, st == cpmask::kTop ? "top" : st == cpmask::kBottom ? "bottom" : "both",
+         marker_words ? " (two buffer-marker writes a marker unless one stage is asked for)" : " (NV checkpoints: one call a marker, the stage does not apply)");
+}
+
 
 // ---- RX_VK_CHECKPOINTS=2 (RADEON1): the command buffers, and which one each marker is in ----
 // The sequence numbers of the markers are made in recording order, across threads: not the order the GPU runs them in. At level 2 each
@@ -4486,8 +4523,9 @@ void diag_stamp(VkCommandBuffer cmd, Checkpoint& k) {
 }
 void set_checkpoint(VkCommandBuffer cmd, uint32_t i, uint32_t seq) {
     if (marker_words) {
-        vkCmdWriteBufferMarkerAMD(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, marker_buffer, 8ull * i, seq);
-        vkCmdWriteBufferMarkerAMD(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, marker_buffer, 8ull * i + 4, seq);
+        const int st = checkpoint_stage_bits();   // (RADEON2: RX_VK_CHECKPOINTS_STAGE)
+        if (st & cpmask::kTop) vkCmdWriteBufferMarkerAMD(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, marker_buffer, 8ull * i, seq);
+        if (st & cpmask::kBottom) vkCmdWriteBufferMarkerAMD(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, marker_buffer, 8ull * i + 4, seq);
     } else {
         vkCmdSetCheckpointNV(cmd, (void*)(uintptr_t)(i + 1));
     }
@@ -4516,6 +4554,7 @@ thread_local uint32_t checkpoint_last = 0;   // (this thread's latest marker: ch
 void checkpoint(VkCommandBuffer cmd, const Program& p, char kind) {
     if (!checkpoints_on()) return;
     FINE_SCOPE(FT_CKPT);
+    if (!checkpoint_kind_written(kind, p.mesh || p.fallback)) { checkpoint_last = 0; return; }   // (RADEON2: not in the mask)
     const uint32_t seq = checkpoint_seq(), i = (seq - 1) & 0xFFFF;
     checkpoints[i] = {p.key, texture_frame_no(), seq, kind, 0, 0, 0, 0, 0};
     diag_stamp(cmd, checkpoints[i]);
@@ -4666,8 +4705,10 @@ void device_fault_report() {
              (unsigned long long)v.vendorFaultData);
 }
 
+void checkpoint_mask_log() { checkpoint_mask_log_now(); }   // (RADEON2: vk_internal.h; the anonymous namespace holds the rest)
 void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind, char shape, uint32_t a, uint32_t b, uint32_t c) {
     if (!checkpoints_on()) return;
+    if (!checkpoint_kind_written(kind)) { checkpoint_last = 0; return; }   // (RADEON2: not in the mask)
     const uint32_t seq = checkpoint_seq(), i = (seq - 1) & 0xFFFF;   // (TICK-061: see checkpoint_seq)
     checkpoints[i] = {key, texture_frame_no(), seq, kind, shape, 0, a, b, c};
     diag_stamp(cmd, checkpoints[i]);
@@ -4679,7 +4720,7 @@ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind, char shape, u
 int checkpoint_level() { return checkpoint_level_value(); }
 /// A marker that leaves checkpoint_last alone (the draw's own marker is still to be told its work)
 void diag_mark(VkCommandBuffer cmd, char kind, char shape, uint32_t a, uint32_t b, uint32_t c, uint64_t key) {
-    if (checkpoint_level_value() < 2 || !checkpoints_on()) return;
+    if (checkpoint_level_value() < 2 || !checkpoints_on() || !checkpoint_kind_written(kind)) return;
     const uint32_t seq = checkpoint_seq(), i = (seq - 1) & 0xFFFF;
     checkpoints[i] = {key, texture_frame_no(), seq, kind, shape, 0, a, b, c};
     diag_stamp(cmd, checkpoints[i]);
@@ -4794,7 +4835,7 @@ std::vector<DiagItem> diag_items(uint32_t first, uint32_t n) {
         const Checkpoint& k = checkpoints[(s - 1) & 0xFFFF];
         if (k.seq != s) continue;
         const uint32_t i = (s - 1) & 0xFFFF;
-        DiagItem d{s, k.cb, k.pos, 0, marker_words[2 * i] == s, marker_words[2 * i + 1] == s};
+        DiagItem d{s, k.cb, k.pos, 0, marker_reached(i, s), marker_done(i, s)};
         if (k.cb) {
             const DiagCb& c = diag_cbs[k.cb & (kDiagCbs - 1)];
             if (c.id == k.cb) d.submit = c.submit;
@@ -4864,7 +4905,7 @@ void buffer_markers_report() {
     std::vector<uint32_t> stuck;
     for (uint32_t s = first; s && s <= n; s++) {
         const uint32_t i = (s - 1) & 0xFFFF;
-        const bool r = marker_words[2 * i] == s, d = marker_words[2 * i + 1] == s;
+        const bool r = marker_reached(i, s), d = marker_done(i, s);
         reached += r;
         if (d) last_done = s;
         else if (r) stuck.push_back(s);
@@ -4886,7 +4927,7 @@ void buffer_markers_report() {
     // the window above, which only holds what the GPU reached)
     uint32_t lastr = last_done;
     for (uint32_t s = first; s && s <= n; s++)
-        if (marker_words[2 * ((s - 1) & 0xFFFF)] == s) lastr = s;
+        if (marker_reached((s - 1) & 0xFFFF, s)) lastr = s;
     if (lastr < n) {
         logf("vk:   queued, never reached: markers %u..%u (%u)", lastr + 1, n, n - lastr);
         for (uint32_t s = lastr + 1; s <= n && s <= lastr + 8; s++) line("queued", s);
@@ -4914,7 +4955,7 @@ MarkerScan marker_scan(uint32_t note_ms = 0) {   // (note_ms: the watch's look, 
     const uint32_t first = m.n > 0xFFFF ? m.n - 0xFFFF : 1;
     for (uint32_t s = first; s && s <= m.n; s++) {
         const uint32_t i = (s - 1) & 0xFFFF;
-        const bool r = marker_words[2 * i] == s, d = marker_words[2 * i + 1] == s;
+        const bool r = marker_reached(i, s), d = marker_done(i, s);
         if (d) m.done++, m.last_done = s;
         else if (r) m.pending++;
         if (r && note_ms) {

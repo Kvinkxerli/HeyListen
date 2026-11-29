@@ -417,7 +417,10 @@ static bool native_fadd_wanted(const char* env, VkDriverId driver, uint32_t devi
 // (log only: nothing is enabled or changed by it)
 static void diag_device_properties() {
     const char* cp = getenv("RX_VK_CHECKPOINTS");
-    if (!cp || atoi(cp) < 2) return;
+    const char* v1 = getenv("RX_VK_V043");
+    const char* vg = getenv("RX_VK_V043_GROUPS");
+    // (the V043 lines no longer turn the markers on, but they still ask for this log)
+    if (!(cp && atoi(cp) >= 2) && !(v1 && atoi(v1) != 0) && !(vg && *vg)) return;
     VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceSubgroupProperties sg{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
     VkPhysicalDeviceSubgroupSizeControlProperties sc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
@@ -1586,6 +1589,7 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
     }
     if (!create_device()) return nullptr;
     diag_device_properties();
+    checkpoint_mask_log();   // (RADEON2: which kinds and stages of marker are written, when markers are on)
     logf("vk: %s, Vulkan %u.%u, driver %#x; mesh shaders %s, host memory import %s, pipeline libraries %s",
          dev.props.deviceName, VK_VERSION_MAJOR(dev.props.apiVersion), VK_VERSION_MINOR(dev.props.apiVersion),
          dev.props.driverVersion, dev.mesh_shader ? "yes" : "no", dev.external_memory_host ? "yes" : "no",

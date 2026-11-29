@@ -3,9 +3,9 @@
 """RX_VK_V043 and RX_VK_V043_GROUPS (host/hos_v043.h, applied in host/hos_main.c), with no game and no GPU.
 
 - Neither line set: nothing is asked for (a player who sets nothing sees no change).
-- RX_VK_V043=1: every entry of the all-in-one groups, the old value of each switch, and the diagnostics (RX_VK_CHECKPOINTS=2); not the
+- RX_VK_V043=1: every entry of the all-in-one groups, the old value of each switch (and not RX_VK_CHECKPOINTS: the markers hide the loss); not the
   entries of the groups "barriers" and "extra".
-- RX_VK_V043_GROUPS=<list>: only the groups named (a group that is only in the list: "barriers", "extra"), and the diagnostics.
+- RX_VK_V043_GROUPS=<list>: only the groups named (a group that is only in the list: "barriers", "extra").
 - A switch the environment already has keeps its value (it is left out of the plan).
 - RX_VK_V043=0 and an empty list ask for nothing.
 - Every switch the table names is read by the source (a misspelt name would be a wasted run of the tester's), and the table's
@@ -104,21 +104,21 @@ def main():
         assert run(exe, "-", "") == []
         got = {(g, *n.split("=")) for g, n in run(exe, "1", "-")}
         assert got == in_all, got ^ in_all
-        assert ("diag", "RX_VK_CHECKPOINTS", "2") in got
+        assert not any(n == "RX_VK_CHECKPOINTS" for _, n, _ in got), "the V043 lines must not turn the markers on"
         assert not any(g in ("barriers", "extra") for g, _, _ in got)
-        # groups: only those, and the diagnostics
+        # groups: only those
         got = {(g, *n.split("=")) for g, n in run(exe, "-", "mesh,cull")}
-        assert {g for g, _, _ in got} == {"mesh", "cull", "diag"}, got
+        assert {g for g, _, _ in got} == {"mesh", "cull"}, got
         assert ("mesh", "RX_VK_MESH_CONV", "0") in got and ("cull", "RX_VK_RB_EARLY", "0") in got
         got = {(g, *n.split("=")) for g, n in run(exe, "-", "extra")}
-        assert {g for g, _, _ in got} == {"extra", "diag"}, got
+        assert {g for g, _, _ in got} == {"extra"}, got
         got = {(g, *n.split("=")) for g, n in run(exe, "-", "barriers , translate")}
-        assert {g for g, _, _ in got} == {"barriers", "translate", "diag"}, got
+        assert {g for g, _, _ in got} == {"barriers", "translate"}, got
         # a group name that merely contains another's is not it
-        assert {g for g, _, _ in {(g, *n.split("=")) for g, n in run(exe, "-", "native-draws")}} == {"diag"}
+        assert {g for g, _, _ in {(g, *n.split("=")) for g, n in run(exe, "-", "native-draws")}} == set()
         # the groups' line wins over the all-in-one line
         got = {(g, *n.split("=")) for g, n in run(exe, "1", "order")}
-        assert {g for g, _, _ in got} == {"order", "diag"}, got
+        assert {g for g, _, _ in got} == {"order"}, got
         # a switch already set is left alone
         got = {n for _, n in run(exe, "1", "-", "RX_VK_MESH_CONV", "HL_GFX_VAR")}
         assert not any(x.startswith(("RX_VK_MESH_CONV=", "HL_GFX_VAR=")) for x in got), got
