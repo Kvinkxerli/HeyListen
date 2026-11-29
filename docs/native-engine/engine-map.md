@@ -2,7 +2,7 @@
 
 Copyright (C) 2026 Sacrappy. Additional terms under GNU GPL v3 section 7(b): see ADDITIONAL-TERMS.md
 
-Status: a first pass, written on 29 Nov 2026; it will be corrected as the open items are measured. It feeds the engine refactor (`refactor-plan.md`).
+Status: a first pass, written on 29 Nov 2026 and corrected on 30 Nov; it will be corrected again as the open items are measured. It feeds the engine refactor (`refactor-plan.md`).
 
 Scope: where the recompiled game spends its frame, how the CPU and the GPU exchange data, and what a native x86_64 engine side would do instead. Written in our own words from reading the lifted C and from run counters. It contains no lifted code, no decompiled text and no game data. Function names are ours; addresses are guest addresses (module base 0x80000000). Every statement carries one tag: READ (seen in the lifted code), MEASURED (a run counter; Market scene unless stated), INFERRED (deduced, not confirmed).
 
@@ -10,7 +10,7 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 
 - A frame goes through a top-level frame function (f_809667b0 -> f_83b6ea90 -> f_8348c680), a calc step (f_802eabd0 -> delegate runner f_802eacc0) and a module frame (f_80706be0). READ.
 - Work is split into job groups. Builder f_80070ea0 turns a job description (a table of jobs with ordering edges) into a group; runner f_80070b20 / f_8007fe60 hands the jobs to the main thread and five module workers with an atomic counter. READ.
-- Four group runs per steady frame, in order:
+- Four group runs per steady frame (the order of the first one against the second is NOT settled: the calc step's group is started by a delegate callback of f_802eacc0; list order below is by role):
   1. the calc step's own group: about 40 job calls, 8.7 ms of job time (8 executor gates f_83b001c0 at about 0.7 ms each, 2 graphics recording jobs f_80083580 at about 1.1 ms each, sound jobs, the culling job f_800998a0 six times);
   2. the 54-job description: 49 module wrapper jobs (run method f_83b78d80), the actor stage f_83aff1f0 (4.2 ms mean: this is the wall time of a stage that is already parallel, see section 4), three f_805591e0 jobs, two small ones; 6.6 ms of job time;
   3. the 18-job description: all wrappers, 53 microseconds;
@@ -47,13 +47,13 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 - Native: one emitter interface (mesh, direct, post), each filling the flat draw array.
 
 ### 2.6 The UI stage
-- The UI module's overlay method (f_83428ec0, 1,285 lines) draws the 2D layer; text boxes are rendered on their own thread (one function per box, f_80e6e0e0); movies are decoded on the host side (movie threads f_83b7cec0, f_83b809d0, renderer f_83b82250). READ.
+- Render targets are bound by one helper (f_802f3420) called only from the two pass-begin methods f_83795c90 and f_802f37b0, so every pass, including the 2D layer, begins there. READ. The UI module's overlay method (f_83428ec0, 1,285 lines) draws the 2D layer; text boxes are rendered on their own thread (one function per box, f_80e6e0e0); movies are decoded on the host side (movie threads f_83b7cec0, f_83b809d0, renderer f_83b82250). READ.
 - Native: UI as a separate 2D pass over the same flat draw array; keep the text texture thread.
 
 ## 3. Skinning
 - Animation evaluation (f_801d99a0, about 548 evaluations a frame, 1.57 ms in total) runs inside the actor update, inside the actor stage. READ for the call chain (f_801d7ac0, f_80c934b0, f_8030b390, the actor update bodies), MEASURED for count and time.
 - The pose (world matrices, 64-byte stride) lives in guest RAM. Per draw list, the batch job calls the palette writer f_81500200, which multiplies each joint's bind matrix by its pose matrix and writes 3x4 matrices (48 bytes per joint) into the mapped uniform block of the current ring slot. READ.
-- The function that fills the pose array is not identified. OPEN.
+- The pose array is filled by the vendor animation library's tasks (chain f_8189b0e0 <- f_818a41e0 <- f_81890a80 <- f_81884800), run as job items in the actor stage; the skeleton the palette reads is the model file's own skeleton block loaded in place; pose entries are 64-byte records (3x4 row-major in the first 48 bytes) in the model's own space, indexed by bone index (the position of the bone in the skeleton's bone array). READ for the chain and layouts, INFERRED for the space. Whether the pose task of a frame finishes before the batch job reads it in the same frame is OPEN.
 - Native: compute the palette in the pose job and write it straight into the upload buffer; the palette loop is a small AVX2 kernel.
 
 ## 4. The actor system
@@ -67,7 +67,7 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 
 ## 5. The player's facing
 - A chain from a module global (GOT slot 0x84c9e888) reaches the aim vector (three floats), read by the aim-to-angular-target function f_830395d0 and then by f_80950f40, f_8094fde0 and f_8014b790, which produce the next angular velocity. READ.
-- Who writes the aim vector is not identified. OPEN.
+- Who writes the aim vector is not identified: 37 functions read the chain, none writes it (so it is written through another pointer, probably the active camera's state: INFERRED). OPEN.
 - Native: expose facing as an engine value written before f_830395d0 runs (VR can supply it from a head or hand pose). INFERRED.
 
 ## 6. Exchanges with the GPU
