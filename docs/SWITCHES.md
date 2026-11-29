@@ -10,7 +10,7 @@ python -I engine/scripts/list_switches.py
 
 and commit both files. A test (`engine/tests/test_switches_documented.py`) fails when a switch read in the source is missing here or the data file is out of date.
 
-1602 switches: 56 players may be told to use, 405 diagnostic, 1141 developer-only; 1383 have a real explanation and 219 are marked `undocumented`.
+1603 switches: 56 players may be told to use, 405 diagnostic, 1142 developer-only; 1384 have a real explanation and 219 are marked `undocumented`.
 
 ## How to set a switch
 
@@ -70,7 +70,7 @@ The entries below say what each one does, its values and default, and when it is
 | [Audio](#audio) | 15 | 5 | 10 | 0 |
 | [Input and controllers](#input-and-controllers) | 14 | 1 | 13 | 0 |
 | [Native engine (`HL_*`)](#native-engine-hl_) | 125 | 1 | 42 | 82 |
-| [Host and OS (`HOS_*` and the system's variables)](#host-and-os-hos_-and-the-systems-variables) | 142 | 10 | 0 | 132 |
+| [Host and OS (`HOS_*` and the system's variables)](#host-and-os-hos_-and-the-systems-variables) | 143 | 10 | 0 | 133 |
 | [Telemetry and crash reports](#telemetry-and-crash-reports) | 12 | 0 | 12 | 0 |
 | [Diagnostics and logging](#diagnostics-and-logging) | 314 | 0 | 314 | 0 |
 | [Build and lift time (`A64_*`, `RX_*` and `HOOKSHOT_*` the builder reads)](#build-and-lift-time-a64_-rx_-and-hookshot_-the-builder-reads) | 100 | 0 | 0 | 100 |
@@ -10483,7 +10483,7 @@ HOS_OPT_PERF_PACE, gpu/vk/perf_parts.h (what this thread waited on since its las
 
 ## Host and OS (`HOS_*` and the system's variables)
 
-142 switches of the Horizon OS layer, the window and the system.
+143 switches of the Horizon OS layer, the window and the system.
 
 ### Frame rate and timing
 
@@ -10495,7 +10495,7 @@ Link's driven body's target (f_804f5030 on its path for a body driven to a targe
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_high_fps.c:217`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_high_fps.c:218`.
 
 #### `HOS_FPS_LIMIT` - developer
 
@@ -10537,6 +10537,16 @@ The movie's picture and sound follow the clock, so above 60 fps the count ran fp
 
 **Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_step.c:59`.
 
+#### `HOS_FPS_NAVITURN` - developer
+
+Navi's turn core (f_808b5ff0), at its entry: this (x0) and the two float arguments, the frame's seconds (vreg 0) and step (vreg 1). Returns 1 to run it (the arguments may have become a whole step's), 0 to return at once. HOS_FPS_NAVITURN=0: the game's call.
+
+**Values:** text (`0` named). **Default:** unset.
+
+**When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
+
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_high_fps.c:269`.
+
 #### `HOS_FPS_SOLVER` - developer
 
 HOS_FPS_LEDGE=0 and HOS_FPS_SONG=0 leave the game's. HOS_FPS_SOUND=0: the sound job every frame with the game's step; HOS_FPS_SOLVER=0: the game's solver count (comparisons; HeyListen's, upstream has no switch). HOS_FPS_LOG (set): what they do, every 600 calls.
@@ -10545,7 +10555,7 @@ HOS_FPS_LEDGE=0 and HOS_FPS_SONG=0 leave the game's. HOS_FPS_SOUND=0: the sound 
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_high_fps.c:50`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_high_fps.c:51`.
 
 #### `HOS_FPS_SONG` - developer
 
@@ -10555,7 +10565,7 @@ After f_832b7b50 in a song's playback (site 0: f_832b2af0, the song just played;
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_high_fps.c:102`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_high_fps.c:103`.
 
 #### `HOS_FPS_SOUND` - developer
 
@@ -10565,7 +10575,7 @@ HOS_FPS_LEDGE=0 and HOS_FPS_SONG=0 leave the game's. HOS_FPS_SOUND=0: the sound 
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_high_fps.c:46`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_high_fps.c:47`.
 
 #### `HOS_FPS_STEP` - developer
 
@@ -12057,7 +12067,7 @@ The game's frame limiter, VRR flags and nominal rate every 300 presents; a CSV l
 
 **When a player would use it:** For a bug report or a measurement: set it only when a maintainer asks, and keep the log, dump or numbers it writes.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_high_fps.c:55` and 1 more place.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_high_fps.c:56` and 1 more place.
 
 #### `HOS_FS_TRACE` - diagnostic
 

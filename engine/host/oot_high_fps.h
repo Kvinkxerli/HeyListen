@@ -70,7 +70,15 @@
    note. At 60 fps the playback reads it once a run. Above 60 the job runs at 60 Hz, the flag stayed set for two or three updates at
    120 to 165 fps and each one went on a note: the notes came two or three at a time, ahead of the music. Above 60 fps a set flag
    read again before the job has run again is the same note: the playback reads 0. The job's runs are counted at the gate, at phase
-   0's head, before the engine writes the flag in that phase. At a cap of 60 the game's value. HOS_FPS_SONG=0: the game's. */
+   0's head, before the engine writes the flag in that phase. At a cap of 60 the game's value. HOS_FPS_SONG=0: the game's.
+
+   Navi's turn toward Link (the turn action's core f_808b5ff0, HL_NAVITURN_HOOK; the sign's text waited 6 s above 120 fps): the core
+   integrates the turn with the frame's seconds and its step (arguments s0, s1: 0.0167 and 1 at 60 fps, 0.006 and 0.36 at 190). Its
+   approach stops short at a step under about 0.5: Navi's facing crept to a heading 0.9 rad short of Link and stayed, never
+   "ready", and the dialog's selector waited for its 6 s timeout. Above a cap of 60 the core runs at 60 Hz: the steps add up in
+   a remainder, it runs once a whole step has built up with the arguments of 60 fps (1/60 s, step 1) and the rest kept, and
+   returns at once on the frames between; a step of 1 or more runs as the game has it. Nothing else of Navi is in that function
+   (her flight is another action). At a cap of 60 the game's call. HOS_FPS_NAVITURN=0: the game's. */
 #pragma once
 #include <math.h>
 #include <stdint.h>
@@ -215,4 +223,21 @@ static inline int oot_song_cue(OotSongCue *s, int set, long long runs, int timed
     s->set = set;
     s->runs = runs;
     return set && !again;
+}
+
+/* The core of Navi's turn (f_808b5ff0): its arguments are the frame's seconds and the frame's step (bits). 1: run it now, with the
+   arguments set to a whole step's (1/60 s, 1); 0: return at once. The remainder is kept in `g` (one gate for each turn object). */
+static inline int oot_navi_turn(OotSoundGate *g, uint32_t *seconds_bits, uint32_t *step_bits, int timed) {
+    const float step = oot_bits_float(*step_bits);
+    if (!oot_sound_partial(step, timed)) {   /* (a cap of 60, a whole step or more, 0, below 0, NaN: as the game has it) */
+        g->part = 0.0f;
+        return 1;
+    }
+    g->part += step;
+    if (g->part < 1.0f) return 0;
+    g->part -= 1.0f;
+    if (g->part > 2.0f) g->part = 0.0f;   /* (a long frame: do not run a burst afterwards) */
+    *seconds_bits = oot_float_bits(oot_bits_float(*seconds_bits) / step);
+    *step_bits = 0x3f800000u;
+    return 1;
 }

@@ -125,6 +125,10 @@ stutters more than usual. The second start is smooth again.
 * **Below 60 fps at the default 60 limit**, the game's whole-frame counters keep their fractions, so the time of day, the
   water's ripples and the Scarecrow's Song no longer fall behind (SadTransGirl).
 * **Castle Town's market**: the neighbouring map is no longer reloaded each time Link turns (SadTransGirl).
+* **Above 120 fps, a sign's or a chest's text no longer waits up to 6 seconds**: the text waits for Navi to turn toward
+  Link, and above 120 fps that turn never finished when she was not already facing him, so the text only came after a
+  6 second timeout. Her turn now advances as it does at 60 fps (`HOS_FPS_NAVITURN=0` gives the game's own behaviour
+  back).
 
 ## Performance
 
@@ -160,9 +164,6 @@ stutters more than usual. The second start is smooth again.
   release; under investigation.
 * **Above 60 fps, the pieces of a cut sign and other debris can fall slowly** on some PCs (reported at about 160 fps;
   normal at a 60 limit). Under investigation.
-* **Above 120 fps, a sign's or a chest's text can take up to 6 seconds to appear** when Link takes a step back before
-  reading. At a frame rate limit of 120 or less the text comes at once: set the limit there if it bothers you. The
-  game's log has a `talk:` line for each text box with the time it took.
 * **A rare crash a few seconds after entering an area** (seen in Dodongo's Cavern).
 * **A rare one-frame white floor in Gerudo Fortress**, and **a rare single black frame of the 3D picture** with the HUD
   intact.

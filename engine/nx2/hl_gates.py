@@ -200,9 +200,12 @@ def movie_site(s, addr, off):
 # - HL_TALK_HOOK(826df3c0, "<hash>", <event>): (HeyListen, a diagnostic: host/hl_talklog.c) a call at the entry of a function,
 #   hos_oot_talk_event(<event>) with nothing but the number: 0 the talk request, 1 the walk-back's start, 2 its end, 3 one of
 #   its updates (host/oot_talk_log.h has what the host does with them). The function is not changed otherwise.
+# - HL_NAVITURN_HOOK(808b5ff0, "<hash>,<hash>"): (HeyListen; the sign text's 6 s wait above 120 fps) at the entry of the core of
+#   Navi's turn toward Link: `if (!hos_oot_navi_turn(x0, vreg 0, vreg 1)) return;` (host/hl_high_fps.c): above a cap of 60 the core
+#   runs at 60 Hz with the arguments (seconds, step) of a whole step, and returns at once on the frames between.
 # Each goes in only where its function's text hashes as recorded, both lines of a kind or none. The marker is the address
 # plus one, as a step hook's (one hook a function), so a tree that does not ask for it takes it out as a stale gate.
-WANT_LIFT = re.compile(r'^HL_(SOUND|SOLVER|WHOLE|HEAP|NEW|BGM|TURN|HORSE|FLOOR|DRIVE|LOOP|POSE|SONG|OCB|TALK)_HOOK\(\s*([0-9a-f]{8})\s*,\s*"([0-9a-f,]*)"((?:\s*,\s*(?:\d+|"[^"\n]*"))*)\s*\)',
+WANT_LIFT = re.compile(r'^HL_(SOUND|SOLVER|WHOLE|HEAP|NEW|BGM|TURN|HORSE|FLOOR|DRIVE|LOOP|POSE|SONG|OCB|TALK|NAVITURN)_HOOK\(\s*([0-9a-f]{8})\s*,\s*"([0-9a-f,]*)"((?:\s*,\s*(?:\d+|"[^"\n]*"))*)\s*\)',
                        re.M)
 CUT = "    c->x[%d]=recomp_fp_to_int(c->vreg[0][0]&UINT64_C(0xffffffff),32,32,1,3,c->fpcr,&c->fpsr);\n"
 SOUND_SLOT = "g_module_base + 0x80435000ULL + (int64_t)75927552"   # (the page of the step's pointer, whose +2192 holds it)
@@ -348,6 +351,8 @@ def lift_lines(kind, addr, args, body=None):
                 (0 if addr == "832b2af0" else 1) + mark]
     if kind == "talk":
         return ["    { extern void hos_oot_talk_event(int); hos_oot_talk_event(%d); }" % args[0] + mark]
+    if kind == "naviturn":
+        return ["    { extern int hos_oot_navi_turn(uint64_t, uint64_t *, uint64_t *); if (!hos_oot_navi_turn(c->x[0], c->vreg[0], c->vreg[1])) return; }" + mark]
     if kind == "ocb":
         return ["    { extern uint64_t hos_oot_ocb_pick(Ctx *A64_NOESC, uint64_t, uint64_t); "
                 "c->x[21] = hos_oot_ocb_pick(c, c->x[19], c->x[21]); }" + mark]
@@ -462,6 +467,8 @@ def lift_places(body, addr, kind, args):
         return [body.index(call) + len(call)] if call and body.count(call) == 1 else None
     if kind == "talk":
         return [len(HEAD % addr)] if len(args) == 1 and isinstance(args[0], int) else None
+    if kind == "naviturn":
+        return [len(HEAD % addr)] if not args else None
     if kind == "ocb":
         anchor = OCB_LABEL + OCB_TEST
         return [body.index(anchor) + len(OCB_LABEL)] if body.count(anchor) == 1 else None

@@ -87,6 +87,12 @@ void hl_answer(uint64_t guest, A64Fn fn, HlOn on, const char *what);
     __attribute__((constructor)) static void hl_talk_decl_##addr(void) { hl_gate_declared(0x##addr##ULL); } \
     extern const int hl_talk_hook_##addr
 
+/* HL_NAVITURN_HOOK(808b5ff0, "<hash>[,<hash>]"): a lift hook (nx2/hl_gates.py) at the entry of the core of Navi's turn toward Link:
+   above a cap of 60 it runs at 60 Hz (host/hl_high_fps.c, hos_oot_navi_turn). Nothing in C. */
+#define HL_NAVITURN_HOOK(addr, hash) \
+    __attribute__((constructor)) static void hl_naviturn_decl_##addr(void) { hl_gate_declared(0x##addr##ULL); } \
+    extern const int hl_naviturn_hook_##addr
+
 /* HL_HEAP_HOOK(804566e0, "<hash>"): a lift hook (nx2/hl_gates.py) around f_804566e0's four allocations that are not checked
    (two CPU buffers, two GPU-memory calls): a failed one is tried again in the heap's parents (host/hl_heap_retry.c). Both
    pairs of lines or none. Nothing in C. */

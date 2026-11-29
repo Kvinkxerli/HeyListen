@@ -32,6 +32,7 @@ HL_SOLVER_HOOK(838cfc10, "228fd7a71a1ca0f0");
 HL_DRIVE_HOOK(804f5030, "c502d681942b9169");    /* a rigid body's update before the physics step: Link's driven body's target (Longshot d30b9479) */
 HL_SONG_HOOK(832b2af0, "46558136b433148c");     /* the song just played, and the ocarina's other melody playback: the note flag */
 HL_SONG_HOOK(832b2dc0, "828538cb182b748e");     /* (Longshot 10010630) */
+HL_NAVITURN_HOOK(808b5ff0, "a72b7adc64a7b93a");   /* the core of Navi's turn toward Link: 60 Hz above a cap of 60 (the sign text's 6 s wait) */
 
 extern volatile uint32_t hos_frame_seconds_bits;   /* (hl_step.c: the frame's seconds, 0 at a cap of 60) */
 
@@ -259,4 +260,39 @@ void hos_oot_drive_target(uint64_t controller, uint64_t body, uint64_t slot) {
                     sqrtf((target[0] - game[0]) * (target[0] - game[0]) + (target[1] - game[1]) * (target[1] - game[1]) +
                           (target[2] - game[2]) * (target[2] - game[2])), step);
     }
+}
+
+/* Navi's turn core (f_808b5ff0), at its entry: this (x0) and the two float arguments, the frame's seconds (vreg 0) and step (vreg 1).
+   Returns 1 to run it (the arguments may have become a whole step's), 0 to return at once. HOS_FPS_NAVITURN=0: the game's call. */
+static int navi_turn_timed(void) {
+    static int on = -1;
+    return __atomic_load_n(&hos_frame_seconds_bits, __ATOMIC_RELAXED) != 0 && switched(&on, "HOS_FPS_NAVITURN");
+}
+int hos_oot_navi_turn(uint64_t object, uint64_t *seconds, uint64_t *step) {
+    enum { GATES = 8 };
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static struct { uint64_t object; OotSoundGate gate; } gates[GATES];
+    static long long calls, runs;
+    const int timed = navi_turn_timed();
+    uint32_t s = (uint32_t)*seconds, p = (uint32_t)*step;
+    long long ran = -1;
+    AcquireSRWLockExclusive(&lock);
+    int at = -1, free_at = -1;
+    for (int i = 0; i < GATES; i++) {
+        if (gates[i].object == object) at = i;
+        else if (!gates[i].object && free_at < 0) free_at = i;
+    }
+    if (at < 0) at = free_at >= 0 ? free_at : (int)(object >> 4) % GATES, gates[at].object = object, gates[at].gate.part = 0.0f;
+    const int run = oot_navi_turn(&gates[at].gate, &s, &p, timed);
+    if (fps_log()) {
+        runs += run;
+        if (!(++calls % 600)) ran = runs, runs = 0;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    if (ran >= 0) hos_log("oot: Navi's turn ran %lld of the last 600 calls (step %.3f)", ran, oot_bits_float(*(uint32_t *)step));
+    if (run) {
+        *seconds = (*seconds & ~0xffffffffULL) | s;
+        *step = (*step & ~0xffffffffULL) | p;
+    }
+    return run;
 }

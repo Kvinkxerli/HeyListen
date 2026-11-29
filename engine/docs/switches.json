@@ -2,7 +2,7 @@
  "schema": 1,
  "generated_by": "engine/scripts/list_switches.py",
  "scope": "C, C++ and headers under engine/ (engine/tests and vendored trees other than a64-kit excluded) and the Python the builder, the lifter and the scripts run: getenv, std::getenv, _wgetenv, the code's own env helpers and table-driven reads, and os.environ.",
- "count": 1602,
+ "count": 1603,
  "switches": [
   {
    "name": "A64_",
@@ -5822,7 +5822,7 @@
    "files": [
     {
      "path": "host/hl_high_fps.c",
-     "line": 217
+     "line": 218
     }
    ],
    "default": "unset",
@@ -5872,7 +5872,7 @@
    "files": [
     {
      "path": "host/hl_high_fps.c",
-     "line": 55
+     "line": 56
     },
     {
      "path": "host/nn_vi.c",
@@ -5965,6 +5965,27 @@
    "use": null
   },
   {
+   "name": "HOS_FPS_NAVITURN",
+   "area": "host",
+   "group": "Frame rate and timing",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_high_fps.c",
+     "line": 269
+    }
+   ],
+   "default": "unset",
+   "values": "text (`0` named)",
+   "explanation": "Navi's turn core (f_808b5ff0), at its entry: this (x0) and the two float arguments, the frame's seconds (vreg 0) and step (vreg 1). Returns 1 to run it (the arguments may have become a whole step's), 0 to return at once. HOS_FPS_NAVITURN=0: the game's call.",
+   "comment": "Navi's turn core (f_808b5ff0), at its entry: this (x0) and the two float arguments, the frame's seconds (vreg 0) and step (vreg 1). Returns 1 to run it (the arguments may have become a whole step's), 0 to return at once. HOS_FPS_NAVITURN=0: the game's call.",
+   "documented_in": null,
+   "source": "comment at host/hl_high_fps.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
    "name": "HOS_FPS_SOLVER",
    "area": "host",
    "group": "Frame rate and timing",
@@ -5972,7 +5993,7 @@
    "files": [
     {
      "path": "host/hl_high_fps.c",
-     "line": 50
+     "line": 51
     }
    ],
    "default": "unset",
@@ -5993,7 +6014,7 @@
    "files": [
     {
      "path": "host/hl_high_fps.c",
-     "line": 102
+     "line": 103
     }
    ],
    "default": "unset",
@@ -6014,7 +6035,7 @@
    "files": [
     {
      "path": "host/hl_high_fps.c",
-     "line": 46
+     "line": 47
     }
    ],
    "default": "unset",
