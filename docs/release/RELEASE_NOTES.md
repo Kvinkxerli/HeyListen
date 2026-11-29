@@ -179,6 +179,13 @@ stutters more than usual. The second start is smooth again.
 * **AMD on Windows**: if you lose the GPU (device lost) after area changes, set `RX_VK_KEEP_RETIRED=1`; terrain missing
   after area changes is the opposite case, `RX_VK_AMD_GIVE_BACK=1` gives retired imports back as NVIDIA does. Add either
   to `hookshot_env.txt`.
+* **Radeon RX 7000 and RX 9000 (Windows and Linux)**: the grass and foliage draws that use a task shader run on the
+  compute path by default. In this release's test builds the card's own path stopped the GPU a few minutes into a new
+  game, in Kokiri Forest, and the cause is not found yet (thank you to the testers on Discord and to Mooseca, who
+  narrowed it down). `RX_VK_TASK_MESH_FALLBACK=0` in `hookshot_env.txt` gives the card's own path back; it may lose
+  the GPU.
+* **Older integrated AMD GPUs (Vega class) can lose the device at an area change** when video memory is far over the
+  driver's allowance. Older than this release.
 * **Some plants' wind animation** (the blue-flowered plants in Hyrule Field) looks wrong.
 * **DLAA costs fps**: it draws the 3D at your screen's full resolution, so expect 15-20 fps fewer than DLSS's scaled
   modes.
