@@ -269,7 +269,7 @@ static char *redacted(const Who *w, const char *s, size_t n) {   /* (malloc'd) *
 typedef struct RunLog {
     HosCrashLog facts;
     char *lines[HOS_CRASH_LOG_LINES];   /* (the last ones, redacted, a ring) */
-    int count, next, found;
+    int count, next, found, diag;   /* (diag: the run said its detailed diagnostics are on: the whole ring goes into the report) */
     char path[PATH_MAX_UTF8];
 } RunLog;
 static int log_is_run(const char *path, const char *run_id) {
@@ -307,6 +307,7 @@ static void read_log(RunLog *r, const Who *who) {
         char *clean = redacted(who, line, n);
         if (!clean) continue;
         hos_crash_log_line(&r->facts, clean);
+        if (!r->diag && strstr(clean, "diag: ") && strstr(clean, "crash report on")) r->diag = 1;
         free(r->lines[r->next]);
         r->lines[r->next] = clean;
         r->next = (r->next + 1) % HOS_CRASH_LOG_LINES;
@@ -659,9 +660,10 @@ static char *report_text(const Report *in, size_t *len) {
         put(&b, "None: the game's crash handler wrote no record (it stopped before the game could run, or ended normally).\n\n");
     }
     if (in->log->found) {
+        const int shown = in->log->diag || in->log->count < HOS_CRASH_LOG_SHORT ? in->log->count : HOS_CRASH_LOG_SHORT;
         putf(&b, "### The end of hookshot_log.txt\n\nIts last %d lines (the home folder written %s, the user's name <user>):\n\n```\n",
-             in->log->count, in->who->windows ? "%USERPROFILE%" : "~");
-        for (int i = 0; i < in->log->count; i++) {
+             shown, in->who->windows ? "%USERPROFILE%" : "~");
+        for (int i = in->log->count - shown; i < in->log->count; i++) {
             const char *line = in->log->lines[(in->log->next - in->log->count + i + HOS_CRASH_LOG_LINES) % HOS_CRASH_LOG_LINES];
             put(&b, line);
             if (!*line || line[strlen(line) - 1] != '\n') put(&b, "\n");

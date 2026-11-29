@@ -10,6 +10,7 @@
    Usage: <game>.exe [image.bin] [--romfs <dir>] [--user <dir>] [--trace] [--fullscreen] [--prepare-shaders]
    Environment: HOS_TRACE=1 (log HLE calls), HOS_MEMORY_MB (memory the game is told it has),
                 HOS_NVN_CONTINUE=1 (go on past nvnBootstrapLoader). */
+#include "hos_v043.h"
 #include "hos.h"
 #include "hos_paths.h"
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
@@ -556,7 +557,7 @@ __attribute__((constructor)) static void heylisten_env_defaults(void) {
 }
 
 /* (what hookshot_env.txt did, kept as text: the file is read before the log is open, so the lines are logged once it is: hos_env_notes_log) */
-static char env_notes[4096];
+static char env_notes[16384];
 static size_t env_notes_n;
 static void env_note(const char *fmt, ...) {
     va_list ap;
@@ -645,6 +646,29 @@ static void nv_cache_env(void) {
     setenv("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", "1", 0);
 #endif
     env_note("env: the NVIDIA driver's shader cache is %s (HL_NV_CACHE_DIR; 4 GB, no cleanup)", dir);
+}
+
+/* (RADEON1, the diagnostic build; host/hos_v043.h) RX_VK_V043=1 / RX_VK_V043_GROUPS=<groups> in hookshot_env.txt or the environment:
+   the old value of every switch that changed since v0.4.3, unless the switch is set already. Each one set is logged. After
+   load_hookshot_env, before order_thread_default (it reads RX_VK_ORDER_THREAD). */
+static int v043_is_set(const char *name) { return getenv(name) != NULL; }
+static void v043_defaults(void) {
+    const HosV043Entry *plan[HOS_V043_N];
+    const char *all = getenv("RX_VK_V043"), *groups = getenv("RX_VK_V043_GROUPS");
+    const size_t n = hos_v043_plan(all, groups, v043_is_set, plan, HOS_V043_N);
+    if (!hos_v043_flag(all) && !(groups && *groups)) return;
+    env_note("diag: RX_VK_V043=%s RX_VK_V043_GROUPS=%s: the old (v0.4.3) behaviours of the groups asked for, %zu switches set by it; detailed diagnostics and crash report on",
+             all ? all : "-", groups ? groups : "-", n);
+    for (size_t i = 0; i < n; i++) {
+        char kv[96];
+        snprintf(kv, sizeof kv, "%s=%s", plan[i]->name, plan[i]->value);
+#ifdef _WIN32
+        _putenv(kv);
+#else
+        setenv(plan[i]->name, plan[i]->value, 0);
+#endif
+        env_note("diag: V043 group %s sets %s", plan[i]->group, kv);
+    }
 }
 
 static void load_hookshot_env(void) {
@@ -2138,6 +2162,7 @@ static int game_main(int argc, char **argv) {
     }
     if (!narrow_paths_ok(argc, argv)) return 1;
     load_hookshot_env();
+    v043_defaults();
     order_thread_default();
     nv_cache_env();
 #endif
@@ -2460,6 +2485,7 @@ int main(int argc, char **argv) {
     int hos_display_init(void);
     void hos_display_loop(void);
     load_hookshot_env();
+    v043_defaults();
     order_thread_default();
     nv_cache_env();
 #ifdef __linux__

@@ -81,6 +81,7 @@ void load_device(VkDevice device) {
     VKX_DEVICE3(VKX_LOAD)
 #undef VKX_LOAD
     mkwvk::vk_trace_install();   // (HOS_VK_TRACE: the calls wrapped; nothing without it)
+    mkwvk::vk_diag_install();    // (RX_VK_CHECKPOINTS=2: markers for command buffers, passes, barriers, copies; nothing below level 2)
     mkwvk::ram_guard_install();  // (RX_VK_RAM_GUARD=1)
 }
 } // namespace vkx
@@ -410,6 +411,52 @@ static bool native_fadd_wanted(const char* env, VkDriverId driver, uint32_t devi
     return ((device & 0xFF00u) == 0x7D00u && version >= (101u << 14 | 9175u)) ||   // (Meteor Lake, Arrow Lake)
            ((device & 0xFF00u) == 0xE200u && version >= (101u << 14 | 9154u)) ||   // (Battlemage)
            ((device & 0xFF00u) == 0xB000u && version >= (101u << 14 | 9150u));     // (Panther Lake)
+}
+
+// (RADEON1, RX_VK_CHECKPOINTS=2 or RX_VK_V043 lines) The device's properties the mesh, subgroup and workgroup rules depend on, once at start-up
+// (log only: nothing is enabled or changed by it)
+static void diag_device_properties() {
+    const char* cp = getenv("RX_VK_CHECKPOINTS");
+    if (!cp || atoi(cp) < 2) return;
+    VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceSubgroupProperties sg{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+    VkPhysicalDeviceSubgroupSizeControlProperties sc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
+    VkPhysicalDeviceMeshShaderPropertiesEXT ms{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT};
+    drv.pNext = &sg;
+    sg.pNext = &sc;
+    sc.pNext = &ms;
+    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    p2.pNext = &drv;
+    vkGetPhysicalDeviceProperties2(dev.physical, &p2);
+    const VkPhysicalDeviceLimits& l = p2.properties.limits;
+    logf("vk: diag: device %#x:%#x, driver id %d \"%s\" \"%s\", conformance %u.%u.%u.%u, driverVersion %#x, API %u.%u.%u",
+         p2.properties.vendorID, p2.properties.deviceID, (int)drv.driverID, drv.driverName, drv.driverInfo, drv.conformanceVersion.major,
+         drv.conformanceVersion.minor, drv.conformanceVersion.subminor, drv.conformanceVersion.patch, p2.properties.driverVersion,
+         VK_VERSION_MAJOR(p2.properties.apiVersion), VK_VERSION_MINOR(p2.properties.apiVersion), VK_VERSION_PATCH(p2.properties.apiVersion));
+    logf("vk: diag: subgroup size %u, stages %#x, operations %#x, quad all stages %d; control: %u-%u, maxComputeWorkgroupSubgroups %u, required stages %#x",
+         sg.subgroupSize, (unsigned)sg.supportedStages, (unsigned)sg.supportedOperations, (int)sg.quadOperationsInAllStages, sc.minSubgroupSize,
+         sc.maxSubgroupSize, sc.maxComputeWorkgroupSubgroups, (unsigned)sc.requiredSubgroupSizeStages);
+    logf("vk: diag: compute: invocations %u, size %u x %u x %u, count %u x %u x %u, shared %u; storage buffer range %u, push constants %u, minStorageBufferOffsetAlignment %llu",
+         l.maxComputeWorkGroupInvocations, l.maxComputeWorkGroupSize[0], l.maxComputeWorkGroupSize[1], l.maxComputeWorkGroupSize[2],
+         l.maxComputeWorkGroupCount[0], l.maxComputeWorkGroupCount[1], l.maxComputeWorkGroupCount[2], l.maxComputeSharedMemorySize,
+         l.maxStorageBufferRange, l.maxPushConstantsSize, (unsigned long long)l.minStorageBufferOffsetAlignment);
+    if (!dev.mesh_shader) {
+        logf("vk: diag: no mesh shaders");
+        return;
+    }
+    logf("vk: diag: task: total count %u, count %u x %u x %u, invocations %u, size %u x %u x %u, payload %u, shared %u, payload+shared %u; preferred invocations %u",
+         ms.maxTaskWorkGroupTotalCount, ms.maxTaskWorkGroupCount[0], ms.maxTaskWorkGroupCount[1], ms.maxTaskWorkGroupCount[2],
+         ms.maxTaskWorkGroupInvocations, ms.maxTaskWorkGroupSize[0], ms.maxTaskWorkGroupSize[1], ms.maxTaskWorkGroupSize[2],
+         ms.maxTaskPayloadSize, ms.maxTaskSharedMemorySize, ms.maxTaskPayloadAndSharedMemorySize, ms.maxPreferredTaskWorkGroupInvocations);
+    logf("vk: diag: mesh: total count %u, count %u x %u x %u, invocations %u, size %u x %u x %u, shared %u, payload+shared %u; preferred invocations %u",
+         ms.maxMeshWorkGroupTotalCount, ms.maxMeshWorkGroupCount[0], ms.maxMeshWorkGroupCount[1], ms.maxMeshWorkGroupCount[2],
+         ms.maxMeshWorkGroupInvocations, ms.maxMeshWorkGroupSize[0], ms.maxMeshWorkGroupSize[1], ms.maxMeshWorkGroupSize[2],
+         ms.maxMeshSharedMemorySize, ms.maxMeshPayloadAndSharedMemorySize, ms.maxPreferredMeshWorkGroupInvocations);
+    logf("vk: diag: mesh output: vertices %u, primitives %u, components %u, layers %u, memory %u, payload+output %u, multiview views %u, granularity %u / %u, prefers local invocation vertex %d / primitive %d, compact vertex %d / primitive %d",
+         ms.maxMeshOutputVertices, ms.maxMeshOutputPrimitives, ms.maxMeshOutputComponents, ms.maxMeshOutputLayers, ms.maxMeshOutputMemorySize,
+         ms.maxMeshPayloadAndOutputMemorySize, ms.maxMeshMultiviewViewCount, ms.meshOutputPerVertexGranularity, ms.meshOutputPerPrimitiveGranularity,
+         (int)ms.prefersLocalInvocationVertexOutput, (int)ms.prefersLocalInvocationPrimitiveOutput, (int)ms.prefersCompactVertexOutput,
+         (int)ms.prefersCompactPrimitiveOutput);
 }
 
 bool create_device() {
@@ -757,7 +804,7 @@ bool create_device() {
             else if (sg.subgroupSize > 32) dev.warp_wide_stages = kStages & ~dev.sg32_stages;
             // (c4e8e2ea: a pinned compute stage that cannot hold the largest guest workgroup, 32 * maxComputeWorkgroupSubgroups < 1024:
             // its bigger programs are not pinned (pins_32) and run at the default size, so they are translated for it too)
-            if (sg.subgroupSize > 32 && (dev.sg32_stages & VK_SHADER_STAGE_COMPUTE_BIT) && 32ull * dev.max_workgroup_subgroups < 1024 &&
+            if (sg.subgroupSize > 32 && (dev.sg32_stages & VK_SHADER_STAGE_COMPUTE_BIT) && 32ull * dev.max_workgroup_subgroups < 1024 && !old_pin_limit() &&
                 !(dev.warp_wide_stages & VK_SHADER_STAGE_COMPUTE_BIT)) {
                 dev.compute_unpinned_wide = true;
                 if (!dev.warp_wide_stages) dev.warp_lanes = std::max<uint32_t>({sg.subgroupSize, sc.maxSubgroupSize, 33u});
@@ -1538,6 +1585,7 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
         return nullptr;
     }
     if (!create_device()) return nullptr;
+    diag_device_properties();
     logf("vk: %s, Vulkan %u.%u, driver %#x; mesh shaders %s, host memory import %s, pipeline libraries %s",
          dev.props.deviceName, VK_VERSION_MAJOR(dev.props.apiVersion), VK_VERSION_MINOR(dev.props.apiVersion),
          dev.props.driverVersion, dev.mesh_shader ? "yes" : "no", dev.external_memory_host ? "yes" : "no",

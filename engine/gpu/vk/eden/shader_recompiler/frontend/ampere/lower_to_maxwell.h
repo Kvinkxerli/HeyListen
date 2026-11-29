@@ -251,7 +251,10 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 const bool load_dest = f == 0 && (opcode == 0x381 || opcode == 0x981);
                 const u32 load_size = insn.Bits(73, 3);
                 const u32 width = load_dest && load_size == 6 ? 4U : load_dest && load_size == 5 ? 2U : 1U;
-                if (register_field(f) && reg + width > reserved_base) any_high = true;
+                // (RX_VK_OLD_MESH_LOAD=1, a diagnosis switch of the Radeon build: the test as it was before 12eb63d85, the first
+                // destination alone. It is in the translator's stamp: vk_shader.cpp disk_stamp takes every RX_VK_OLD_ line)
+                static const bool old_load = std::getenv("RX_VK_OLD_MESH_LOAD") != nullptr && std::atoi(std::getenv("RX_VK_OLD_MESH_LOAD")) != 0;
+                if (register_field(f) && (old_load ? reg >= reserved_base : reg + width > reserved_base)) any_high = true;
             }
             for (u32 f = 0; f < 4 && any_high; ++f) {
                 const u32 bit = bits[f], reg = insn.Bits(bit, 8);

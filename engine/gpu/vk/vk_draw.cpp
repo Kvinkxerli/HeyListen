@@ -9,6 +9,7 @@
 //
 // Pipelines persist in a VkPipelineCache next to the executable (mkw_vk_pipelines.bin).
 #include <algorithm>
+#include <tuple>
 #include <cmath>
 #include <filesystem>
 #include <iterator>
@@ -4432,7 +4433,7 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
 // (flags: what a mesh draw is, set by checkpoint_flags: kCpKnown it was noted, kCpTask a task stage, kCpCount its count read from a GPU buffer,
 // kCpConverted its records the conversion's copy; the conversion's own markers, 's' fill and 'y' copy, name the arguments' address as prog)
 constexpr uint8_t kCpKnown = 1, kCpTask = 2, kCpCount = 4, kCpConverted = 8;
-struct Checkpoint { uint64_t prog; uint64_t frame; uint32_t seq; char kind; char shape; uint8_t flags; uint32_t a, b, c; };
+struct Checkpoint { uint64_t prog; uint64_t frame; uint32_t seq; char kind; char shape; uint8_t flags; uint32_t a, b, c; uint32_t cb = 0, pos = 0; };   // (cb, pos: RX_VK_CHECKPOINTS=2, the command buffer's number and the marker's place in it)
 Checkpoint checkpoints[1 << 16];
 std::atomic<uint32_t> checkpoint_n{0};
 
@@ -4448,6 +4449,40 @@ bool checkpoint_markers() {
 }
 bool checkpoints_on() {
     return ((dev.checkpoints && vkCmdSetCheckpointNV) || marker_words) && checkpoint_markers();
+}
+
+// ---- RX_VK_CHECKPOINTS=2 (RADEON1): the command buffers, and which one each marker is in ----
+// The sequence numbers of the markers are made in recording order, across threads: not the order the GPU runs them in. At level 2 each
+// command buffer gets a number when it begins (diag_cb_begin), the order the queue got it in when it is submitted (diag_cb_submit), and
+// each marker the buffer and its place in it: the report orders the markers by (submission, place in the buffer).
+int checkpoint_level_value() {
+    static const int v = [] {
+        const char* e = getenv("RX_VK_CHECKPOINTS");
+        return e ? std::max(0, atoi(e)) : 0;
+    }();
+    return v;
+}
+struct DiagCb {
+    uint32_t id = 0;       // (0: the slot is empty)
+    char role = '?';       // (what the replay says the buffer is: diag_cb_role)
+    uint64_t frame = 0;
+    uint32_t submit = 0;   // (its place in the queue's order, 0: not submitted)
+    uint32_t n = 0;        // (markers so far)
+    bool ended = false;
+};
+constexpr uint32_t kDiagCbs = 1u << 14;
+DiagCb diag_cbs[kDiagCbs];
+std::atomic<uint32_t> diag_cb_n{0}, diag_submit_n{0};
+std::mutex diag_mu;
+std::unordered_map<VkCommandBuffer, uint32_t> diag_cur;   // (the buffer's number while it records or waits)
+void diag_stamp(VkCommandBuffer cmd, Checkpoint& k) {
+    if (checkpoint_level_value() < 2) return;
+    std::lock_guard lk(diag_mu);
+    const auto it = diag_cur.find(cmd);
+    if (it == diag_cur.end()) return;
+    DiagCb& c = diag_cbs[it->second & (kDiagCbs - 1)];
+    if (c.id != it->second) return;
+    k.cb = c.id, k.pos = ++c.n;
 }
 void set_checkpoint(VkCommandBuffer cmd, uint32_t i, uint32_t seq) {
     if (marker_words) {
@@ -4483,6 +4518,7 @@ void checkpoint(VkCommandBuffer cmd, const Program& p, char kind) {
     FINE_SCOPE(FT_CKPT);
     const uint32_t seq = checkpoint_seq(), i = (seq - 1) & 0xFFFF;
     checkpoints[i] = {p.key, texture_frame_no(), seq, kind, 0, 0, 0, 0, 0};
+    diag_stamp(cmd, checkpoints[i]);
     checkpoint_last = seq;
     set_checkpoint(cmd, i, seq);
 }
@@ -4531,6 +4567,12 @@ const char* checkpoint_kind(char c) {
          : c == 'm' ? "mirror sync of pool"
          : c == 'b' ? "write-back of pool" : c == 'w' ? "write-back diff pass, chunk count" : c == 'u' ? "upload of texture"
          : c == 'g' ? "GPU unswizzle of texture" : c == 'h' ? "guessed heads' checked write-back pass, chunk count"
+         : c == '[' ? "COMMAND BUFFER BEGIN" : c == ']' ? "COMMAND BUFFER END" : c == 'B' ? "BARRIER (memory, buffer, image counts)"
+         : c == 'R' ? "PASS BEGIN (width, height, colour attachments)" : c == 'r' ? "PASS END"
+         : c == 'k' ? "COPY buffer to buffer (regions, first size, second size)" : c == 'e' ? "COPY buffer to image (regions)"
+         : c == 'a' ? "COPY image to image (regions)" : c == 'o' ? "COPY image to buffer (regions)" : c == 'x' ? "BLIT image (regions)"
+         : c == 'l' ? "CLEAR colour image (ranges)" : c == 'n' ? "CLEAR depth-stencil image (ranges)" : c == 'A' ? "CLEAR attachments (count)"
+         : c == 'f' ? "FILL buffer (offset, size)" : c == 'q' ? "UPDATE buffer (offset, size)" : c == 'v' ? "RESOLVE image (regions)"
          : "?";
 }
 /// A marker's label for the report: its kind, told apart by what the draw is (the mesh draws are 'd' too, their shape says so) and by
@@ -4628,8 +4670,55 @@ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind, char shape, u
     if (!checkpoints_on()) return;
     const uint32_t seq = checkpoint_seq(), i = (seq - 1) & 0xFFFF;   // (TICK-061: see checkpoint_seq)
     checkpoints[i] = {key, texture_frame_no(), seq, kind, shape, 0, a, b, c};
+    diag_stamp(cmd, checkpoints[i]);
     checkpoint_last = 0;
     set_checkpoint(cmd, i, seq);
+}
+
+// ---- RX_VK_CHECKPOINTS=2: the markers of command buffers, passes, barriers, copies, clears and blits (vk_diag.cpp calls these) ----
+int checkpoint_level() { return checkpoint_level_value(); }
+/// A marker that leaves checkpoint_last alone (the draw's own marker is still to be told its work)
+void diag_mark(VkCommandBuffer cmd, char kind, char shape, uint32_t a, uint32_t b, uint32_t c, uint64_t key) {
+    if (checkpoint_level_value() < 2 || !checkpoints_on()) return;
+    const uint32_t seq = checkpoint_seq(), i = (seq - 1) & 0xFFFF;
+    checkpoints[i] = {key, texture_frame_no(), seq, kind, shape, 0, a, b, c};
+    diag_stamp(cmd, checkpoints[i]);
+    set_checkpoint(cmd, i, seq);
+}
+void diag_cb_begin(VkCommandBuffer cmd) {
+    if (checkpoint_level_value() < 2) return;
+    {
+        std::lock_guard lk(diag_mu);
+        const uint32_t id = ++diag_cb_n;
+        DiagCb& c = diag_cbs[id & (kDiagCbs - 1)];
+        c = DiagCb{};
+        c.id = id, c.frame = texture_frame_no();
+        diag_cur[cmd] = id;
+    }
+    diag_mark(cmd, '[', 0, 0, 0, 0, 0);
+}
+void diag_cb_end(VkCommandBuffer cmd) {
+    if (checkpoint_level_value() < 2) return;
+    diag_mark(cmd, ']', 0, 0, 0, 0, 0);
+    std::lock_guard lk(diag_mu);
+    if (const auto it = diag_cur.find(cmd); it != diag_cur.end()) diag_cbs[it->second & (kDiagCbs - 1)].ended = true;
+}
+/// what the replay says the buffer on cmd is: U uploads, M main, I a segment's init, T tail, S a segment, L a late fix, B blit / present, R readback, ? unknown
+void diag_cb_role(VkCommandBuffer cmd, char role) {
+    if (checkpoint_level_value() < 2) return;
+    std::lock_guard lk(diag_mu);
+    if (const auto it = diag_cur.find(cmd); it != diag_cur.end()) {
+        DiagCb& c = diag_cbs[it->second & (kDiagCbs - 1)];
+        if (c.id == it->second) c.role = role;
+    }
+}
+void diag_cb_submit(VkCommandBuffer cmd) {
+    if (checkpoint_level_value() < 2) return;
+    std::lock_guard lk(diag_mu);
+    if (const auto it = diag_cur.find(cmd); it != diag_cur.end()) {
+        DiagCb& c = diag_cbs[it->second & (kDiagCbs - 1)];
+        if (c.id == it->second) c.submit = ++diag_submit_n;
+    }
 }
 
 namespace { void buffer_markers_watch(); }
@@ -4693,9 +4782,84 @@ std::string marker_seen_text(uint32_t seq, uint32_t now_ms) {
 }
 // ---- end of the ring ----
 
+
+// (RADEON1, RX_VK_CHECKPOINTS=2) The markers in the order the queue got them: by the command buffer's place in the submissions, then by place in
+// the buffer. The first one whose "all earlier work finished" mark is not written is where the GPU is: 40 markers before it and 40 after, each
+// with whether the GPU reached it and finished the work before it, and with its command buffer. Then the last submissions' buffers.
+struct DiagItem { uint32_t seq, cb, pos, submit; bool reached, done; };
+std::vector<DiagItem> diag_items(uint32_t first, uint32_t n) {
+    std::vector<DiagItem> v;
+    std::lock_guard lk(diag_mu);
+    for (uint32_t s = first; s && s <= n; s++) {
+        const Checkpoint& k = checkpoints[(s - 1) & 0xFFFF];
+        if (k.seq != s) continue;
+        const uint32_t i = (s - 1) & 0xFFFF;
+        DiagItem d{s, k.cb, k.pos, 0, marker_words[2 * i] == s, marker_words[2 * i + 1] == s};
+        if (k.cb) {
+            const DiagCb& c = diag_cbs[k.cb & (kDiagCbs - 1)];
+            if (c.id == k.cb) d.submit = c.submit;
+        }
+        v.push_back(d);
+    }
+    return v;
+}
+void buffer_markers_report2(uint32_t first, uint32_t n) {
+    std::vector<DiagItem> v = diag_items(first, n);
+    // (not in a command buffer of the hooks, or not submitted: after the rest, by their numbers)
+    const auto key = [](const DiagItem& d) { return std::make_tuple(d.cb && d.submit ? 0 : 1, d.submit, d.cb, d.cb ? d.pos : d.seq); };
+    std::sort(v.begin(), v.end(), [&](const DiagItem& a, const DiagItem& b) { return key(a) < key(b); });
+    size_t stuck = v.size();
+    for (size_t i = 0; i < v.size(); i++)
+        if (v[i].cb && v[i].submit && !v[i].done) { stuck = i; break; }
+    uint32_t reached = 0, done = 0, unsub = 0;
+    for (const DiagItem& d : v) reached += d.reached, done += d.done, unsub += !(d.cb && d.submit);
+    logf("vk: diag report (RX_VK_CHECKPOINTS=2): %zu markers in the ring (%u reached, %u with their earlier work finished, %u in no submitted command buffer of the hooks), in submission order", v.size(), reached, done, unsub);
+    if (stuck == v.size()) {
+        logf("vk: diag report: every marker of a submitted command buffer finished its earlier work: the GPU is stuck after the last one, or behind work no marker names (an upload's decode, a present, a wait)");
+        stuck = 0;
+        for (size_t i = 0; i < v.size(); i++) if (v[i].cb && v[i].submit) stuck = i;
+    }
+    const size_t from = stuck > 40 ? stuck - 40 : 0, to = std::min(v.size(), stuck + 40);
+    logf("vk: diag report: the first marker whose earlier work did not finish is number %zu of the order: the 80 around it (R reached, D earlier work finished; > the stuck one)", stuck);
+    uint32_t last_cb = ~0u;
+    for (size_t i = from; i < to; i++) {
+        const DiagItem& d = v[i];
+        const Checkpoint& k = checkpoints[(d.seq - 1) & 0xFFFF];
+        char role = '?';
+        uint64_t frame = k.frame;
+        {
+            std::lock_guard lk(diag_mu);
+            if (d.cb && diag_cbs[d.cb & (kDiagCbs - 1)].id == d.cb) role = diag_cbs[d.cb & (kDiagCbs - 1)].role;
+        }
+        if (d.cb != last_cb) {
+            logf("vk:   -- command buffer #%u, role %c, submission %u, frame %llu --", d.cb, role, d.submit, (unsigned long long)frame);
+            last_cb = d.cb;
+        }
+        logf("vk:   %c%c%c marker %u cb #%u pos %u: %s %016llx%s [a=%u b=%u c=%u]", i == stuck ? '>' : ' ', d.reached ? 'R' : '-', d.done ? 'D' : '-', d.seq,
+             d.cb, d.pos, checkpoint_label(k), (unsigned long long)k.prog, checkpoint_work_text(k).c_str(), k.a, k.b, k.c);
+    }
+    {   // (the last submissions: what each carried and how far the GPU got in it)
+        struct Row { uint32_t submit, id, n, reached, done; char role; uint64_t frame; bool ended; };
+        std::vector<Row> rows;
+        {
+            std::lock_guard lk(diag_mu);
+            for (const DiagCb& c : diag_cbs) if (c.id && c.submit) rows.push_back({c.submit, c.id, c.n, 0, 0, c.role, c.frame, c.ended});
+        }
+        std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.submit < b.submit; });
+        for (Row& r : rows)
+            for (const DiagItem& d : v) if (d.cb == r.id) r.reached += d.reached, r.done += d.done;
+        const size_t k0 = rows.size() > 16 ? rows.size() - 16 : 0;
+        logf("vk: diag report: the last %zu submitted command buffers (submission, buffer, role, frame, markers, reached, earlier work finished):", rows.size() - k0);
+        for (size_t i = k0; i < rows.size(); i++)
+            logf("vk:   submission %u: cb #%u role %c frame %llu: %u markers, %u reached, %u finished%s", rows[i].submit, rows[i].id, rows[i].role,
+                 (unsigned long long)rows[i].frame, rows[i].n, rows[i].reached, rows[i].done, rows[i].ended ? "" : " (never ended)");
+    }
+    logf("vk: diag report: the indirect mesh draws' argument words are in the GPU's memory and cannot be read after the loss (RX_VK_G3_MESHCOUNT=1 keeps a host copy of the counts)");
+}
 // (the markers the GPU reached whose earlier work never finished: the hang is in the work after the last marker that did)
 void buffer_markers_report() {
     const uint32_t n = checkpoint_n.load(), first = n > 0xFFFF ? n - 0xFFFF : 1;
+    if (checkpoint_level_value() >= 2) buffer_markers_report2(first, n);
     uint32_t reached = 0, last_done = 0;
     std::vector<uint32_t> stuck;
     for (uint32_t s = first; s && s <= n; s++) {
@@ -4820,7 +4984,7 @@ void checkpoints_report() {
     logf("vk: device lost: reading %s", dev.checkpoints ? "the checkpoints"
                                         : marker_words ? "the buffer markers"
                                                        : "the fault info (RX_VK_CHECKPOINTS=1 for markers)");
-    struct FaultLast { ~FaultLast() { if ((!dev.checkpoints && !marker_words) || std::getenv("RX_VK_FAULT_INFO")) device_fault_report(); } } fault_last;
+    struct FaultLast { ~FaultLast() { if ((!dev.checkpoints && !marker_words) || std::getenv("RX_VK_FAULT_INFO") || checkpoint_level_value() >= 2) device_fault_report(); } } fault_last;
     const auto watched = [] {
         std::lock_guard lk(watch_mu);
         for (int i = 0; i < 40; i++)
@@ -4843,8 +5007,9 @@ void checkpoints_report() {
         if (i >= (1u << 16)) continue;
         const Checkpoint& k = checkpoints[i];
         const auto kind = checkpoint_kind;
-        logf("vk:   stage %#x: marker %u (%s %016llx%s, frame %llu)", (unsigned)c.stage, k.seq, checkpoint_label(k),
-             (unsigned long long)k.prog, checkpoint_work_text(k).c_str(), (unsigned long long)k.frame);
+        logf("vk:   stage %#x: marker %u (%s %016llx%s, frame %llu)%s", (unsigned)c.stage, k.seq, checkpoint_label(k),
+             (unsigned long long)k.prog, checkpoint_work_text(k).c_str(), (unsigned long long)k.frame,
+             k.cb ? (" in command buffer #" + std::to_string(k.cb) + ", place " + std::to_string(k.pos)).c_str() : "");
         // (the ones before it, for context)
         for (uint32_t b = 1; b <= 6; b++) {
             const Checkpoint& o = checkpoints[(i - b) & 0xFFFF];

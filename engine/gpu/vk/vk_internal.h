@@ -159,8 +159,14 @@ extern Device dev;
 /// maxComputeWorkgroupSubgroups invocations (VUID-VkPipelineShaderStageCreateInfo-pNext-02756), a limit the spec sets no minimum
 /// for. The default, 64: a task or mesh workgroup has 63 threads at most (a 6-bit count), and the mesh fallback runs the same
 /// workgroups as compute shaders
+/// (RADEON1, a diagnosis switch) RX_VK_OLD_PIN_LIMIT=1: the pin as v0.4.3 had it, whatever maxComputeWorkgroupSubgroups says (214df57aa)
+inline bool old_pin_limit() {
+    static const bool on = getenv("RX_VK_OLD_PIN_LIMIT") && atoi(getenv("RX_VK_OLD_PIN_LIMIT")) != 0;
+    return on;
+}
 inline bool pins_32(VkShaderStageFlags stage, uint64_t invocations = 64) {
     if (!(dev.sg32_stages & stage)) return false;
+    if (old_pin_limit()) return true;
     const VkShaderStageFlags workgroup = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT;
     return !(stage & workgroup) || invocations <= 32ull * dev.max_workgroup_subgroups;
 }
@@ -301,6 +307,14 @@ void coopmat_init();   // vk_coopmat.cpp (once the device is made)
 /// A marker of another kind of GPU work (m: mirror sync, b: write-back, u: texture upload, g: GPU unswizzle; key: its
 /// pool or texture), RX_VK_CHECKPOINTS
 void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind, char shape = 0, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0);
+// (RADEON1, RX_VK_CHECKPOINTS=2: vk_diag.cpp's hooks and the replay's roles; all of them do nothing below level 2)
+int checkpoint_level();
+void diag_mark(VkCommandBuffer cmd, char kind, char shape, uint32_t a, uint32_t b, uint32_t c, uint64_t key);
+void diag_cb_begin(VkCommandBuffer cmd);
+void diag_cb_end(VkCommandBuffer cmd);
+void diag_cb_role(VkCommandBuffer cmd, char role);
+void diag_cb_submit(VkCommandBuffer cmd);
+void vk_diag_install();
 
 /// Parallel replay (vk_replay.cpp, RX_VK_PARALLEL): while segments of a submission are recorded on several threads,
 /// what they share (textures and their uploads, programs, pipelines, samplers, pools and memory stamps) is used under

@@ -1521,6 +1521,7 @@ Recording& begin_recording(uint64_t value) {
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(r.cmd, &bi);
     vkBeginCommandBuffer(r.upload, &bi);
+    diag_cb_role(r.cmd, 'M'), diag_cb_role(r.upload, 'U');
     gpu_time_begin(r);
     gprof_begin_recording(r.slot, r.cmd, r.upload);
     r.value = value;
@@ -3645,6 +3646,7 @@ Recording& begin_segment_recording(uint64_t value) {
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(r.cmd, &bi);
+    diag_cb_role(r.cmd, 'M');
     tprof_bind(r.slot, r.cmd);   // (the performance profile)
     r.value = value;
     return r;
@@ -3691,6 +3693,7 @@ void segment_begin_here(Recording& r) {   // (the rest of it and of the upload's
     vkBeginCommandBuffer(r.cmd, &bi);
     vkResetCommandPool(dev.device, r.upload_pool, 0);
     vkBeginCommandBuffer(r.upload, &bi);
+    diag_cb_role(r.cmd, 'M'), diag_cb_role(r.upload, 'U');
     gpu_time_begin(r);
 }
 
@@ -4164,6 +4167,7 @@ void group_tail_send(EarlyGroup& G) {
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(r.tail, &bi);
+    diag_cb_role(r.tail, 'T');
     memory_end_submission_of(r.tail, G.tail_value, G.tail_view);
     {   // (what full_barrier("barrier (recording end)") records, with none of its bookkeeping: the replay thread's)
         VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
@@ -4485,6 +4489,7 @@ const uint8_t* replay_handle_early(VkCommandBuffer& cmd, const uint8_t* h, bool 
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkResetCommandPool(dev.device, j->r->upload_pool, 0);
         vkBeginCommandBuffer(j->r->upload, &bi);
+        diag_cb_role(j->r->upload, 'U');
         // (the segments' GPU time too, as replay_handle's (TICK-057). Without it these segments were in no GPU-time count: the log's
         // "GPU time" ~3.8 ms a frame instead of ~6.3 on an RX 9070 XT in Kokiri, and its gaps and RX_VK_TL's GPU side showed the GPU
         // idle 3-5 ms before each present while it ran them. A slot never used (a boundary not reached) is never ended: not collected)
@@ -4501,7 +4506,7 @@ const uint8_t* replay_handle_early(VkCommandBuffer& cmd, const uint8_t* h, bool 
         for (auto& jp : jobs)
             if (jp->r->init && vkResetCommandPool(dev.device, jp->r->init_pool, 0) == VK_SUCCESS &&
                 vkBeginCommandBuffer(jp->r->init, &bi) == VK_SUCCESS)
-                inits.push_back(jp->r->init);
+                { diag_cb_role(jp->r->init, 'I'); inits.push_back(jp->r->init); }
             else
                 break;
     }
@@ -5049,6 +5054,7 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
             bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             vkResetCommandPool(dev.device, j->r->upload_pool, 0);
             vkBeginCommandBuffer(j->r->upload, &bi);
+            diag_cb_role(j->r->upload, 'U');
             gpu_time_begin(*j->r);   // (TICK-057: the segments' GPU time too, in the trace's gpu_ms and gaps and the late waits' tail)
         }
         ts_recseq[j->r->slot] = rec_seq;   // (RX_VK_TL: shown with r, the recording they follow, submitted above)
@@ -5065,7 +5071,7 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
         for (auto& jp : jobs)
             if (jp->r->init && vkResetCommandPool(dev.device, jp->r->init_pool, 0) == VK_SUCCESS &&
                 vkBeginCommandBuffer(jp->r->init, &bi) == VK_SUCCESS)
-                inits.push_back(jp->r->init);
+                { diag_cb_role(jp->r->init, 'I'); inits.push_back(jp->r->init); }
             else
                 break;
     }
@@ -8896,6 +8902,7 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(f.cmd, &bi);
+    diag_cb_role(f.cmd, 'B');
     VkImage dst = dev.swap_images[index];
     if (blit_ts_pool) {
         vkCmdResetQueryPool(f.cmd, blit_ts_pool, 2 * log_slot, 2);
@@ -10696,6 +10703,7 @@ bool replay_flush_upload(VkCommandBuffer cur) {
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (vkBeginCommandBuffer(r->upload, &bi) == VK_ERROR_DEVICE_LOST) device_lost();
+    diag_cb_role(r->upload, 'U');
     return true;
 }
 

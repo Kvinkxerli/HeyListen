@@ -27,7 +27,9 @@
 #define HOS_CRASH_ISSUES "https://github.com/Sacrappy/HeyListen/issues/new"
 /* (what the crash window and the menu's row say before a report is sent: it is public, not private to the team) */
 #define HOS_CRASH_PUBLIC_TEXT "Your report is published on the project's GitHub (issue #55) and Discord, without your user name or folders. It holds the crash's place and the registers' values (any that look like text are masked), the map and the time played, the PC's GPU, driver, CPU, RAM and memory use, the log's last lines, the settings and the switches of hookshot_env.txt; never saves, game files or memory."
-enum { HOS_CRASH_LINK_MAX = 7500, HOS_CRASH_LOG_LINES = 200 };
+/* (the report carries the log's last HOS_CRASH_LOG_SHORT lines; a run that says "diag: ... crash report on" (RX_VK_V043 / RX_VK_V043_GROUPS, the
+   diagnostic build) carries up to HOS_CRASH_LOG_LINES) */
+enum { HOS_CRASH_LINK_MAX = 7500, HOS_CRASH_LOG_LINES = 3000, HOS_CRASH_LOG_SHORT = 200 };
 
 /* ---- the helper's command line ---- */
 typedef struct HosCrashArgs {
