@@ -41,7 +41,7 @@ def main():
     need('if (getenv("RX_VK_ORDER_THREAD") || !hos_reserved_cpus()) return;' in f,
          "the default overrides a set switch, or is on without a core kept for the replay")
     need('_putenv("RX_VK_ORDER_THREAD=1");' in f and 'setenv("RX_VK_ORDER_THREAD", "1", 0);' in f, "the default does not set the switch")
-    need(hm.count("    load_hookshot_env();\n    order_thread_default();\n") == 2,
+    need(hm.count("    load_hookshot_env();\n    v043_defaults();\n    order_thread_default();\n") == 2,
          "the default is not decided right after hookshot_env.txt in both of main's paths")
     need("RX_VK_ORDER_THREAD" not in function(hm, "__attribute__((constructor)) static void heylisten_env_defaults(void) {"),
          "the default is set before hookshot_env.txt is read (its =0 and HOS_RESERVE_CORE=0 would not count)")

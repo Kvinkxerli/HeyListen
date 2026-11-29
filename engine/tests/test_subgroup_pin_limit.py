@@ -55,6 +55,7 @@ struct {
 struct Program {
     std::array<uint32_t, 3> workgroup{1, 1, 1};
 };
+inline bool old_pin_limit() { return false; }   // (RADEON1: RX_VK_OLD_PIN_LIMIT, off)
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "CHECK failed (%s): %s\n", where, #c); std::exit(1); } } while (0)
 '''
 
