@@ -10539,13 +10539,13 @@ The movie's picture and sound follow the clock, so above 60 fps the count ran fp
 
 #### `HOS_FPS_NAVITURN` - developer
 
-Navi's turn core (f_808b5ff0), at its entry: this (x0) and the two float arguments, the frame's seconds (vreg 0) and step (vreg 1). Returns 1 to run it (the arguments may have become a whole step's), 0 to return at once. HOS_FPS_NAVITURN=0: the game's call.
+Navi's turn core (f_808b5ff0), at its entry: this (x0) and the two float arguments, the frame's seconds (vreg 0) and step (vreg 1). The callers read bit 0 of its result (w0) into bit 31 of the action's flag word, so on a frame the core is skipped the hook hands back the result of its last real run (hos_oot_navi_last), kept for each turn object (hos_oot_navi_result stores it). hos_oot_navi_turn returns 0: skip (x0 = hos_oot_navi_last); 1: run it with the arguments given (a whole step's, or the game's own while there is no result yet) and store its result; 2: as the game has it (a cap of 60, a step of one or more, no step). HOS_FPS_NAVITURN=0: the game's call. The gates are never freed: a ninth object shares a slot (harmless, its remainder restarts and the last result is the other object's until it has run once).
 
 **Values:** text (`0` named). **Default:** unset.
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_high_fps.c:269`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_high_fps.c:274`.
 
 #### `HOS_FPS_SOLVER` - developer
 

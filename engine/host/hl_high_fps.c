@@ -263,36 +263,67 @@ void hos_oot_drive_target(uint64_t controller, uint64_t body, uint64_t slot) {
 }
 
 /* Navi's turn core (f_808b5ff0), at its entry: this (x0) and the two float arguments, the frame's seconds (vreg 0) and step (vreg 1).
-   Returns 1 to run it (the arguments may have become a whole step's), 0 to return at once. HOS_FPS_NAVITURN=0: the game's call. */
+   The callers read bit 0 of its result (w0) into bit 31 of the action's flag word, so on a frame the core is skipped the hook
+   hands back the result of its last real run (hos_oot_navi_last), kept for each turn object (hos_oot_navi_result stores it).
+   hos_oot_navi_turn returns 0: skip (x0 = hos_oot_navi_last); 1: run it with the arguments given (a whole step's, or the game's
+   own while there is no result yet) and store its result; 2: as the game has it (a cap of 60, a step of one or more, no step).
+   HOS_FPS_NAVITURN=0: the game's call. The gates are never freed: a ninth object shares a slot (harmless, its remainder
+   restarts and the last result is the other object's until it has run once). */
 static int navi_turn_timed(void) {
     static int on = -1;
     return __atomic_load_n(&hos_frame_seconds_bits, __ATOMIC_RELAXED) != 0 && switched(&on, "HOS_FPS_NAVITURN");
 }
+enum { NAVI_GATES = 8 };
+static SRWLOCK navi_lock = SRWLOCK_INIT;
+static struct { uint64_t object; OotSoundGate gate; uint64_t last; int has; } navi_gates[NAVI_GATES];
+static int navi_gate_at(uint64_t object) {   /* (under navi_lock) */
+    int free_at = -1;
+    for (int i = 0; i < NAVI_GATES; i++) {
+        if (navi_gates[i].object == object) return i;
+        if (!navi_gates[i].object && free_at < 0) free_at = i;
+    }
+    const int at = free_at >= 0 ? free_at : (int)((unsigned)(object >> 4) % NAVI_GATES);
+    navi_gates[at].object = object, navi_gates[at].gate.part = 0.0f, navi_gates[at].last = 0, navi_gates[at].has = 0;
+    return at;
+}
 int hos_oot_navi_turn(uint64_t object, uint64_t *seconds, uint64_t *step) {
-    enum { GATES = 8 };
-    static SRWLOCK lock = SRWLOCK_INIT;
-    static struct { uint64_t object; OotSoundGate gate; } gates[GATES];
     static long long calls, runs;
     const int timed = navi_turn_timed();
+    if (!oot_sound_partial(oot_bits_float((uint32_t)*step), timed)) {   /* (a cap of 60, a whole step or more, no step: the game's) */
+        if (timed) {
+            AcquireSRWLockExclusive(&navi_lock);
+            navi_gates[navi_gate_at(object)].gate.part = 0.0f;
+            ReleaseSRWLockExclusive(&navi_lock);
+        }
+        return 2;
+    }
     uint32_t s = (uint32_t)*seconds, p = (uint32_t)*step;
     long long ran = -1;
-    AcquireSRWLockExclusive(&lock);
-    int at = -1, free_at = -1;
-    for (int i = 0; i < GATES; i++) {
-        if (gates[i].object == object) at = i;
-        else if (!gates[i].object && free_at < 0) free_at = i;
-    }
-    if (at < 0) at = free_at >= 0 ? free_at : (int)(object >> 4) % GATES, gates[at].object = object, gates[at].gate.part = 0.0f;
-    const int run = oot_navi_turn(&gates[at].gate, &s, &p, timed);
+    AcquireSRWLockExclusive(&navi_lock);
+    const int at = navi_gate_at(object);
+    int run = oot_navi_turn(&navi_gates[at].gate, &s, &p, timed);
+    if (!run && !navi_gates[at].has) run = 1, s = (uint32_t)*seconds, p = (uint32_t)*step;   /* (no result to hand back yet: the game's call) */
     if (fps_log()) {
         runs += run;
         if (!(++calls % 600)) ran = runs, runs = 0;
     }
-    ReleaseSRWLockExclusive(&lock);
-    if (ran >= 0) hos_log("oot: Navi's turn ran %lld of the last 600 calls (step %.3f)", ran, oot_bits_float(*(uint32_t *)step));
+    ReleaseSRWLockExclusive(&navi_lock);
+    if (ran >= 0) hos_log("oot: Navi's turn ran %lld of the last 600 calls (step %.3f)", ran, oot_bits_float((uint32_t)*step));
     if (run) {
         *seconds = (*seconds & ~0xffffffffULL) | s;
         *step = (*step & ~0xffffffffULL) | p;
     }
     return run;
+}
+uint64_t hos_oot_navi_last(uint64_t object) {
+    AcquireSRWLockExclusive(&navi_lock);
+    const uint64_t last = navi_gates[navi_gate_at(object)].last;
+    ReleaseSRWLockExclusive(&navi_lock);
+    return last;
+}
+void hos_oot_navi_result(uint64_t object, uint64_t x0) {
+    AcquireSRWLockExclusive(&navi_lock);
+    const int at = navi_gate_at(object);
+    navi_gates[at].last = x0, navi_gates[at].has = 1;
+    ReleaseSRWLockExclusive(&navi_lock);
 }

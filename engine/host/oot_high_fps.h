@@ -77,8 +77,8 @@
    approach stops short at a step under about 0.5: Navi's facing crept to a heading 0.9 rad short of Link and stayed, never
    "ready", and the dialog's selector waited for its 6 s timeout. Above a cap of 60 the core runs at 60 Hz: the steps add up in
    a remainder, it runs once a whole step has built up with the arguments of 60 fps (1/60 s, step 1) and the rest kept, and
-   returns at once on the frames between; a step of 1 or more runs as the game has it. Nothing else of Navi is in that function
-   (her flight is another action). At a cap of 60 the game's call. HOS_FPS_NAVITURN=0: the game's. */
+   returns at once on the frames between, handing back the result of its last run (its callers read bit 0 of it into a flag of
+   the action); a step of 1 or more runs as the game has it. Nothing else of Navi is in that function (her flight is another action). At a cap of 60 the game's call. HOS_FPS_NAVITURN=0: the game's. */
 #pragma once
 #include <math.h>
 #include <stdint.h>

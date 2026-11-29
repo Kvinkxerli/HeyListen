@@ -201,8 +201,9 @@ def movie_site(s, addr, off):
 #   hos_oot_talk_event(<event>) with nothing but the number: 0 the talk request, 1 the walk-back's start, 2 its end, 3 one of
 #   its updates (host/oot_talk_log.h has what the host does with them). The function is not changed otherwise.
 # - HL_NAVITURN_HOOK(808b5ff0, "<hash>,<hash>"): (HeyListen; the sign text's 6 s wait above 120 fps) at the entry of the core of
-#   Navi's turn toward Link: `if (!hos_oot_navi_turn(x0, vreg 0, vreg 1)) return;` (host/hl_high_fps.c): above a cap of 60 the core
-#   runs at 60 Hz with the arguments (seconds, step) of a whole step, and returns at once on the frames between.
+#   Navi's turn toward Link (host/hl_high_fps.c, hos_oot_navi_turn): above a cap of 60 the core runs at 60 Hz with the arguments
+#   (seconds, step) of a whole step, called from the hook itself so that its result (w0, which its callers read) is kept; on the
+#   frames between it returns at once with that kept result. The game's call otherwise.
 # Each goes in only where its function's text hashes as recorded, both lines of a kind or none. The marker is the address
 # plus one, as a step hook's (one hook a function), so a tree that does not ask for it takes it out as a stale gate.
 WANT_LIFT = re.compile(r'^HL_(SOUND|SOLVER|WHOLE|HEAP|NEW|BGM|TURN|HORSE|FLOOR|DRIVE|LOOP|POSE|SONG|OCB|TALK|NAVITURN)_HOOK\(\s*([0-9a-f]{8})\s*,\s*"([0-9a-f,]*)"((?:\s*,\s*(?:\d+|"[^"\n]*"))*)\s*\)',
@@ -352,7 +353,11 @@ def lift_lines(kind, addr, args, body=None):
     if kind == "talk":
         return ["    { extern void hos_oot_talk_event(int); hos_oot_talk_event(%d); }" % args[0] + mark]
     if kind == "naviturn":
-        return ["    { extern int hos_oot_navi_turn(uint64_t, uint64_t *, uint64_t *); if (!hos_oot_navi_turn(c->x[0], c->vreg[0], c->vreg[1])) return; }" + mark]
+        return ["    { extern int hos_oot_navi_turn(uint64_t, uint64_t *, uint64_t *); extern uint64_t hos_oot_navi_last(uint64_t); "
+                "extern void hos_oot_navi_result(uint64_t, uint64_t); static _Thread_local int _in; "
+                "if (!_in) { const uint64_t _o = c->x[0]; const int _r = hos_oot_navi_turn(_o, c->vreg[0], c->vreg[1]); "
+                "if (_r == 0) { c->x[0] = hos_oot_navi_last(_o); return; } "
+                "if (_r == 1) { _in = 1; f_%s(c); _in = 0; hos_oot_navi_result(_o, c->x[0]); return; } } }" % addr + mark]
     if kind == "ocb":
         return ["    { extern uint64_t hos_oot_ocb_pick(Ctx *A64_NOESC, uint64_t, uint64_t); "
                 "c->x[21] = hos_oot_ocb_pick(c, c->x[19], c->x[21]); }" + mark]

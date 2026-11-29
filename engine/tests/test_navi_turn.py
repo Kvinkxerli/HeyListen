@@ -86,8 +86,11 @@ int main(void) {
 
 ADDR = "808b5ff0"
 LIFTED = ('#include "a64.h"\n' + hl_gates.HEAD % ADDR + "    c->x[0] = 1;\n    return;\n}\n" + hl_gates.HEAD % "808b6000" + "    c->x[0] = 2;\n}\n")
-CALL = ("    { extern int hos_oot_navi_turn(uint64_t, uint64_t *, uint64_t *); "
-        "if (!hos_oot_navi_turn(c->x[0], c->vreg[0], c->vreg[1])) return; }   /* hl gate 808b5ff1 */\n")
+CALL = ("    { extern int hos_oot_navi_turn(uint64_t, uint64_t *, uint64_t *); extern uint64_t hos_oot_navi_last(uint64_t); "
+        "extern void hos_oot_navi_result(uint64_t, uint64_t); static _Thread_local int _in; "
+        "if (!_in) { const uint64_t _o = c->x[0]; const int _r = hos_oot_navi_turn(_o, c->vreg[0], c->vreg[1]); "
+        "if (_r == 0) { c->x[0] = hos_oot_navi_last(_o); return; } "
+        "if (_r == 1) { _in = 1; f_808b5ff0(c); _in = 0; hos_oot_navi_result(_o, c->x[0]); return; } } }   /* hl gate 808b5ff1 */\n")
 
 
 class NaviTurn(unittest.TestCase):
@@ -110,7 +113,7 @@ class NaviTurn(unittest.TestCase):
         out = hl_gates.apply_lift(LIFTED, ADDR, "naviturn", ())
         self.assertIsNotNone(out)
         self.assertIn("void f_%s(Ctx *__restrict A64_NOESC c) {\n%s    c->x[0] = 1;" % (ADDR, CALL), out)   # (the entry, nothing else changed)
-        self.assertEqual(out.count("hos_oot_navi_turn(c->x[0]"), 1)
+        self.assertEqual(out.count("hos_oot_navi_turn(_o,"), 1)
         self.assertEqual(hl_gates.text_hash(out, ADDR), hl_gates.text_hash(LIFTED, ADDR))   # (the hash leaves the hook out)
         self.assertEqual(hl_gates.apply_lift(out, ADDR, "naviturn", ()), out)               # (hooked before: as it is)
         self.assertIsNone(hl_gates.apply_lift(LIFTED, "91000000", "naviturn", ()))          # (no such function)
@@ -126,6 +129,8 @@ class NaviTurn(unittest.TestCase):
         self.assertIn("a72b7adc64a7b93a", got[ADDR][0].split(","))   # (the lift with the native floating point and the lift without it hash the same)
         self.assertIn('"HOS_FPS_NAVITURN"', host)
         self.assertIn("int hos_oot_navi_turn(uint64_t object, uint64_t *seconds, uint64_t *step) {", host)
+        self.assertIn("(int)((unsigned)(object >> 4) % NAVI_GATES)", host)   # (never a negative index)
+        self.assertIn("uint64_t hos_oot_navi_last(uint64_t object) {", host)
         macro = (ROOT / "host" / "hl_host.h").read_text(encoding="utf-8").replace(chr(13) + chr(10), chr(10))
         self.assertIn("#define HL_NAVITURN_HOOK(addr, hash) " + chr(92) + chr(10), macro)   # (a real line continuation)
 
