@@ -130,13 +130,24 @@ inline bool task_mesh_fallback_default(uint32_t vendor, uint32_t device) {
     }
 }
 
+/// (HeyListen v0.4.4) AMD's RDNA 3 and RDNA 4 (RX 7000, RX 9000), on Windows and on Linux: the draws that have a task stage stop
+/// the GPU in Kokiri Forest a few minutes into a new game since v0.4.4-test1 (an RX 7800 XT and an RX 9070 XT on AMD's Windows
+/// driver 26.11.2: the markers name the first task + mesh draw of the grass programs each time; an RX 9070 XT on RADV: a compute
+/// ring timeout, where RADV runs its task shaders, in 10 of 27 runs). With those draws on the compute path the RX 7800 XT plays
+/// (frame rates "good" in Kokiri) and RADV lost the device in 0 of 11 runs. The cause in the task stage is not found yet, so every
+/// AMD GPU that is not one of the RDNA 2 lists above takes it by default (those keep their own rules: Navi 21 to 23 on Windows,
+/// the whole compute path on Linux; Navi 24 and the RDNA 2 APUs stay held out); mesh-only draws stay native.
+inline bool task_stage_hang_default(uint32_t vendor, uint32_t device) {
+    return vendor == kVendorAmd && !task_mesh_fallback_default(vendor, device) && !rdna2_extra(device) && !cyan_skillfish_extra(device);
+}
+
 /// Whether the draws that have a task stage run as compute on a GPU that has mesh shaders: the default for the device on Windows
-/// (task_mesh_fallback_default), off when the choice is Native (RX_VK_MESH_SHADERS=native: the card's own mesh shaders for every
+/// (task_mesh_fallback_default) and for AMD's newer GPUs on both systems (task_stage_hang_default), off when the choice is Native (RX_VK_MESH_SHADERS=native: the card's own mesh shaders for every
 /// draw), and RX_VK_TASK_MESH_FALLBACK, when set, decides over both (0 native, anything else but 0 the fallback). The caller adds
 /// that the GPU has mesh shaders and buffer device addresses. With Compute chosen the GPU has no mesh shaders here: the whole
 /// compute path, which covers these draws, runs instead
 inline bool task_mesh_fallback_wanted(bool windows, uint32_t vendor, uint32_t device, int choice_mode, const char* env) {
-    bool on = windows && task_mesh_fallback_default(vendor, device);
+    bool on = (windows && task_mesh_fallback_default(vendor, device)) || task_stage_hang_default(vendor, device);
     if (choice_mode == 1) on = false;
     if (env) on = std::atoi(env) != 0;
     return on;

@@ -126,14 +126,23 @@ def main():
         case(1, 0x1002, 0x743F, 0, "-", False)         # Navi 24: held out
         case(1, 0x1002, 0x743F, 0, "1", True)          # ... and opt-in
         case(1, 0x10DE, 0x2684, 0, "1", True)          # any GPU with =1
+        # (v0.4.4) AMD's RDNA 3 and 4, Windows and Linux: the task stage stops the GPU in Kokiri, so it is on by default there
+        for device in (0x747E, 0x7550, 0x744C, 0x7480):   # an RX 7800 XT, an RX 9070 XT, an RX 7900 GRE, an RX 7600
+            case(1, 0x1002, device, 0, "-", True)      # Windows: on
+            case(0, 0x1002, device, 0, "-", True)      # Linux (RADV): on too
+            case(1, 0x1002, device, 1, "-", False)     # Native: off
+            case(0, 0x1002, device, 0, "0", False)     # =0: native
+            case(1, 0x10DE, device, 0, "-", False)     # another maker with the same ID: off
+        case(1, 0x1002, 0x163F, 0, "-", False)         # an RDNA 2 APU (Van Gogh): held out as Navi 24
+        case(0, 0x1002, 0x13FE, 0, "-", False)         # the BC-250: its own rule (the whole compute path on Linux)
         argv = ["w"]
         for (windows, vendor, device, mode, env), _ in wanted:
             argv += [str(windows), "%x" % vendor, "%x" % device, str(mode), env]
         for ((windows, vendor, device, mode, env), expect), out in zip(wanted, run(exe, argv)):
             assert (out == "1") == expect, "windows=%s vendor=%#x device=%#x mode=%s env=%s: wanted %s" % (
                 windows, vendor, device, mode, env, expect)
-    print("PASS: task + mesh fallback by default on Windows for AMD's Navi 21 to 23 (%d device IDs), Native and the switch over it"
-          % len(DEVICES))
+    print("PASS: task + mesh fallback by default on Windows for AMD's Navi 21 to 23 (%d device IDs) and for AMD's RDNA 3 and 4 on "
+          "both systems, Native and the switch over it" % len(DEVICES))
 
 
 if __name__ == "__main__":
