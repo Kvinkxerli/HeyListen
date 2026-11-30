@@ -4508,11 +4508,11 @@
     },
     {
      "path": "nx2/make_game.py",
-     "line": 2004
+     "line": 2008
     },
     {
      "path": "nx2/make_game.py",
-     "line": 2005
+     "line": 2009
     }
    ],
    "default": "unset",
@@ -4537,11 +4537,11 @@
     },
     {
      "path": "nx2/make_game.py",
-     "line": 2001
+     "line": 2005
     },
     {
      "path": "nx2/make_game.py",
-     "line": 2002
+     "line": 2006
     }
    ],
    "default": "unset",
@@ -4708,7 +4708,7 @@
     },
     {
      "path": "nx2/make_game.py",
-     "line": 2016
+     "line": 2020
     }
    ],
    "default": "",
@@ -5324,7 +5324,7 @@
     },
     {
      "path": "nx2/make_game.py",
-     "line": 1819
+     "line": 1823
     }
    ],
    "default": "unset",
@@ -5361,7 +5361,7 @@
     },
     {
      "path": "nx2/make_game.py",
-     "line": 1897
+     "line": 1901
     }
    ],
    "default": "unset",
@@ -5876,7 +5876,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1500
+     "line": 1514
     }
    ],
    "default": "unset",
@@ -5897,7 +5897,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1500
+     "line": 1514
     }
    ],
    "default": "unset",
@@ -5918,7 +5918,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 2033
+     "line": 2047
     }
    ],
    "default": "unset",
@@ -5939,7 +5939,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1500
+     "line": 1514
     }
    ],
    "default": "unset",
@@ -6002,7 +6002,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1089
+     "line": 1103
     }
    ],
    "default": "off (unset)",
@@ -6325,7 +6325,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 613
+     "line": 627
     }
    ],
    "default": "unset",
@@ -8094,7 +8094,7 @@
     },
     {
      "path": "nx2/exefs_mods.py",
-     "line": 57
+     "line": 62
     }
    ],
    "default": "unset",
@@ -9067,7 +9067,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 873
+     "line": 887
     }
    ],
    "default": "unset",
@@ -9197,7 +9197,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 925
+     "line": 939
     }
    ],
    "default": "unset",
@@ -9314,7 +9314,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 863
+     "line": 877
     }
    ],
    "default": "off (unset)",
@@ -9356,7 +9356,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1132
+     "line": 1146
     }
    ],
    "default": "unset",
@@ -9608,7 +9608,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1182
+     "line": 1196
     }
    ],
    "default": "off (unset)",
@@ -9650,7 +9650,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 864
+     "line": 878
     }
    ],
    "default": "off (unset)",
@@ -9876,7 +9876,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 829
+     "line": 843
     }
    ],
    "default": "off (unset)",
@@ -10257,7 +10257,7 @@
     },
     {
      "path": "host/hos_thread.c",
-     "line": 993
+     "line": 1007
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -10278,11 +10278,11 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 977
+     "line": 991
     },
     {
      "path": "host/hos_thread.c",
-     "line": 979
+     "line": 993
     }
    ],
    "default": "off (unset)",
@@ -10324,11 +10324,11 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1137
+     "line": 1151
     },
     {
      "path": "host/hos_thread.c",
-     "line": 1209
+     "line": 1223
     }
    ],
    "default": "off (unset)",
@@ -10634,7 +10634,7 @@
     },
     {
      "path": "host/hos_thread.c",
-     "line": 567
+     "line": 581
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -10680,7 +10680,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1282
+     "line": 1296
     }
    ],
    "default": "off (unset)",
@@ -10701,7 +10701,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1268
+     "line": 1282
     }
    ],
    "default": "off (unset)",
@@ -10722,12 +10722,12 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 657
+     "line": 671
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_thread.c:657 (in `thread_main()`) reads it as a text value: `if (hos_trace || getenv(\"HOS_TLS_TRACE\"))`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_thread.c:671 (in `thread_main()`) reads it as a text value: `if (hos_trace || getenv(\"HOS_TLS_TRACE\"))`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -10764,7 +10764,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1465
+     "line": 1479
     }
    ],
    "default": "unset",
@@ -10785,7 +10785,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1800
+     "line": 1814
     }
    ],
    "default": "unset",
@@ -10806,7 +10806,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1801
+     "line": 1815
     }
    ],
    "default": "unset",
@@ -10827,7 +10827,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1613
+     "line": 1627
     }
    ],
    "default": "off (unset)",
@@ -10848,7 +10848,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1802
+     "line": 1816
     }
    ],
    "default": "unset",
@@ -10869,7 +10869,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1803
+     "line": 1817
     }
    ],
    "default": "unset",
@@ -10890,7 +10890,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1751
+     "line": 1765
     }
    ],
    "default": "off (unset)",
@@ -10911,7 +10911,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 1967
+     "line": 1981
     }
    ],
    "default": "unset",
@@ -11339,7 +11339,7 @@
    "files": [
     {
      "path": "host/hos_thread.c",
-     "line": 957
+     "line": 971
     }
    ],
    "default": "off (unset)",

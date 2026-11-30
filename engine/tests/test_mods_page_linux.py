@@ -59,6 +59,7 @@ def run(srv):
     with tempfile.TemporaryDirectory() as tmp:
         g = os.path.join(tmp, "game")
         mp = os.path.join(g, "mods")
+        gbt.game_exefs(g)
         put(os.path.join(mp, "A", "romfs", "x.bin"), b"a")
         put(os.path.join(mp, "B", "romfs", "x.bin"), b"bb")
         put(os.path.join(mp, "C", "exefs", gbt.BID + ".ips"), ips(0x200, b"\x01"))

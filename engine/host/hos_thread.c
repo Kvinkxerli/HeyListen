@@ -418,7 +418,21 @@ void hos_fatal(Ctx *c, const char *fmt, ...) {
 }
 
 /* Traps from the lifted code (rt/a64_rt.c): name the thread, then stop. */
+extern const int hos_added_count;   /* (gen/hos_image.c, nx2/subsdk_mods.py: the modules exeFS mods add) */
+extern const uint64_t hos_added_span[][2];
+extern const char *const hos_added_mod[];
 void a64_on_trap(Ctx *c, uint64_t pc, uint32_t insn, const char *why) {
+    /* (a jump to an address with no lifted function in a build with added modules: say which mod, plainly. A BLR's site is
+       the instruction before x30; a BR leaves no site, so every added module is named then) */
+    for (int i = 0; i < hos_added_count && !insn; i++)
+        if (c->x[30] - 4 >= hos_added_span[i][0] && c->x[30] - 4 < hos_added_span[i][1]) {
+            hos_log("mods: the added module of mods/%s called %#llx, which is no translated function of the game: the game stops. "
+                    "Turn that mod off (put - before its folder's name) and build again", hos_added_mod[i], (unsigned long long)pc);
+            break;
+        } else if (i == hos_added_count - 1)
+            for (int k = 0; k < hos_added_count; k++)
+                hos_log("mods: this build has the added module of mods/%s: if it made this jump to %#llx (no translated function), "
+                        "turn it off and build again", hos_added_mod[k], (unsigned long long)pc);
     hos_fatal(c, "%s at %#llx (insn %08x)", why, (unsigned long long)pc, insn);
 }
 

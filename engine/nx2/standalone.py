@@ -194,6 +194,8 @@ def write_image_c(gen, img, meta, exefs):
     start_hook, exit_hook = thread_hooks(img, meta)
     lines.append("const uint64_t hos_thread_start_hook = %#xULL, hos_thread_exit_hook = %#xULL;"
                  % (start_hook, exit_hook))
+    import subsdk_mods   # (the added modules of exeFS mods: QueryMemory's segments, the trap's mod names; counts 0 without)
+    lines += subsdk_mods.image_c_lines(meta, os.path.join(os.path.dirname(os.path.abspath(gen)), "image"))
     text = "\n".join(lines) + "\n"
     path = os.path.join(gen, "hos_image.c")
     if not os.path.exists(path) or open(path).read() != text:

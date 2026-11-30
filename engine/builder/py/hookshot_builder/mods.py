@@ -436,13 +436,73 @@ def code_patch_files(folder):
 
 def fingerprint(folder):
     """What a build of the code mod depends on: the SHA-256 of its patch files' names and bytes (nx2/exefs_mods.py writes the same)"""
-    patches, _ = code_patch_files(folder)
+    patches, others = code_patch_files(folder)
     h = hashlib.sha256()
     for n, p in patches:
         with open(p, "rb") as f:
             data = f.read()
         h.update(n.lower().encode("utf-8") + b"\0" + hashlib.sha256(data).digest())
+    for n in others:                 # (an added module, subsdk1..9: changing it changes the build)
+        if is_added_module_name(n):
+            with open(os.path.join(folder, "exefs", n), "rb") as f:
+                h.update(n.lower().encode("utf-8") + b"\0" + hashlib.sha256(f.read()).digest())
     return h.hexdigest() if patches else ""
+
+
+def _subsdk_module():
+    """nx2/subsdk_mods.py (the verdict on a mod's added code modules), loaded as a FILE from the source tree (builder/py/hookshot_builder/../../../nx2)
+    or a release (tools/modmgr/../nx2); None when it is not there or cannot be loaded. The nx2 folder is put on the import path: the module reads
+    the mod's patches with nx2/exefs_mods.py"""
+    if "hookshot_subsdk_mods" in sys.modules:
+        return sys.modules["hookshot_subsdk_mods"]
+    here = os.path.dirname(os.path.abspath(__file__))
+    for rel in (("..", "nx2"), ("..", "..", "..", "nx2")):
+        d = os.path.normpath(os.path.join(here, *rel))
+        p = os.path.join(d, "subsdk_mods.py")
+        if os.path.isfile(p) and os.path.isfile(os.path.join(d, "exefs_mods.py")):
+            import importlib.util
+            try:
+                if d not in sys.path:
+                    sys.path.insert(0, d)
+                spec = importlib.util.spec_from_file_location("hookshot_subsdk_mods", p)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+            except Exception:       # (a file that does not load: the old refusal speaks)
+                return None
+            sys.modules["hookshot_subsdk_mods"] = mod
+            return mod
+    return None
+
+
+UNCHECKED = ("cannot be checked here: the game folder keeps no copy of the game's code; install it and the builder will check it at the rebuild")
+NO_CHECKER = "this mod adds a code module (%s); HeyListen runs a recompiled game and cannot load it."
+
+
+def module_verdict(game, mod_folder):
+    """How a mod with exefs/subsdk* stands: ("supported" | "unsupported" | "unchecked" | "unavailable", a sentence). The game folder's
+    .hookshot_exefs is the exefs the game was built from: the check reads the module and the patch against it and never runs anything"""
+    sm = _subsdk_module()
+    if sm is None:
+        return "unavailable", ""
+    exefs = os.path.join(game, ".hookshot_exefs")
+    if not os.path.isdir(exefs):
+        return "unchecked", UNCHECKED
+    try:
+        v = sm.verdict(mod_folder, exefs)
+    except Exception as e:      # (the verdict does not raise on a bad file; anything else is a refusal, never a crash)
+        return "unsupported", "not supported: the module could not be checked (%s)" % type(e).__name__
+    return ("supported" if v.get("supported") else "unsupported"), str(v.get("reason", ""))
+
+
+def _reason(text):
+    """The verdict's reason without its 'not supported: ' lead, for a sentence of ours"""
+    t = text[len("not supported: "):] if text.startswith("not supported: ") else text
+    return t or "it was not accepted"
+
+
+def is_added_module_name(name):
+    low = name.lower()
+    return low.startswith("subsdk") and low in MODULE_NAMES
 
 
 def _nx2_module():
@@ -485,11 +545,21 @@ def inspect_mods(game):
             warnings.append("another mod folder has the same name (%s): rename one of them" % ", ".join(x["folder"] for x in by_name[m["name"]]))
         if m["off_parent"] and not m["off_self"]:
             warnings.append("a folder above it is off, which turns it off: the manager cannot switch it alone")
+        code_module, code_note = "none", ""
+        added = [n for n in others if is_added_module_name(n)]
+        if added:
+            code_module, code_note = module_verdict(game, m["path"])
+            if code_module == "unavailable":
+                code_module, code_note = "unsupported", NO_CHECKER % ", ".join(added)
+            warnings.append(("adds a code module of the supported kind: %s" % code_note) if code_module == "supported" else
+                            (code_note if code_module == "unchecked" else "adds a code module that cannot be built into the game: %s" % _reason(code_note)))
         for n in others:
             low = n.lower()
-            if low in MODULE_NAMES:
+            if low in MODULE_NAMES and not is_added_module_name(n):
                 warnings.append("exefs/%s is a program that hooks the game while it runs: a recompiled game cannot run it, the builder lists it "
                                 "as NOT USED" % n)
+            elif is_added_module_name(n):
+                pass       # (said once, above, with the verdict)
             elif low == "main.npdm":
                 warnings.append("exefs/main.npdm is not read by the recompiled game")
             else:
@@ -499,6 +569,7 @@ def inspect_mods(game):
             "order": 0, "size": sum(s for _, s in files), "files": len(files),
             "replaces": [r for r, _ in romfs[:MAX_LISTED_FILES]], "replaces_total": len(romfs),
             "code_patches": [n for n, _ in patches], "manifest": manifest, "origin": read_origin(m["path"]), "readme": find_readme(m["path"]),
+            "code_module": code_module, "code_module_note": code_note,
             "warnings": warnings, "conflicts": [],
             "_path": m["path"], "_romfs": [r for r, _ in romfs],
         })
@@ -1074,10 +1145,8 @@ def plan_install(entries, default_name, forced_name=None, only_prefix=None, forc
             notes.append("%s: not beside a romfs or exefs folder: not installed" % "/".join(pref + (fname,)))
     modules = [(pref, slot) for pref, slot in prefixes.items() if slot["modules"]]
     if modules and not force:
-        pref, slot = modules[0]
-        req = _toml_requires(slot["extras"])
-        raise ModError("this mod adds a code module (%s); HeyListen runs a recompiled game and cannot load it. Nothing was installed.%s" %
-                       (", ".join(slot["modules"]), (" It requires: %s." % ", ".join(req)) if req else ""))
+        # (an added module is checked once it is unpacked, in _install: the verdict reads files. Until then no warning of ours: the verdict speaks)
+        warnings[:] = [w for w in warnings if "(--force)" not in w]
     if not modules:
         warnings[:] = [w for w in warnings if "(--force)" not in w]
     if forced_name is not None and len(prefixes) > 1:
@@ -1163,6 +1232,7 @@ def _install(game, source, name=None, replace=False, enable=True, only_prefix=No
         staging = os.path.join(root, STAGING_PREFIX + "%d-%s" % (os.getpid(), hashlib.sha1(os.urandom(8)).hexdigest()[:8]))
         os.mkdir(staging)
         budget = [0]
+        off, supported = set(), False
         try:
             for n, slot in plan.items():
                 base = os.path.join(staging, n)
@@ -1180,11 +1250,31 @@ def _install(game, source, name=None, replace=False, enable=True, only_prefix=No
                 if origin is not None:               # (where the mod came from: a file of the manager's own, not the author's mod.json)
                     os.makedirs(base, exist_ok=True)
                     _write_atomic(os.path.join(base, ORIGIN_FILE), json.dumps(origin, indent=1, ensure_ascii=False) + "\n")
+            off = set()          # mods installed OFF because their module could not be checked here
+            supported = False
+            if not force:
+                for n, slot in plan.items():
+                    if not slot["modules"]:
+                        continue
+                    state, why = module_verdict(game, os.path.join(staging, n))
+                    req = _toml_requires(slot["extras"])
+                    tail = (" It requires: %s." % ", ".join(req)) if req else ""
+                    if state == "unavailable":
+                        raise ModError(NO_CHECKER % ", ".join(slot["modules"]) + " Nothing was installed." + tail)
+                    if state == "unsupported":
+                        raise ModError("this mod adds a code module (%s) that cannot be built into the game: %s. Nothing was installed.%s" %
+                                       (", ".join(slot["modules"]), _reason(why), tail))
+                    if state == "unchecked":
+                        off.add(n)
+                        warnings.append("%s: %s. It was installed OFF." % (n, why))
+                    else:
+                        supported = True
+                        notes.append("%s: this mod adds a code module of the supported kind: the game is rebuilt with it." % n)
             for n in plan:
                 for r in [x for x in rows if x["name"].lower() == n.lower()]:
                     dest = _unique_removed(root, r["name"].replace("/", "__"))
                     os.rename(r["_path"], dest)
-                final = os.path.join(root, n if enable else "-" + n)
+                final = os.path.join(root, n if enable and n not in off else "-" + n)
                 if os.path.lexists(final):
                     raise ModError("%s already exists in the mods folder" % os.path.basename(final))
                 os.rename(os.path.join(staging, n), final)
@@ -1203,8 +1293,8 @@ def _install(game, source, name=None, replace=False, enable=True, only_prefix=No
     order = [n for n in cur if n not in plan] + [n for n in plan]
     _write_state(root2, rows2, order)
     rb = needs_rebuild(game)
-    return {"ok": True, "installed": sorted(plan), "enabled": bool(enable), "warnings": warnings, "notes": notes,
-            "needs_rebuild": rb["needs_rebuild"]}
+    return {"ok": True, "installed": sorted(plan), "enabled": bool(enable) and not off, "warnings": warnings, "notes": notes,
+            "needs_rebuild": bool(rb["needs_rebuild"] or supported)}
 
 
 # --- the command line ---------------------------------------------------------------------------------------------------------

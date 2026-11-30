@@ -30,6 +30,8 @@ sys.modules["mods_under_test"] = mods
 spec.loader.exec_module(mods)
 sys.path.insert(0, str(ROOT / "nx2"))
 import exefs_mods as em  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+import test_mod_gamebanana as gbt  # noqa: E402  (its game_exefs helper)
 
 
 def check(what, ok):
@@ -282,6 +284,7 @@ def main():
         # --- install: the good cases ------------------------------------------------------------------------------------------------------
         g2 = game_in(tmp, "game2")
         m2 = os.path.join(g2, "mods")
+        gbt.game_exefs(g2)       # (the game's kept code: an added module gets a verdict)
         z = zip_file(tmp, "Wrapped.zip", {"Cool Mod/": b"", "Cool Mod/romfs/UI/a.zs": b"A", "Cool Mod/romfs/b/c.bin": b"BC",
                                          "Cool Mod/mod.json": json.dumps({"name": "Cool", "version": "2"}), "Cool Mod/readme.txt": b"hi"})
         res = mods.install(g2, z)
@@ -328,7 +331,7 @@ def main():
                                            "Skyline/romfs/run.exe": b"MZ", "Skyline/romfs/go.bat": b"calc", "Skyline/romfs/tool.nro": b"nro",
                                            "Skyline/romfs/ok.bin": b"ok"})
         before2 = sorted(os.listdir(m2))
-        refuses("a mod with a subsdk is not installed (half-installing is worse)", lambda: mods.install(g2, sub), "code module", "subsdk4", "cannot load it",
+        refuses("a mod with a subsdk is not installed (half-installing is worse)", lambda: mods.install(g2, sub), "code module", "subsdk4", "cannot be built into the game",
                 "core@1.0")
         check("and nothing was written", sorted(os.listdir(m2)) == before2)
         res = mods.install(g2, sub, force=True)
@@ -349,7 +352,8 @@ def main():
         check("an executable or a script is not installed, and said", "run.exe" in w and "go.bat" in w and not any(f.endswith((".exe", ".bat")) for f in tree(os.path.join(m2, "Skyline"))))
         check("a console program is kept with a warning", "tool.nro" in w and "romfs/tool.nro" in tree(os.path.join(m2, "Skyline")))
         row = [x for x in mods.cmd_list(g2)["mods"] if x["name"] == "Skyline"][0]
-        check("list warns about the module too", any("subsdk4" in x for x in row["warnings"]))
+        check("list says which case the module is in, and why", row["code_module"] == "unsupported" and "NSO0" in row["code_module_note"] and
+              any("cannot be built into the game" in x for x in row["warnings"]))
         marker = os.path.join(tmp, "EXECUTED")
         mods.install(g2, zip_file(tmp, "py.zip", {"Sneaky/romfs/a": b"1", "Sneaky/romfs/x.py": ("open(%r,'w').write('x')" % marker).encode(),
                                                  "Sneaky/romfs/x.js": b"1", "Sneaky/romfs/x.sh": b"touch x"}))

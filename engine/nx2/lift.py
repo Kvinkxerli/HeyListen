@@ -172,9 +172,17 @@ def main():
         spans = adr_entries.fde_spans(img.modules)
         refs = adr_entries.code_address_refs(open(os.path.join(img_dir, "image.bin"), "rb").read(), meta, spans=spans)
         new = {e for e in refs if img.in_code(e)} - img.entries
+        if getattr(img, "added", None):   # (an added module's ADR targets are mostly its strings: only the pointers its reading proved)
+            import subsdk_mods
+            new = subsdk_mods.keep_game_refs(img, new)
         img.entries |= new
         print("ADR / ADRP+ADD code addresses outside the %d unwind-covered functions: %d, %d of them new entries" % (
             len(spans), len(refs), len(new)))
+    if getattr(img, "added", None):   # (exeFS mods' added modules, nx2/subsdk_mods.py: their entries and the game's they branch to)
+        import subsdk_mods
+        print(subsdk_mods.lift_entries(img, img_dir))
+    elif os.path.isfile(os.path.join(img_dir, "added_entries.json")):   # (an earlier lift's, with mods: not this one's)
+        os.remove(os.path.join(img_dir, "added_entries.json"))
     L = a64_lift.Lifter(img)
     if a.standalone:   # (hookshot) widescreen and ultrawide: C after a few of the game's instructions
         import oot_wide
@@ -188,6 +196,8 @@ def main():
         import oot_near   # (first person's near plane, host/hos_main.c hos_oot_near)
         oot_near.install(L, img)
     L.discover(max_insns=a.max_func)
+    if getattr(img, "added", None):   # (hand-written modules: no registers as C locals, nx2/subsdk_mods.py)
+        print(subsdk_mods.keep_context(L, img))
     if local_regs.text_passes():   # (nx2/guest_locals.py: which functions keep the context, and keep main's text)
         print("locals: %d functions with spliced code kept in the context" % local_regs.keep_spliced(L))
         print("locals: %d functions entered above their first block kept in the context" % local_regs.keep_entered_below(L))

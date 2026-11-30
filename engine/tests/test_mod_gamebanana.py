@@ -192,6 +192,18 @@ class Server:
 DROP = object()
 
 
+def game_exefs(game):
+    """The game folder's kept copy of the game's code (.hookshot_exefs): a synthetic main module made by tests/test_subsdk_mods.py, so that an added code
+    module gets a verdict. Without it a mod with a subsdk is installed OFF (cannot be checked here)"""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_subsdk_mods as ssm
+    d = os.path.join(game, ".hookshot_exefs")
+    os.makedirs(d, exist_ok=True)
+    for name, bid in (("main", ssm.GAME_BID), ("sdk", bytes([9]) * 20 + bytes(12))):
+        with open(os.path.join(d, name), "wb") as fh:
+            fh.write(ssm.game_module(bid))
+
+
 def main():
     srv = Server()
     try:
@@ -205,6 +217,7 @@ def run(srv):
     with tempfile.TemporaryDirectory() as tmp:
         g = os.path.join(tmp, "game")
         os.makedirs(os.path.join(g, "mods"))
+        game_exefs(g)
         cache = os.path.join(tmp, "cache")
         st = mods.gb_settings(g, {"api": srv.base + "/apiv11", "extra_hosts": [srv.hostport], "cache": cache})
         clock = [1000.0]
@@ -489,7 +502,7 @@ def run(srv):
         layout("L3 without a subsdk: <16 hex>/<Name>/exefs/<40 hex>.ips", 403, {HEX16 + "/Patchy/exefs/" + BID + ".ips": ips(0x300, b"\x01"), HEX16 + "/Patchy/README.txt": b"r"},
                ["README.txt", "exefs/%s.ips" % BID])
         m = layout("L3 with a subsdk7: not installed", 404, {HEX16 + "/Hooky/exefs/" + BID + ".ips": ips(0x300, b"\x01"), HEX16 + "/Hooky/exefs/subsdk7": b"nso", HEX16 + "/Hooky/README.txt": b"r"},
-                   words=("code module", "subsdk7", "recompiled game", "cannot load it"))
+                   words=("code module", "subsdk7", "cannot be built into the game"))
         layout("L3 with a subsdk9: not installed", 405, {HEX16 + "/Hooky9/exefs/" + BID + ".ips": ips(0x300, b"\x01"), HEX16 + "/Hooky9/exefs/subsdk9": b"nso"}, words=("subsdk9",))
         toml = b'manifest = 1\nid = "invented"\nname = "Invented Hook"\nversion = "1.0"\nauthors = ["Someone"]\nlicense = "MIT"\n[game]\ntitle = "x"\n[modules]\nsubsdk7 = "invented@1.0"\n' \
                b'[core]\napi = 1\n[relations]\nrequires = ["invented-core@2.0", "other-lib@1.1"]\n'

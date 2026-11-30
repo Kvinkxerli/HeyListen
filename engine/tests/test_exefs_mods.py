@@ -224,15 +224,16 @@ def main():
                                 "only/exefs/subsdk4": b"NSO0", "only/exefs/readme.txt": "hi"})
         lst = {m["name"]: m for m in em.listing(str(root), str(exefs))}
         check("the list: a mod with only a module is listed, with its skipped files", [x["file"] for x in lst["only"]["skipped"]] == ["readme.txt", "subsdk4"] and lst["only"]["patches"] == [])
-        check("the list: the skipped subsdk says why", "cannot work" in lst["hooks"]["skipped"][1]["reason"] and
-              lst["hooks"]["skipped"][0]["file"] == "main.npdm")
+        check("the list: the skipped subsdk says why (the added modules' check, nx2/subsdk_mods.py)",
+              "not supported" in lst["hooks"]["skipped"][1]["reason"] and lst["hooks"]["skipped"][0]["file"] == "main.npdm" and
+              lst["hooks"]["modules"]["supported"] is False)
         said = []
-        done = em.apply_mods(str(exefs), str(root), say=said.append)
+        main_before = (exefs / "main").read_bytes()
+        refuses("a mod whose added module is not of the supported family", lambda: em.apply_mods(str(exefs), str(root), say=said.append),
+                "not supported", "Turn the mod off")
         text = "\n".join(said)
-        check("the build log: SKIPPED subsdk7 with the reason", "SKIPPED exefs/subsdk7" in text and "cannot work" in text)
-        check("the build log: the warning for a patch that comes with a module", "WARNING hooks carries a run-time code module" in text)
-        check("the build log: a mod with nothing to apply is said", "nothing of this mod can be applied" in text and "only" in text)
-        check("the build log: the patch is still applied", len(done) == 1 and "hooks/%s.ips applied to main" % BID_HEX in text)
+        check("the build log: the other files are still said", "SKIPPED exefs/main.npdm" in text and "SKIPPED exefs/subsdk7" not in text)
+        check("refused: the patch is not applied either", (exefs / "main").read_bytes() == main_before)
         off = []
         check("the option off: the mods' exefs files are named", em.off_summary(str(root), say=off.append) == 2 and "subsdk7" in "\n".join(off))
 

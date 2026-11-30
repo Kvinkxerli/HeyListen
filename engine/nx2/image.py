@@ -10,6 +10,8 @@ the same offset.
 rtld is part of this image: in the emulator it runs first and binds the GOTs itself, to the same values this
 builder binds them to (same module order, same lookup).
 """
+import os
+
 import kit  # noqa: F401  (sys.path)
 import nso2  # noqa: F401  (DT_RELR)
 import nso
@@ -35,6 +37,14 @@ class EdenImage(nx_image.NxImage):
         base = CODE_39BIT + aslr_offset
         nx_image.MAIN_BASE = base     # (NxImage's word/read/write index the image from this module global)
         self.modules = nso.load_exefs(exefs)
+        # (the modules exeFS mods add, nx2/subsdk_mods.py: after the game's last module, so that no address of the game moves;
+        # none in a build without them, and the image is then the plain game's, byte for byte)
+        import subsdk_mods
+        self.added = subsdk_mods.read_added(exefs if os.path.isdir(exefs) else None)
+        for row in self.added:
+            m = nso.Nso(os.path.join(exefs, row["file"]))
+            m.name = row["slot"]
+            self.modules.append(m)
         self.skipped = []
         for m in self.modules:
             m.base = base

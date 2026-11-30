@@ -1802,11 +1802,15 @@ def main(a=None):
     # (the functions the exeFS mods patch: no entry gate goes into them, and the engine is told the same list at start, so that no
     # native answer overrides a patched function. The list is written with the game's other files below)
     code_patch_list, patched = "", {}
+    import subsdk_mods   # (the places inside game functions an added module jumps to count as patched: that function is cut there)
+    added_entries = subsdk_mods.add_mid_ranges(code_ranges, os.path.join(work, "sa", "image"))
     if code_ranges:
         import exefs_mods
         code_patch_list, patched = exefs_mods.patched_functions(code_ranges, os.path.join(work, "sa", "image"),
                                                                 say=lambda t: print(t, flush=True))
         print("code mods: the patches touch %d function(s) of the translated game" % len(patched), flush=True)
+        for line in subsdk_mods.replacement_report(patched, added_entries):
+            print(line, flush=True)
     before = gen_print(gen_dir)
     hl_gates.apply(gen_dir, quiet=True, skip=patched)
     if gen_print(gen_dir) != before:

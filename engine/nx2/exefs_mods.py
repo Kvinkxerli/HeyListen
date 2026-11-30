@@ -23,7 +23,12 @@ Offsets, both formats: counted from the start of the module's file, whose header
 address (the one a disassembler shows with the module at 0) is the offset minus 0x100. A pchtxt address gets its offset_shift
 added first (usually 0x100, which turns disassembler addresses into file offsets). A module's address range holds .text, then
 .rodata and .data; a patch may write anywhere inside those three (code, constants, data) but never across two of them, into
-the gap between them, into the header, or past the end (the .bss has no bytes in the file).
+the gap between them (except the rest of the .text segment's last page, which the console maps with the code: the bridges of
+added modules sit there, and .text grows to cover them, only then), into the header, or past the end (the .bss has no bytes in
+the file).
+
+Added modules (exefs/subsdk1..9 of a mod): nx2/subsdk_mods.py checks each one; a module of the supported family is copied into
+the work exefs (added.<slot>, hookshot_added_modules.json) and placed after the game's last module; any other refuses its mod.
 
 A patch is refused, whole, with the mod's name and the reason, when: it is for a build id no module of this game has; it writes
 outside the module; its file is not readable as its format; or two mods write the same byte differently (the same value is
@@ -102,8 +107,14 @@ def patch_files(mod):
     return patches, others
 
 
-RUNTIME_MODULE = ("a code module that hooks the game while it runs (it rewrites the game's instructions in memory). A recompiled game "
-                  "has no original instructions in memory to hook, so it cannot work: it is not loaded")
+RUNTIME_MODULE = ("a code module; one that hooks the game while it runs (it rewrites the game's instructions in memory) cannot work in a "
+                  "recompiled game; one of the family nx2/subsdk_mods.py supports is built with the game")
+
+
+def is_added_module(name):
+    """subsdk1..subsdk9: a module a mod adds (nx2/subsdk_mods.py checks it; the supported family is built with the game)"""
+    low = name.lower()
+    return low.startswith("subsdk") and low in MODULES
 
 
 def why_skipped(name):
@@ -282,9 +293,16 @@ class Module:
             self.segs.append([moff, bytearray(d)])
 
     def locate(self, off, n):
-        """(segment, index in it) of the n bytes at module offset off, or None when they are not inside one segment"""
-        for seg in self.segs:
-            if seg[0] <= off and off + n <= seg[0] + len(seg[1]):
+        """(segment, index in it) of the n bytes at module offset off, or None when they are not inside one segment. The .text
+        segment reaches to the end of its last page (the console maps that tail with the code, zero-filled: the code caves the
+        bridges of added modules sit in, nx2/subsdk_mods.py); a write there makes the segment longer, and only then"""
+        for k, seg in enumerate(self.segs):
+            end = seg[0] + len(seg[1])
+            if k == 0:
+                end = min((end + 0xFFF) & ~0xFFF, self.segs[1][0])
+            if seg[0] <= off and off + n <= end:
+                if off + n > seg[0] + len(seg[1]):   # (to a whole instruction)
+                    seg[1].extend(bytes(min(end, (off + n + 3) & ~3) - seg[0] - len(seg[1])))
                 return seg, off - seg[0]
         return None
 
@@ -390,12 +408,10 @@ def apply_mods(exefs, root, say=print, ranges=None):
                 say("code mods: %s is off (its name starts with - or _)" % mod["name"])
             continue
         for n in others:
-            say("code mods: %s: SKIPPED exefs/%s: %s" % (mod["name"], n, why_skipped(n)))
-        if others and not patches:
+            if not is_added_module(n):   # (subsdk1..9: checked and added below, nx2/subsdk_mods.py)
+                say("code mods: %s: SKIPPED exefs/%s: %s" % (mod["name"], n, why_skipped(n)))
+        if others and not patches and not any(is_added_module(n) for n in others):
             say("code mods: %s: nothing of this mod can be applied (no .ips or .pchtxt file in its exefs folder)" % mod["name"])
-        elif has_runtime_module(others):
-            say("code mods: WARNING %s carries a run-time code module: the patches of it that are applied below may only be hooks "
-                "into that module, and then do nothing useful, or worse, in this game" % mod["name"])
         for name, path, kind in patches:
             src = "%s/%s" % (mod["name"], name)
             try:
@@ -424,7 +440,14 @@ def apply_mods(exefs, root, say=print, ranges=None):
                                      (old[1], src, mo, module, old[0], b))
                 plan[module][mo] = (b, src)
             applied.append((mod["name"], name, module, len(recs), sum(len(v) for _, v in recs)))
-    if not applied:
+    import subsdk_mods   # (the added modules: checked, then copied into the work exefs, after the last module of the game)
+    try:
+        added = subsdk_mods.add_to_exefs(exefs, find_mods(root), say=say)
+    except subsdk_mods.Unsupported as e:
+        raise PatchError("%s. Turn the mod off (put - before its folder's name) to build without it." % e)
+    if added:
+        applied += [(a["mod"], a["asked"], a["slot"], 0, 0) for a in added]
+    if not writes:
         return applied
     loaded = {}
     for module, recs, src in writes:
@@ -444,7 +467,8 @@ def apply_mods(exefs, root, say=print, ranges=None):
     for module, m in loaded.items():
         m.write()
     for mod, name, module, n, nbytes in applied:
-        say("code mods: %s/%s applied to %s: %d record(s), %d byte(s)" % (mod, name, module, n, nbytes))
+        if n:   # (the added modules said their own line)
+            say("code mods: %s/%s applied to %s: %d record(s), %d byte(s)" % (mod, name, module, n, nbytes))
     return applied
 
 
@@ -477,11 +501,15 @@ def write_state(game_folder, on):
 def fingerprint(mod):
     """What a build of a code mod depends on: the SHA-256 over its patch files' names and bytes. builder/py/hookshot_builder/mods.py computes
     the same, to tell whether the mods now on are the ones the game was built with"""
-    patches, _ = patch_files(mod)
+    patches, others = patch_files(mod)
     h = hashlib.sha256()
     for n, p, _kind in patches:
         with open(p, "rb") as f:
             h.update(n.lower().encode("utf-8") + b"\x00" + hashlib.sha256(f.read()).digest())
+    for n in others:    # (an added module, subsdk1..9: changing it changes the build)
+        if is_added_module(n):
+            with open(os.path.join(mod["path"], "exefs", n), "rb") as f:
+                h.update(n.lower().encode("utf-8") + b"\x00" + hashlib.sha256(f.read()).digest())
     return h.hexdigest() if patches else ""
 
 
@@ -507,7 +535,15 @@ def listing(root, exefs):
     for mod in find_mods(root):
         rows, others = inspect(mod, ids)
         if rows or others:
-            mods.append({"name": mod["name"], "on": mod["on"], "patches": rows, "skipped": skipped_rows(others)})
+            entry = {"name": mod["name"], "on": mod["on"], "patches": rows,
+                     "skipped": skipped_rows([n for n in others if not is_added_module(n)])}
+            if any(is_added_module(n) for n in others):   # (nx2/subsdk_mods.py: the verdict on its added modules)
+                import subsdk_mods
+                v = subsdk_mods.verdict(mod["path"], exefs if exefs and os.path.isdir(exefs) else None)
+                entry["modules"] = v
+                if not v["supported"]:
+                    entry["skipped"] += [{"file": n, "reason": v["reason"]} for n in others if is_added_module(n)]
+            mods.append(entry)
     return mods
 
 

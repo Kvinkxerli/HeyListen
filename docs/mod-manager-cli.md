@@ -78,7 +78,7 @@ moved into place in one step (a staging folder left by a killed process is remov
   "mods": [{
     "name": "str", "title": "str", "folder": "str", "kind": "str", "enabled": "bool", "locked": "bool", "order": "int", "size": "int", "files": "int",
     "replaces": ["str"], "replaces_total": "int", "code_patches": ["str"], "manifest": "obj|null", "origin": "obj|null", "readme": "str",
-    "warnings": ["str"], "conflicts": ["str"]
+    "code_module": "str", "code_module_note": "str", "warnings": ["str"], "conflicts": ["str"]
   }],
   "conflicts": [{"$oneof": [
     {"type": "str", "mods": ["str"], "winner": "str", "files": ["str"], "count": "int", "text": "str"},
@@ -99,6 +99,13 @@ says, as `{name, version, author, description, license, page_url, game_build[], 
 manager's own record for a mod installed from GameBanana (`{source, mod_id, file_id, file_date, name, version, author, license, md5, page_url, label,
 file_name}`, keys present when known) and `null` otherwise; `readme` is the file name of its read-me or `""`.
 
+`code_module` says how a mod with an added code module (`exefs/subsdk1..9`) stands, and `code_module_note` says why (the checker's sentence):
+`none` (no such module; the note is `""`), `supported` (a patch and a module of the one family the recompiled game can run: the builder builds it
+into the game, so a rebuild is needed), `unsupported` (it rewrites the game's instructions while it runs, or is not a module we can read: it cannot
+be built into the game; the note says what stopped it), `unchecked` (the game folder keeps no copy of the game's code, `.hookshot_exefs`, so it cannot
+be checked here: the builder checks it at the rebuild). The checker is `nx2/subsdk_mods.py` (it never runs the module); when it cannot be found the
+case is `unsupported`.
+
 ### `list`
 
 `list`: the same answer as `status` without `state_id`, `changed_since`, `counts` and `gb_installed`.
@@ -109,7 +116,7 @@ file_name}`, keys present when known) and `null` otherwise; `readme` is the file
   "mods": [{
     "name": "str", "title": "str", "folder": "str", "kind": "str", "enabled": "bool", "locked": "bool", "order": "int", "size": "int", "files": "int",
     "replaces": ["str"], "replaces_total": "int", "code_patches": ["str"], "manifest": "obj|null", "origin": "obj|null", "readme": "str",
-    "warnings": ["str"], "conflicts": ["str"]
+    "code_module": "str", "code_module_note": "str", "warnings": ["str"], "conflicts": ["str"]
   }],
   "conflicts": [{"$oneof": [
     {"type": "str", "mods": ["str"], "winner": "str", "files": ["str"], "count": "int", "text": "str"},
@@ -155,7 +162,10 @@ Moves the mod to `mods/.removed/`; nothing is deleted.
 ### `install <zip or folder> [--name N] [--replace] [--off] [--force]`
 
 The safe install of a local archive. Refused whole, with nothing written, for a hostile archive; an archive that adds a code module (`subsdk`) is
-refused unless `--force`; Windows programs and scripts in it are dropped with a warning.
+checked once unpacked (see `code_module` above): a module of the supported family is installed like any code mod, `needs_rebuild` is true and `notes`
+says "this mod adds a code module of the supported kind"; an unsupported one is refused with the checker's reason (nothing installed), unless
+`--force`; when the game folder keeps no copy of the game's code the mod is installed OFF (`enabled` false, a warning says it will be checked at the
+rebuild). Windows programs and scripts in it are dropped with a warning.
 
 ```contract install
 {"ok": "bool", "installed": ["str"], "enabled": "bool", "warnings": ["str"], "notes": ["str"], "needs_rebuild": "bool"}

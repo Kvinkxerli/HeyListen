@@ -404,11 +404,18 @@ mod came from is written in `.heylisten.json` in its folder; the author's own `m
 - **RomFS mods work at run time**: the game reads them when it starts, no rebuild. `hookshot_log.txt` names each mod and the files read from it.
   A mod that makes files bigger must ship the game's resource size table with its entries grown; the details are in `engine/readme.md` (Mods).
 - **Code mods need a rebuild**: the game is translated to PC code, so `.ips` and `.pchtxt` patches are applied by the builder (see below).
-- **A mod that adds a code module (`subsdk4`, `subsdk7`, ... made with exlaunch or Skyline) cannot work**: it is a second program that hooks
-  the game while it runs by rewriting its instructions in memory, and a translated game has no such instructions to rewrite. The manager does
-  not install such a mod (it says "this mod adds a code module (subsdk); HeyListen runs a recompiled game and cannot load it", and what the
-  mod says it requires); half installing it would only leave its small `.ips` jump into nothing. A file you install by hand with
-  `--force` (command line) is kept with a warning.
+- **A mod that adds a code module (`subsdk1` to `subsdk9`) is checked before it is installed.** Most of them (made with exlaunch or Skyline) hook the
+  game while it runs by rewriting its instructions in memory, and a translated game has no such instructions to rewrite: they cannot work. One
+  family can (see "Mods with an added module" below). The manager asks the builder's checker (it reads the module and its patch, and never runs them)
+  against the copy of the game's code your game folder keeps (`.hookshot_exefs`), and:
+  - **a module of the supported family** is installed like any code mod: it is on, the **Rebuild** banner appears and the install says "this mod adds
+    a code module of the supported kind";
+  - **any other** is refused, with the checker's reason in one sentence ("this mod adds a code module (subsdk7) that cannot be built into the game:
+    ..."), and what the mod says it requires; nothing is installed. A file you install by hand with `--force` (command line) is kept with a warning;
+  - **no copy of the game's code in the game folder** (a folder not built by a recent builder): the mod is installed **off**, with "cannot be checked
+    here: the game folder keeps no copy of the game's code; install it and the builder will check it at the rebuild".
+  Each row of the Installed list says which case a mod is in. If the checker is not part of your installation, the manager falls back to refusing
+  every such mod.
 
 ### Mods by hand, as before
 
@@ -448,13 +455,35 @@ The build log says, mod by mod, which files were applied and which were not used
 What to expect:
 
 - **Only `.ips` and `.pchtxt` patches are applied.** `main.npdm` is not read either.
+- **Mods with an added module (`subsdk1` to `subsdk9`): one family works, the others cannot.** Such a mod ships a small second
+  program beside its `.ips`. The builder reads that program (it never runs it to find out) and decides:
+  - **Works**: a module that rewrites nothing. Its `.ips` turns one or two of the game's instructions into calls to small
+    bridges, and the module only puts the addresses of its own functions where those bridges look, then calls the game's
+    functions. The builder translates the module with the game, places it after the game's own modules (nothing of the game
+    moves), runs its start code once before the game starts, as the console does, and the game must be rebuilt for it (with
+    the mod off, rebuild again to go back). The *Always-On Rupee Counter* is of this family and was seen working; the *HUD of Time* clock is too (it builds, runs and
+    draws its plate), but its digits did not show in our tests.
+    The module's messages appear in `hookshot_log.txt` as `debug:` lines. Such modules are often written by hand and do
+    not follow the usual rules for registers across calls, so their functions are translated without the register
+    speed-up the game's own code gets (registers kept in memory); they are small and run little, so the game's speed
+    does not change.
+  - **Cannot work**: a module made with exlaunch, Skyline or a loader built on them, which hooks the game by rewriting its
+    instructions in memory while it runs (a translated game has no such instructions to rewrite); a module that needs another
+    module to load it (a "core"; it names symbols that module provides); one that maps or protects memory, or makes code at run
+    time; one whose jumps the builder cannot follow to a known place. The builder refuses the mod with the reason in one plain
+    sentence, and the build stops until it is turned off (put `-` before its folder's name).
+  - Two mods that ship the same `subsdkN` name can both be on when both work: the second takes a free number at build time.
+    Two mods whose bridges use the same place in the game's memory cannot (the second would find it taken): the build says so.
+  - These modules are their authors' works: HeyListen ships none of them and changes nothing in them.
+
 - **A rebuild costs a lot of time**: the whole game is translated again from the patched code, then only the compiled parts
   that changed are compiled again. On the main PC (Ryzen 7 7800X3D, 8 build workers) the translation took 9 minutes and the compile and link 6 more: about 16 minutes in all; slower PCs take longer, and the builder shows its own estimate. Taking the mod out later costs the same. Without code mods nothing changes: a game
   built without the option is built exactly as before.
 - **Code patches can break the game or the save**, or stop working after a game update. Keep a copy of your saves first.
 - Offsets: both formats count from the start of the module's file, whose header is 0x100 bytes long (a module's own address is
   the offset minus 0x100); a `.pchtxt` offset gets its `@flag offset_shift` added first. A patch may change code, constants
-  and data, but only inside the module (a write outside it, into its header, or between its parts is refused). Two mods that
+  and data, but only inside the module (a write outside it, into its header, or between its parts is refused; the rest of the
+  code's last page is the exception, as on the console, which maps it with the code: bridges sit there). Two mods that
   write the same byte differently are refused, the same value is fine.
 - Where the native engine answers a function itself (graphics recording, job system, physics boxes and so on), a patch inside
   that function wins: the engine leaves that function to the translated code, which carries the patch, and logs it

@@ -119,6 +119,7 @@ def scenario(srv):
     with tempfile.TemporaryDirectory() as tmp:
         g = os.path.join(tmp, "game")
         mp = os.path.join(g, "mods")
+        gbt.game_exefs(g)
         bid = gbt.BID
         accent = "Café Ünïcode 日本"
         put(os.path.join(mp, accent, "romfs", "UI", "a.zs"), b"a")
