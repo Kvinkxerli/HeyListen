@@ -12,6 +12,17 @@ a release, pushes a tag or posts anything. (The Windows files are not code-signe
 
 ## The steps
 
+0. Refresh the shipped pipeline state list (`profile/pipeline_states.bin`: the pipelines every player's game builds before
+   the title). Players with *Send performance statistics* on send the states their game met that the list lacks; they
+   only reach other players through this step (v0.3.2 to v0.4.4 shipped the list of 14 Nov unchanged, while the relay held
+   1,689 states it lacked). Export the relay's records into a new folder, one list per state stamp, and keep the lists
+   whose record layout is the tree's (`engine/nx2/translator_files.py` `state_stamp`, or an older stamp when `StateRec`
+   in `engine/gpu/vk/vk_draw.cpp` has not changed since). Players' records are data from outside: run
+   `python -I tools/release/check_states.py <list>` on each, then merge, the shipped list first:
+   `python -I engine/nx2/pipeline_states.py --out profile/pipeline_states.bin profile/pipeline_states.bin <lists>`
+   (the development PCs' own `hookshot_pipeline_states.bin` may be added the same way), check the result again, and start
+   the game once with it beside the exe as `hookshot_pipeline_states_shipped.bin`: the log's `vk: state list:` and
+   `vk: precompile:` lines say how many were noted and built.
 1. Write `docs/release/RELEASE_NOTES.md` and merge everything into `main`. In the notes, `{TAG}` becomes the tag and `{SINCE}`
    the previous full release's tag (the release the new one reuses its parts from; `make_release.py --since vX.Y.Z` sets it).
 2. Tag and push: `git tag v0.4.1 && git push origin v0.4.1`. That starts the workflow:
