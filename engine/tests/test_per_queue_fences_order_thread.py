@@ -48,6 +48,15 @@ def main():
          "ignoring the switch must be said in the log, with both switches' names")
     need(block.rstrip().endswith("return false;\n        }") or re.search(r"return false;\s*}\s*$", block),
          "with the order thread on the switch must answer false")
+    # (the developer's way to have both: RX_VK_PER_QUEUE_FENCES_FORCE=1, off unless set, said in the log, inside the order thread's case only)
+    forced = function(block, "if (force && atoi(force) != 0) {")
+    need('getenv("RX_VK_PER_QUEUE_FENCES_FORCE")' in block and block.index('getenv("RX_VK_PER_QUEUE_FENCES_FORCE")') < block.index("if (force && atoi(force) != 0) {"),
+         "RX_VK_PER_QUEUE_FENCES_FORCE is not read before it is tested")
+    need("logf(" in forced and "RX_VK_PER_QUEUE_FENCES_FORCE=1" in forced and "return true;" in forced,
+         "the forced case must say so in the log and answer 'off'")
+    need(block.index("if (force && atoi(force) != 0) {") < block.index("RX_VK_PER_QUEUE_FENCES=0 is ignored"),
+         "the forced case comes before the ignored one")
+    need(len(re.findall(r'getenv\("RX_VK_PER_QUEUE_FENCES_FORCE"\)', src)) == 1, "RX_VK_PER_QUEUE_FENCES_FORCE is read in one place only")
     need("static const bool v" in f, "the answer is decided once (the log line too)")
     # (declared before its first use: both functions sit in the same unnamed namespace)
     need(src.rindex("bool order_thread_on();", 0, src.index("bool per_queue_fences_off() {")) > 0, "order_thread_on is not declared before")

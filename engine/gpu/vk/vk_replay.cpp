@@ -5927,13 +5927,22 @@ bool order_thread_on();
 /// for every queue's work waits for that held work too, so each side waits for the other until RX_VK_ORDER_SIGNAL_MS (2 s)
 /// lets the frame go (a player's v0.4.4 with this old test line left in hookshot_env.txt: 2 s freezes, over and over). With
 /// the order thread on the switch is ignored, and the log says so once.
+/// RX_VK_PER_QUEUE_FENCES_FORCE=1 (diagnostic, for a developer): RX_VK_PER_QUEUE_FENCES=0 counts with the order thread on
+/// too (to study the two together; the 2 s freezes are expected), and the log says that instead.
 bool per_queue_fences_off() {
     static const bool v = [] {
         const char* e = getenv("RX_VK_PER_QUEUE_FENCES");
         if (!e || atoi(e) != 0) return false;
         if (order_thread_on()) {
+            const char* force = getenv("RX_VK_PER_QUEUE_FENCES_FORCE");
+            if (force && atoi(force) != 0) {
+                logf("vk: RX_VK_PER_QUEUE_FENCES=0 kept with the order thread on (RX_VK_PER_QUEUE_FENCES_FORCE=1): "
+                     "freezes of 2 s at a time are expected");
+                return true;
+            }
             logf("vk: RX_VK_PER_QUEUE_FENCES=0 is ignored: the order thread is on (RX_VK_ORDER_THREAD) and the two together "
-                 "freeze the game 2 s at a time; take the line out of hookshot_env.txt, or set RX_VK_ORDER_THREAD=0 to test it");
+                 "freeze the game 2 s at a time; take the line out of hookshot_env.txt, or set RX_VK_ORDER_THREAD=0 to test it "
+                 "(a developer who wants both: RX_VK_PER_QUEUE_FENCES_FORCE=1)");
             return false;
         }
         return true;
