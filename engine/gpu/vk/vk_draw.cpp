@@ -1837,6 +1837,12 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
         if (fresh) want.push_back({&r});
         rec_program[i] = it->second;
     }
+    // (RX_VK_STATE_LIST_DIAG=1, a developer's: why a record's program or variant is not made, as log lines "state diag: ...")
+    static const bool diag = getenv("RX_VK_STATE_LIST_DIAG") && getenv("RX_VK_STATE_LIST_DIAG")[0] == '1';
+    std::vector<uint32_t> program_recs(want.size());
+    for (const size_t k : rec_program) program_recs[k]++;
+    std::mutex diag_mu;
+    std::unordered_map<uint64_t, std::string> diag_why;   // (a variant by mix(key, variant): what the translation said of it)
     std::atomic<size_t> next{0}, made{0}, missing{0};
     const auto worker = [&] {
         ub_thread_off();   // (a background thread: see ub_thread_off; the pipeline state list's builds raced the replay's updates)
@@ -1849,7 +1855,24 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
             std::unique_ptr<Program> p;
             // (a mesh program on a GPU without mesh shaders is not made; one with a header-only stage is made in play)
             if (!r.code[3] && (!r.mesh || dev.mesh_shader)) p = seed_program_of(r.code, r.mesh != 0, r.vattr, r.color_types, &want[i].key);
-            if (!want[i].key) missing++;
+            if (!want[i].key) {
+                missing++;
+                if (diag) {
+                    const char* why = r.code[3] ? "a header-only stage (code[3])" : (r.mesh && !dev.mesh_shader) ? "mesh program on a GPU without mesh shaders" : "";
+                    char st[96];
+                    int at = 0;
+                    for (int k = 0; k < 3 && !*why; k++) {
+                        if (!r.code[k]) continue;
+                        const int have = seed_stage_of(r.code[k]), need = k == 0 ? (r.mesh ? 7 : 0) : k == 1 ? 1 : 6;
+                        if (have == need) continue;
+                        at += snprintf(st + at, sizeof st - at, "%s%s %s", at ? ", " : "", k == 0 ? (r.mesh ? "mesh" : "vertex") : k == 1 ? "fragment" : "task",
+                                       have < 0 ? "absent" : "present as another stage type");
+                    }
+                    logf("vk: state diag: program missing: code %016llx %016llx %016llx %016llx mesh %u, %u records, why: %s", (unsigned long long)r.code[0],
+                         (unsigned long long)r.code[1], (unsigned long long)r.code[2], (unsigned long long)r.code[3], r.mesh, program_recs[i],
+                         *why ? why : at ? st : "no stage missing (a key of 0?)");
+                }
+            }
             if (p) {
                 if (!p->failed) made++;
                 for (Stage& st : p->stages)
@@ -1895,9 +1918,31 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
             for (uint32_t k = 0; k < r.nanswers; k++)
                 answers[k] = {(uint16_t)(r.answers[k] >> 28), (uint16_t)(r.answers[k] >> 12 & 0xFFFF), (uint8_t)(r.answers[k] & 0xFF),
                               (r.answers[k] >> 8 & 1) != 0};
-            if (const Program* p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers)) {
-                if (p->variant == r.variant) variants_made++;
-                if (!background) ensure_layout(const_cast<Program&>(*p));
+            const Program* p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers);
+            if (p && p->variant == r.variant) variants_made++;
+            if (p && !background) ensure_layout(const_cast<Program&>(*p));
+            if (diag && !background && !(p && p->variant == r.variant)) {
+                const char* desc = "";
+                size_t qused = 0;
+                std::string why = seed_variant_why(&desc, &qused);
+                char first[160]{};
+                if (p) {   // the first answer the translation does not have a slot for
+                    for (uint32_t k = 0; k < r.nanswers; k++) {
+                        const uint32_t st = r.answers[k] >> 28, d = r.answers[k] >> 12 & 0xFFFF, img = r.answers[k] >> 8 & 1;
+                        const size_t have = st < p->stages.size() ? (img ? p->stages[st].info.image_descriptors.size() : p->stages[st].info.texture_descriptors.size()) : 0;
+                        if (st >= p->stages.size() || d >= have) {
+                            snprintf(first, sizeof first, "answer %u of %u: stage %u %s %u, the stage has %zu", k, r.nanswers, st, img ? "image" : "texture", d,
+                                     st < p->stages.size() ? have : (size_t)0);
+                            break;
+                        }
+                    }
+                }
+                char line[600];
+                snprintf(line, sizeof line, "key %016llx want %016llx got %016llx: %s; %u answers %u questions (translation took %zu), translation has %zu answers, descriptors (tex/img by stage) %s%s%s",
+                         (unsigned long long)want[rec_program[variant_of[i]]].key, (unsigned long long)r.variant, p ? (unsigned long long)p->variant : 0ull,
+                         why.c_str(), r.nanswers, r.nquestions, qused, p ? p->answers.size() : (size_t)0, desc, first[0] ? "; first: " : "", first);
+                std::lock_guard lk(diag_mu);
+                diag_why[mix(want[rec_program[variant_of[i]]].key, r.variant)] = line;
             }
         }
     };
@@ -1910,7 +1955,8 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
              std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), workers);
         return;
     }
-    size_t noted_n = 0, no_variant = 0;
+    size_t noted_n = 0, no_variant = 0, d_trunc = 0, d_noans = 0, d_tried = 0, d_other = 0;
+    std::unordered_set<uint64_t> diag_told;
     auto s = std::make_unique<NvnState>();
     for (size_t i = 0; i < recs.size(); i++) {
         const StateRec& r = recs[i];
@@ -1919,6 +1965,18 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
         const Program* p = program_find(key, r.variant);
         if (!p) {
             no_variant++;
+            if (diag) {
+                // (a record that kept no answers: more than 24 answers or 32 questions at the time: state_record keeps neither)
+                if (!r.nanswers && !r.nquestions && r.variant) d_trunc++;
+                else if (!r.nanswers && !r.nquestions) d_noans++;
+                else if (diag_why.count(mix(key, r.variant))) d_tried++;
+                else d_other++;
+                if (diag_told.insert(mix(key, r.variant)).second) {
+                    const auto w = diag_why.find(mix(key, r.variant));
+                    logf("vk: state diag: variant not made: %s%s", (!r.nanswers && !r.nquestions) ? "no answers kept (record truncated or none): " : "",
+                         w != diag_why.end() ? w->second.c_str() : "not tried (seed_variant_of was not asked: see the counts)");
+                }
+            }
             continue;
         }
         *s = NvnState{};
@@ -1935,6 +1993,9 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
         pipeline_note(pipeline_key(*p, *s, at, (VkPrimitiveTopology)r.topo), *p, *s, at, (VkPrimitiveTopology)r.topo);
         noted_n++;
     }
+    if (diag)
+        logf("vk: state diag: %zu records without their variant: %zu kept no answers (truncated), %zu with variant 0 and none, %zu asked of the seed, %zu not asked",
+             no_variant, d_trunc, d_noans, d_tried, d_other);
     logf("vk: state list: %zu pipelines (%zu shipped), %zu programs (%zu translated now, %zu with stages not in the seed), %zu variants "
          "by their textures (%zu made), %zu noted, %zu whose program variant was not made, in %.1f s", recs.size(), shipped,
          want.size(), made.load(), missing.load(), variant_of.size(), variants_made.load(), noted_n, no_variant,

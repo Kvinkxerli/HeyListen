@@ -3494,6 +3494,22 @@ SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program
 }
 
 
+/// (RX_VK_STATE_LIST_DIAG) What the seed holds of one stage code key: -1 absent, else the stage it is (0 vertex, 1 fragment, 5 compute,
+/// 6 task, 7 mesh)
+int seed_stage_of(uint64_t code) {
+    const auto it = seed.index.find(code);
+    return it == seed.index.end() ? -1 : (int)(seed.stages[it->second].stage & 7);
+}
+/// (RX_VK_STATE_LIST_DIAG) why seed_variant_of's last call on this thread gave what it gave, and the descriptor lists of the program it
+/// translated (texture and image counts of each stage, as "t/i,t/i")
+thread_local const char* seed_why = "";
+thread_local char seed_desc[64];
+thread_local size_t seed_qused = 0;   // (the questions the translation took of those given)
+const char* seed_variant_why(const char** desc, size_t* questions_used) {
+    *desc = seed_desc, *questions_used = seed_qused;
+    return seed_why;
+}
+
 /// (hookshot) a program of the pipeline state list (vk_draw.cpp): by its stages' code keys (graphics: vertex, fragment; mesh: mesh,
 /// fragment, task), as the seed holds them, and the vertex input and colour output types it was drawn with
 std::unique_ptr<Program> seed_program_of(const uint64_t code[3], bool mesh, const uint32_t attributes[16], const uint8_t color_types[8],
@@ -3514,6 +3530,7 @@ std::unique_ptr<Program> seed_program_of(const uint64_t code[3], bool mesh, cons
 }
 const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t attributes[16], const uint8_t color_types[8],
                                const std::vector<uint8_t>& questions, const std::vector<Program::Answer>& answers) {
+    seed_why = "stage not in the seed", seed_desc[0] = 0;
     const SeedStage* by_stage[8]{};
     const int want[3] = {mesh ? 7 : 0, 1, mesh ? 6 : -1};
     for (int k = 0; k < 3; k++) {
@@ -3529,7 +3546,7 @@ const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t
     for (int k = 0; k < 8; k++)
         if (by_stage[k]) {
             code_of[k] = stage_of_seed(*by_stage[k]);
-            if (!code_of[k].ok) return nullptr;
+            if (!code_of[k].ok) return seed_why = "stage code does not parse", nullptr;
         }
     const Code* fs = by_stage[1] ? &code_of[1] : nullptr;
     auto blank = std::make_unique<NvnState>();
@@ -3539,7 +3556,7 @@ const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t
     p->scene_tonemap = !mesh && scene_tonemap_for(fs);
     p->key = mesh ? mesh_key(by_stage[6] ? &code_of[6] : nullptr, code_of[7], fs, nullptr, color_types)
                   : graphics_key(code_of[0], fs, attributes, color_types, p->scene_tonemap);
-    if (mesh && !dev.mesh_shader && !dev.mesh_fallback) return nullptr;
+    if (mesh && !dev.mesh_shader && !dev.mesh_fallback) return seed_why = "mesh program, GPU has neither mesh shaders nor the fallback", nullptr;
     p->fallback = mesh && dev.uses_mesh_fallback(by_stage[6] != nullptr);   // (as play makes it, mesh_program_locked: a fallback one is an ordinary graphics pipeline)
     p->mesh = mesh && !p->fallback;
     p->codes[0] = code[0], p->codes[1] = code[1], p->codes[2] = code[2];
@@ -3547,7 +3564,15 @@ const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t
     struct Reset { ~Reset() { questions_in = nullptr, answers_in = nullptr; } } reset;
     if (mesh) translate_mesh_into(*p, *blank, by_stage[6] ? &code_of[6] : nullptr, code_of[7], nullptr, fs, color_types);
     else translate_into(*p, *blank, &code_of[0], fs, nullptr, color_types);
-    if (p->failed) return nullptr;
+    if (p->failed) return seed_why = "translation failed", nullptr;
+    seed_qused = questions_at;
+    seed_why = answers_fit(*p, answers) ? "translated, answers fit" : "translated, answers do not fit the descriptor lists";
+    {
+        size_t at = 0;
+        for (size_t k = 0; k < p->stages.size() && at + 12 < sizeof seed_desc; k++)
+            at += (size_t)snprintf(seed_desc + at, sizeof seed_desc - at, "%s%zu/%zu", k ? "," : "", p->stages[k].info.texture_descriptors.size(),
+                                   p->stages[k].info.image_descriptors.size());
+    }
     std::lock_guard lk(shader_mu);
     auto& variants = programs[p->key];
     for (auto& v : variants)
