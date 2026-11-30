@@ -22,6 +22,10 @@
    HL_COOP_TURN=2                       (the facing through the actor's own basis; HL_COOP_BASIS_AT=<hex>, HL_COOP_BASIS_T=1 the transpose; HL_COOP_DUMP=1 logs the floats at +0x31c of the player and the test puppet)
    HL_COOP_SPIN=1                       (a test: the test puppet's wanted yaw turns each frame)
    HL_COOP_TURN=0                       (write the figure's rotation instead of turning its body; it does not turn)
+   HL_COOP_MOVE=5|0|1|2                 (how the figure is MOVED: 5, the default: the place and the rotation are written, then the actor's own set-matrix
+                                        virtual hands them to its body; 0: the place is written in the actor only, as before 30 Nov: the engine draws the
+                                        figure where its body stayed; 1 and 2: a linear velocity on the body (does not move this body: kept for diagnosis,
+                                        with 3 and 4 below). HL_COOP_MAXV=<m/s>: the most for 1 and 2, default 60)
    HL_COOP_TURN_SIGN=-1                 (turn the other way round, if the body's axis is the other hand)
    HL_COOP_PUPPET_FIX=1                 (the test puppet stays where it first stood: what its body does when the player walks into it)
    HL_COOP_PUPPET_FACE=back             (the test puppet turned round, facing a camera behind the player)
@@ -55,6 +59,8 @@ HL_WRAP_HOOK(802eabd0, "5988c8d3c7b38418");
 #define F_ANGVEL    MAIN(0x12b790)    /* f_8014b790 (body, s0 s1 s2): the body's next angular velocity (f_8094fde0 gets the body by the chain in body_of and calls it) */
 #define F_QUAT_A    MAIN(0x12aad0)    /* f_8014aad0: a body's NEXT ROTATION: x0 = four floats x y z w, x2 = the body (read from its entry) */
 #define F_QUAT_B    MAIN(0x4d47b0)    /* f_804f47b0: the same through the body's own method: x0 = the body, x2 = four floats */
+#define F_LINVEL    MAIN(0x12dbe0)    /* f_8014dbe0 (body, pointer to a vec3): the body's next LINEAR velocity (the sibling of F_ANGVEL) */
+#define F_VEL_TO    MAIN(0x12b0e0)    /* f_8014b0e0 (pointer to the target place, out vec3, body): COMPUTES the velocity that reaches the place in one step (HL_COOP_MOVE=2; its arguments are read, not proven) */
 #define F_AS_SYNC   MAIN(0x3abec10)   /* (actor, 0, slot, 0, 0): a slot plays slot 0's command */
 
 enum { ST_OFF, ST_IDLE, ST_WAIT, ST_LIVE };
@@ -92,6 +98,7 @@ typedef struct Pup {
     float syaw;   /* the yaw the figure is turned to: the remote's, moved toward at a bounded rate (HL_COOP_MAXW rad/s) */
     uint64_t block;         /* the game's malloc block: create argument, name, handle slot, AS request, AS names */
     uint64_t puppet;
+    uint64_t mv_ms;         /* when body_move last ran for it (the frame's length, for the velocity) */
     unsigned since;         /* frames in the current state */
     Sample ring[RING];
     unsigned ring_n;
@@ -397,6 +404,131 @@ static void quat_turn(Ctx *c, float want_yaw, uint64_t player) {
     *c = keep2;
 }
 
+/* The figure's PLACE through its body. Once the body is given an angular velocity each frame (quat_turn), the engine takes the figure's whole transform
+   from the body: a place written in the actor (write_pos) is put back the next frame and the figure is drawn where its body stayed (seen 30 Nov: the other
+   player's Link standing at the spot it was created on while its player walked 100 m). So the body is moved the way it is turned: its next linear velocity
+   (F_LINVEL) is the one that takes it from where the engine left it (actor+0x31c, read before anything is written) to the wanted place in one frame. */
+static int move_mode = 5;
+static float move_maxv = 60.f;
+static unsigned mlog;
+/* DIAGNOSIS (30 Nov: the linear velocity on the chain's body does not move the figure). HL_COOP_MOVE=3 calls a function chosen at launch on an object
+   chosen at launch: HL_COOP_MOVE_FN=<hex address>, HL_COOP_MOVE_OBJ=0 the body, 1..5 the chain's hops ([actor+0x270] first), 9 the actor;
+   HL_COOP_MOVE_SIG=1 (object, pointer to the velocity), 2 (object, pointer to the wanted place), 3 (object, pointer to the wanted place, 1).
+   HL_COOP_MOVE=4 writes the wanted place at HL_COOP_POS_OFF (hex) of that object. HL_COOP_MOVE_DIAG=1 logs once, for the body and each hop, its first
+   ten 64-bit words and every offset under 0x400 where three floats equal the figure's place (where a body keeps its place). */
+static uint64_t move_fn;
+static int move_obj, move_sig = 1, move_diag;
+static unsigned move_pos_off;
+static int chain_vals(uint64_t actor, uint64_t v[6]) {   /* v[0] the body, v[1..5] the hops; how many hops held */
+    static const unsigned hop[5] = { 0x270, 0x50, 0x20, 0x10, 0x18 };
+    uint64_t p = actor;
+    int n = 0;
+    memset(v, 0, 6 * sizeof v[0]);
+    for (; n < 5; n++) {
+        int ok = 1;
+        p = rd64(p + hop[n], &ok);
+        if (!ok || !p || !hl_game_ok(p, 8)) break;
+        v[1 + n] = p;
+    }
+    if (n == 5) { int ok = 1; const uint64_t b = rd64(v[5], &ok); if (ok && b && hl_game_ok(b, 8)) v[0] = b; }
+    return n;
+}
+static void move_diag_once(const float cur[3]) {
+    uint64_t v[6];
+    const int n = chain_vals(U->puppet, v);
+    hos_log("coop puppet: diag: the chain held %d hops; the figure at %.2f %.2f %.2f", n, cur[0], cur[1], cur[2]);
+    for (int k = 0; k < 6; k++) {
+        if (!v[k]) continue;
+        uint64_t w[10] = { 0 };
+        hl_game_read(v[k], w, sizeof w);
+        hos_log("coop puppet: diag: object %d (%s) %llx: %llx %llx %llx %llx %llx | %llx %llx %llx %llx %llx", k, k ? "hop" : "body", (unsigned long long)v[k],
+                (unsigned long long)w[0], (unsigned long long)w[1], (unsigned long long)w[2], (unsigned long long)w[3], (unsigned long long)w[4],
+                (unsigned long long)w[5], (unsigned long long)w[6], (unsigned long long)w[7], (unsigned long long)w[8], (unsigned long long)w[9]);
+        static float f[0x100];
+        for (unsigned base = 0; base < 0x400; base += 0x100) {
+            if (!hl_game_read(v[k] + base, f, 0x100 + 8)) continue;
+            for (unsigned o = 0; o < 0x100; o += 4) {
+                const float *q = (const float *)((const char *)f + o);
+                if (fabsf(q[0] - cur[0]) < 0.05f && fabsf(q[1] - cur[1]) < 1.5f && fabsf(q[2] - cur[2]) < 0.05f)
+                    hos_log("coop puppet: diag: object %d + 0x%x holds the place: %.2f %.2f %.2f", k, base + o, q[0], q[1], q[2]);
+            }
+        }
+    }
+}
+static int body_move(Ctx *c, const float want[3]) {
+    const uint64_t body = body_of(U->puppet, NULL);
+    float cur[3], v[3] = { 0.f, 0.f, 0.f };
+    if (!body || !hl_game_read(U->puppet + 0x31c, cur, 12) || !finite_ok(cur, 3)) return 0;
+    const uint64_t now = hl_net_now_ms();
+    float dt = U->mv_ms && now > U->mv_ms ? (float)(now - U->mv_ms) / 1000.f : 1.f / 60.f;
+    U->mv_ms = now;
+    if (dt < 1.f / 120.f) dt = 1.f / 120.f;
+    if (dt > 1.f / 20.f) dt = 1.f / 20.f;
+    if (move_mode == 2) {
+        if (!hl_game_write(U->block + B_VEC, want, 12) || !hl_game_write(U->block + B_OUT, v, 12)) return 0;
+        const Ctx keep = *c;
+        const uint64_t args[3] = { U->block + B_VEC, U->block + B_OUT, body };
+        gcall(c, F_VEL_TO, args, 3, NULL);
+        *c = keep;
+        if (!hl_game_read(U->block + B_OUT, v, 12) || !finite_ok(v, 3)) return 0;
+    } else {
+        for (int q = 0; q < 3; q++) v[q] = (want[q] - cur[q]) / dt;
+    }
+    const float len = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (len > move_maxv) { for (int q = 0; q < 3; q++) v[q] *= move_maxv / len; }
+    if (move_diag == 1 && U->since > 120) { move_diag = 2; move_diag_once(cur); }
+    if (move_mode >= 3) {
+        uint64_t cv[6];
+        chain_vals(U->puppet, cv);
+        const uint64_t obj = move_obj == 9 ? U->puppet : (move_obj >= 0 && move_obj <= 5 ? cv[move_obj] : 0);
+        if (mlog < 6 || (mlog % 120) == 0)
+            hos_log("coop puppet: move %d: object %d = %llx, the figure at %.2f %.2f %.2f, wanted %.2f %.2f %.2f, velocity %.2f %.2f %.2f", move_mode, move_obj,
+                    (unsigned long long)obj, cur[0], cur[1], cur[2], want[0], want[1], want[2], v[0], v[1], v[2]);
+        mlog++;
+        if (!obj) return 0;
+        if (move_mode == 4) return move_pos_off && hl_game_write(obj + move_pos_off, want, 12);
+        if (!move_fn || !hl_game_write(U->block + B_OUT, v, 12) || !hl_game_write(U->block + B_VEC, want, 12)) return 0;
+        const Ctx keep3 = *c;
+        const uint64_t a3[3] = { obj, U->block + (move_sig == 1 ? B_OUT : B_VEC), 1 };
+        gcall(c, move_fn, a3, move_sig == 3 ? 3 : 2, NULL);
+        *c = keep3;
+        return 1;
+    }
+    if (mlog < 12 || (P.trace >= 2 && (mlog % 60) == 0))
+        hos_log("coop puppet: move: the body at %.2f %.2f %.2f, wanted %.2f %.2f %.2f, velocity %.2f %.2f %.2f (dt %.1f ms)", cur[0], cur[1], cur[2], want[0], want[1], want[2],
+                v[0], v[1], v[2], dt * 1000.f);
+    mlog++;
+    if (!hl_game_write(U->block + B_OUT, v, 12)) return 0;
+    const Ctx keep2 = *c;
+    const uint64_t a2[2] = { body, U->block + B_OUT };
+    gcall(c, F_LINVEL, a2, 2, NULL);
+    *c = keep2;
+    return 1;
+}
+
+/* HL_COOP_MOVE=5, the default: the game's OWN way to move an actor that has a physics body, as its "force set matrix" node does: the place (+0x31c) and
+   the 3x3 rotation (+0x328) are written, then the actor's virtual at slot 0x218 is called with (actor, 0): it hands the transform to the body. Known from
+   Squadala's public documentation (daurosk and contributors, docs/addresses.md "kSetMatrix"); none of its code is used. A plain write is undone the next
+   frame (the body rules the figure: f_80156ae0 writes +0x31c from it each frame, seen with a write watch), and a linear velocity on the body is never
+   consumed (the figure's body is not stepped). The function is read from the figure's own vtable and must lie in the game's main module. */
+static int setter_logged;
+static int actor_set(Ctx *c, const float pos[3], const float rot[9]) {
+    int ok = 1;
+    const uint64_t vt = rd64(U->puppet, &ok);
+    const uint64_t fn = ok && vt && hl_game_ok(vt + 0x218, 8) ? rd64(vt + 0x218, &ok) : 0;
+    if (!ok || fn < MAIN(0) || fn >= MAIN(0x8000000)) {
+        if (!setter_logged) { setter_logged = 1; hos_log("coop puppet: no set-matrix virtual (vtable %llx, slot %llx): the place is written only", (unsigned long long)vt, (unsigned long long)fn); }
+        return 0;
+    }
+    if (!hl_game_write(U->puppet + 0x31c, pos, 12) || !hl_game_write(U->puppet + 0x328, rot, 36)) return 0;
+    if (!setter_logged) { setter_logged = 1; hos_log("coop puppet: moved by its set-matrix virtual %llx (vtable %llx)", (unsigned long long)fn, (unsigned long long)vt); }
+    const Ctx keep = *c;
+    const uint64_t a[2] = { U->puppet, 0 };
+    gcall(c, fn, a, 2, NULL);
+    *c = keep;
+    return 1;
+}
+
 static void write_pose(uint64_t actor, const float pos[3], const float rot[9]) {
     hl_game_write(actor + 0x31c, pos, 12);
     hl_game_write(actor + 0x328, rot, 36);
@@ -564,6 +696,7 @@ static void delete_puppet(Ctx *c, const char *why) {
     }
     U->puppet = 0;
     U->sy_set = 0;
+    U->mv_ms = 0;
     U->played[0] = 0;
     U->ring_n = 0;
     memset(U->ring, 0, sizeof U->ring);
@@ -644,8 +777,12 @@ static void run_slot(Ctx *c, Pup *u, int want, const float rpos[3], const float 
                 U->syaw += dd > lim ? lim : (dd < -lim ? -lim : dd);
                 ty = U->syaw;
             }
-            write_pos(U->puppet, t);
-            quat_turn(c, ty, player);
+            const float cyw = cosf(ty), syw = sinf(ty), mw[9] = { cyw, 0, syw, 0, 1, 0, -syw, 0, cyw };
+            if (move_mode == 5 && actor_set(c, t, mw)) { /* (place and facing in one call of the game's own setter) */ }
+            else {
+                if (!move_mode || move_mode == 5 || !body_move(c, t)) write_pos(U->puppet, t);   /* (the earlier ways: see body_move) */
+                quat_turn(c, ty, player);
+            }
         }
         else if (P.turn) { write_pos(U->puppet, t); turn_to(c, atan2f(rr[2], rr[0]), player); }
         else write_pose(U->puppet, t, rr);
@@ -891,6 +1028,13 @@ __attribute__((constructor)) static void hl_coop_init(void) {
     if (getenv("HL_COOP_TURN_SIGN") && atoi(getenv("HL_COOP_TURN_SIGN")) < 0) turn_sign = -1.f;
     if (getenv("HL_COOP_QUAT")) { const int qm = atoi(getenv("HL_COOP_QUAT")); if (qm == 1 || qm == 2 || qm == 5) quat_mode = qm; }
     if (getenv("HL_COOP_MAXW")) quat_maxw = (float)atof(getenv("HL_COOP_MAXW"));
+    if (getenv("HL_COOP_MOVE")) { const int mm = atoi(getenv("HL_COOP_MOVE")); if (mm >= 0 && mm <= 5) move_mode = mm; }
+    if (getenv("HL_COOP_MOVE_FN")) move_fn = strtoull(getenv("HL_COOP_MOVE_FN"), NULL, 16);
+    if (getenv("HL_COOP_MOVE_OBJ")) move_obj = atoi(getenv("HL_COOP_MOVE_OBJ"));
+    if (getenv("HL_COOP_MOVE_SIG")) move_sig = atoi(getenv("HL_COOP_MOVE_SIG"));
+    if (getenv("HL_COOP_POS_OFF")) move_pos_off = (unsigned)strtoul(getenv("HL_COOP_POS_OFF"), NULL, 16);
+    if (getenv("HL_COOP_MOVE_DIAG")) move_diag = atoi(getenv("HL_COOP_MOVE_DIAG")) != 0;
+    if (getenv("HL_COOP_MAXV") && atof(getenv("HL_COOP_MAXV")) > 0.) move_maxv = (float)atof(getenv("HL_COOP_MAXV"));
     if (getenv("HL_COOP_GAIN")) quat_gain = (float)atof(getenv("HL_COOP_GAIN"));
     P.fixed = getenv("HL_COOP_PUPPET_FIX") != NULL;
     P.ahead = dr && !strcmp(dr, "ahead");

@@ -10,7 +10,7 @@ python -I engine/scripts/list_switches.py
 
 and commit both files. A test (`engine/tests/test_switches_documented.py`) fails when a switch read in the source is missing here or the data file is out of date.
 
-1636 switches: 56 players may be told to use, 410 diagnostic, 1170 developer-only; 1416 have a real explanation and 220 are marked `undocumented`.
+1643 switches: 56 players may be told to use, 410 diagnostic, 1177 developer-only; 1423 have a real explanation and 220 are marked `undocumented`.
 
 ## How to set a switch
 
@@ -69,7 +69,7 @@ The entries below say what each one does, its values and default, and when it is
 | [Memory and textures](#memory-and-textures) | 231 | 10 | 0 | 221 |
 | [Audio](#audio) | 15 | 5 | 10 | 0 |
 | [Input and controllers](#input-and-controllers) | 14 | 1 | 13 | 0 |
-| [Native engine (`HL_*`)](#native-engine-hl_) | 149 | 1 | 44 | 104 |
+| [Native engine (`HL_*`)](#native-engine-hl_) | 156 | 1 | 44 | 111 |
 | [Host and OS (`HOS_*` and the system's variables)](#host-and-os-hos_-and-the-systems-variables) | 143 | 10 | 0 | 133 |
 | [Telemetry and crash reports](#telemetry-and-crash-reports) | 12 | 0 | 12 | 0 |
 | [Diagnostics and logging](#diagnostics-and-logging) | 317 | 0 | 317 | 0 |
@@ -9279,7 +9279,7 @@ HOS_INPUT_SCRIPT_ONLY=1 (test runs): the player's keyboard, mouse and pads are n
 
 ## Native engine (`HL_*`)
 
-149 switches of the native engine (`HL_*`).
+156 switches of the native engine (`HL_*`).
 
 ### Main loop
 
@@ -9375,7 +9375,7 @@ HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse:
 
 **When a player would use it:** For a bug report or a measurement: set it only when a maintainer asks, and keep the log, dump or numbers it writes.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:889` and 1 more place.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1026` and 1 more place.
 
 #### `HL_GFX` - developer
 
@@ -9557,7 +9557,7 @@ HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse:
 
 **When a player would use it:** For a bug report or a measurement: set it only when a maintainer asks, and keep the log, dump or numbers it writes.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:887`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1024`.
 
 #### `HL_DISPATCH_CHECK` - diagnostic
 
@@ -9879,7 +9879,7 @@ HL_COOP_TURN=2: the figure's facing through the actor's own basis (three vectors
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:885`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1022`.
 
 #### `HL_COOP_BASIS_T` - developer
 
@@ -9889,7 +9889,7 @@ HL_COOP_TURN=2: the figure's facing through the actor's own basis (three vectors
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:886`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1023`.
 
 #### `HL_COOP_BODY_HOPS` - developer
 
@@ -9899,7 +9899,7 @@ HL_COOP_TURN=2: the figure's facing through the actor's own basis (three vectors
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:284`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:291`.
 
 #### `HL_COOP_CHAIN` - developer
 
@@ -9909,7 +9909,7 @@ HL_COOP_CHAIN=<index>,<link0>,<link1> in hex: the walk's slots, for a game versi
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:879`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1016`.
 
 #### `HL_COOP_GAIN` - developer
 
@@ -9919,7 +9919,7 @@ HL_COOP_TURN=3: the facing through the body's angular velocity, the way the game
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:894`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1038`.
 
 #### `HL_COOP_HOST` - developer
 
@@ -9929,7 +9929,7 @@ A session (HL_COOP_HOST / HL_COOP_JOIN): the puppet is the other player, not a s
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:849` and 1 more place.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:986` and 1 more place.
 
 #### `HL_COOP_JOIN` - developer
 
@@ -9939,7 +9939,17 @@ A session (HL_COOP_HOST / HL_COOP_JOIN): the puppet is the other player, not a s
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:849` and 1 more place.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:986` and 1 more place.
+
+#### `HL_COOP_MAXV` - developer
+
+HL_COOP_MAXV=<m/s>: the most for 1 and 2, default 60) HL_COOP_TURN_SIGN=-1 (turn the other way round, if the body's axis is the other hand) HL_COOP_PUPPET_FIX=1 (the test puppet stays where it first stood: what its body does when the player walks into it) HL_COOP_PUPPET_FACE=back (the test puppet turned round, facing a camera behind the player) HL_COOP_HOST=<port> the session: this game is the host (UDP; host/hl_coop_net.c); the puppet is then the other player HL_COOP_JOIN=<ip>:<port> the session: this game joins the host at that address HL_COOP_PASS=<passphrase> the shared secret of a session (the packets are keyed with it; never logged) HL_COOP_CHAIN=<index>,<link0>,<link1> hex: the scene-to-player walk's slots, for a game build that moved them (default 15,40,50).
+
+**Values:** on or off (0, false, off, no and empty are off); the description names `1`. **Default:** off (unset).
+
+**When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
+
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1037`.
 
 #### `HL_COOP_MAXW` - developer
 
@@ -9949,27 +9959,87 @@ The yaw the figure is turned to: the remote's, moved toward at a bounded rate (H
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:893`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1030`.
 
-#### `HL_COOP_PASS` - developer
+#### `HL_COOP_MOVE` - developer
 
-HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...
+HL_COOP_MOVE=5, the default: the game's OWN way to move an actor that has a physics body, as its "force set matrix" node does: the place (+0x31c) and the 3x3 rotation (+0x328) are written, then the actor's virtual at slot 0x218 is called with (actor, 0): it hands the transform to the body. Known from Squadala's public documentation (daurosk and contributors, docs/addresses.md "kSetMatrix"); none of its code is used. A plain write is undone the next frame (the body rules the figure: f_80156ae0 writes +0x31c from it each frame, seen with a write watch), and a linear velocity on the body is never consumed (the figure's body is not stepped). The function is read from the figure's own vtable and must lie in the game's main module.
 
-**Values:** text (`1`, `3` named). **Default:** unset.
+**Values:** on or off (0, false, off, no and empty are off); the description names `0`, `5`. **Default:** off (unset).
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:856`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1031`.
+
+#### `HL_COOP_MOVE_DIAG` - developer
+
+HL_COOP_MOVE=4 writes the wanted place at HL_COOP_POS_OFF (hex) of that object. HL_COOP_MOVE_DIAG=1 logs once, for the body and each hop, its first ten 64-bit words and every offset under 0x400 where three floats equal the figure's place (where a body keeps its place).
+
+**Values:** on or off (0, false, off, no and empty are off); the description names `0`, `4`, `1`. **Default:** off (unset).
+
+**When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
+
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1036`.
+
+#### `HL_COOP_MOVE_FN` - developer
+
+DIAGNOSIS (30 Nov: the linear velocity on the chain's body does not move the figure). HL_COOP_MOVE=3 calls a function chosen at launch on an object chosen at launch: HL_COOP_MOVE_FN=<hex address>, HL_COOP_MOVE_OBJ=0 the body, 1..5 the chain's hops ([actor+0x270] first), 9 the actor; HL_COOP_MOVE_SIG=1 (object, pointer to the velocity), 2 (object, pointer to the wanted place), 3 (object, pointer to the wanted place, 1). HL_COOP_MOVE=4 writes the wanted place at HL_COOP_POS_OFF (hex) of that object.
+
+**Values:** on or off (0, false, off, no and empty are off); the description names `3`, `0`, `1`, `4`. **Default:** off (unset).
+
+**When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
+
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1032`.
+
+#### `HL_COOP_MOVE_OBJ` - developer
+
+DIAGNOSIS (30 Nov: the linear velocity on the chain's body does not move the figure). HL_COOP_MOVE=3 calls a function chosen at launch on an object chosen at launch: HL_COOP_MOVE_FN=<hex address>, HL_COOP_MOVE_OBJ=0 the body, 1..5 the chain's hops ([actor+0x270] first), 9 the actor; HL_COOP_MOVE_SIG=1 (object, pointer to the velocity), 2 (object, pointer to the wanted place), 3 (object, pointer to the wanted place, 1). HL_COOP_MOVE=4 writes the wanted place at HL_COOP_POS_OFF (hex) of that object.
+
+**Values:** on or off (0, false, off, no and empty are off); the description names `3`, `0`, `1`, `4`. **Default:** off (unset).
+
+**When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
+
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1033`.
+
+#### `HL_COOP_MOVE_SIG` - developer
+
+DIAGNOSIS (30 Nov: the linear velocity on the chain's body does not move the figure). HL_COOP_MOVE=3 calls a function chosen at launch on an object chosen at launch: HL_COOP_MOVE_FN=<hex address>, HL_COOP_MOVE_OBJ=0 the body, 1..5 the chain's hops ([actor+0x270] first), 9 the actor; HL_COOP_MOVE_SIG=1 (object, pointer to the velocity), 2 (object, pointer to the wanted place), 3 (object, pointer to the wanted place, 1). HL_COOP_MOVE=4 writes the wanted place at HL_COOP_POS_OFF (hex) of that object.
+
+**Values:** on or off (0, false, off, no and empty are off); the description names `3`, `0`, `1`, `4`. **Default:** off (unset).
+
+**When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
+
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1034`.
+
+#### `HL_COOP_PASS` - developer
+
+HL_COOP_MAXV=<m/s>: the most for 1 and 2, default 60) HL_COOP_TURN_SIGN=-1 (turn the other way round, if the body's axis is the other hand) HL_COOP_PUPPET_FIX=1 (the test puppet stays where it first stood: what its body does when the player walks into it) HL_COOP_PUPPET_FACE=back (the test puppet turned round, facing a camera behind the player) HL_COOP_HOST=<port> the session: this game is the host (UDP; host/hl_coop_net.c); the puppet is then the other player HL_COOP_JOIN=<ip>:<port> the session: this game joins the host at that address HL_COOP_PASS=<passphrase> the shared secret of a session (the packets are keyed with it; never logged) HL_COOP_CHAIN=<index>,<link0>,<link1> hex: the scene-to-player walk's slots, for a game build that moved them (default 15,40,50).
+
+**Values:** text (`1` named). **Default:** unset.
+
+**When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
+
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:993`.
+
+#### `HL_COOP_POS_OFF` - developer
+
+HL_COOP_MOVE=3 calls a function chosen at launch on an object chosen at launch: HL_COOP_MOVE_FN=<hex address>, HL_COOP_MOVE_OBJ=0 the body, 1..5 the chain's hops ([actor+0x270] first), 9 the actor; HL_COOP_MOVE_SIG=1 (object, pointer to the velocity), 2 (object, pointer to the wanted place), 3 (object, pointer to the wanted place, 1). HL_COOP_MOVE=4 writes the wanted place at HL_COOP_POS_OFF (hex) of that object. HL_COOP_MOVE_DIAG=1 logs once, for the body and each hop, its first ten 64-bit words and every offset under 0x400 where three floats equal the figure's place (where a body keeps its place).
+
+**Values:** on or off (0, false, off, no and empty are off); the description names `3`, `0`, `1`, `4`. **Default:** off (unset).
+
+**When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
+
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1035`.
 
 #### `HL_COOP_PUPPET_ACTOR` - developer
 
-undocumented: host/hl_coop.c:899 reads it as a text value: `const char *n = getenv("HL_COOP_PUPPET_ACTOR");`. No comment in the source says what it changes.
+undocumented: host/hl_coop.c:1043 reads it as a text value: `const char *n = getenv("HL_COOP_PUPPET_ACTOR");`. No comment in the source says what it changes.
 
 **Values:** text. **Default:** unset.
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:899`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1043`.
 
 #### `HL_COOP_PUPPET_DIR` - developer
 
@@ -9979,17 +10049,17 @@ undocumented: host/hl_coop.c:899 reads it as a text value: `const char *n = gete
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In the process environment (or in a file named by `HOS_ENV_FILE`); `hookshot_env.txt` refuses this one. **Read at:** `host/hl_coop.c:882`.
+**Set it:** In the process environment (or in a file named by `HOS_ENV_FILE`); `hookshot_env.txt` refuses this one. **Read at:** `host/hl_coop.c:1019`.
 
 #### `HL_COOP_PUPPET_FACE` - developer
 
-HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...
+HL_COOP_MAXV=<m/s>: the most for 1 and 2, default 60) HL_COOP_TURN_SIGN=-1 (turn the other way round, if the body's axis is the other hand) HL_COOP_PUPPET_FIX=1 (the test puppet stays where it first stood: what its body does when the player walks into it) HL_COOP_PUPPET_FACE=back (the test puppet turned round, facing a camera behind the player) HL_COOP_HOST=<port> the session: this game is the host (UDP; host/hl_coop_net.c); the puppet is then the other player HL_COOP_JOIN=<ip>:<port> the session: this game joins the host at that address HL_COOP_PASS=<passphrase> the shared secret of a session (the packets are keyed with it; never logged) HL_COOP_CHAIN=<index>,<link0>,<link1> hex: the scene-to-player walk's slots, for a game build that moved them (default 15,40,50).
 
-**Values:** text (`1`, `3` named). **Default:** unset.
+**Values:** text (`1` named). **Default:** unset.
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:897`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1041`.
 
 #### `HL_COOP_PUPPET_FIX` - developer
 
@@ -9999,7 +10069,7 @@ HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse:
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:895`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1039`.
 
 #### `HL_COOP_PUPPET_OFFSET` - developer
 
@@ -10009,7 +10079,7 @@ HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse:
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:904`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1048`.
 
 #### `HL_COOP_PUPPET_POSE` - developer
 
@@ -10019,7 +10089,7 @@ HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse:
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:902`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1046`.
 
 #### `HL_COOP_PUPPET_TEST` - developer
 
@@ -10029,7 +10099,7 @@ HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse:
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:849` and 1 more place.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:986` and 1 more place.
 
 #### `HL_COOP_QUAT` - developer
 
@@ -10039,7 +10109,7 @@ HL_COOP_TURN=3: the facing through the body's angular velocity, the way the game
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:892`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1029`.
 
 #### `HL_COOP_SPIN` - developer
 
@@ -10049,7 +10119,7 @@ HL_COOP_TURN=3: the facing through the body's angular velocity, the way the game
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:888`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1025`.
 
 #### `HL_COOP_TURN` - developer
 
@@ -10059,17 +10129,17 @@ HL_COOP_TURN=3: the facing through the body's angular velocity, the way the game
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:883`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1020`.
 
 #### `HL_COOP_TURN_SIGN` - developer
 
-HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...
+HL_COOP_MAXV=<m/s>: the most for 1 and 2, default 60) HL_COOP_TURN_SIGN=-1 (turn the other way round, if the body's axis is the other hand) HL_COOP_PUPPET_FIX=1 (the test puppet stays where it first stood: what its body does when the player walks into it) HL_COOP_PUPPET_FACE=back (the test puppet turned round, facing a camera behind the player) HL_COOP_HOST=<port> the session: this game is the host (UDP; host/hl_coop_net.c); the puppet is then the other player HL_COOP_JOIN=<ip>:<port> the session: this game joins the host at that address HL_COOP_PASS=<passphrase> the shared secret of a session (the packets are keyed with it; never logged) HL_COOP_CHAIN=<index>,<link0>,<link1> hex: the scene-to-player walk's slots, for a game build that moved them (default 15,40,50).
 
-**Values:** on or off (0, false, off, no and empty are off); the description names `1`, `3`. **Default:** off (unset).
+**Values:** on or off (0, false, off, no and empty are off); the description names `1`. **Default:** off (unset).
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:891`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_coop.c:1028`.
 
 #### `HL_DISPATCH` - developer
 
