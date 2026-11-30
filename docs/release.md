@@ -23,6 +23,10 @@ a release, pushes a tag or posts anything. (The Windows files are not code-signe
    (the development PCs' own `hookshot_pipeline_states.bin` may be added the same way), check the result again, and start
    the game once with it beside the exe as `hookshot_pipeline_states_shipped.bin`: the log's `vk: state list:` and
    `vk: precompile:` lines say how many were noted and built.
+   To see what the list covers of what players really drew, zone by zone: export the relay's per-zone usage as
+   two CSV files and run `python -I tools/release/zone_coverage.py zones_map.csv zones_key.csv <game folder>/hookshot_pipelines.bin --maps`
+   on the folder that start prepared (30 Nov: 94.6 % of the pipelines v0.4.4 players used, 96.1 % of those used on
+   arriving in a zone).
 1. Write `docs/release/RELEASE_NOTES.md` and merge everything into `main`. In the notes, `{TAG}` becomes the tag and `{SINCE}`
    the previous full release's tag (the release the new one reuses its parts from; `make_release.py --since vX.Y.Z` sets it).
 2. Tag and push: `git tag v0.4.1 && git push origin v0.4.1`. That starts the workflow:
