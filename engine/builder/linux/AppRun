@@ -5,6 +5,7 @@
 #   HeyListen.AppImage --play          start the game the builder saved, without opening the window
 #   HeyListen.AppImage --play <folder> start the game in that folder
 #   HeyListen.AppImage <folder>        the same
+#   HeyListen.AppImage --modmgr <args> the mod manager's core (mods.py), for the game's menu
 #   HeyListen.AppImage --cli <args>    nx2/make_game.py itself, e.g. --cli --nup game.nup --out ~/Games/HeyListen
 #   HeyListen.AppImage --launch <dir> the game folder's launcher: Play, and Update when a newer release is out
 #   HeyListen.AppImage --update <dir> download the new release (only the parts that changed) and build that folder again
@@ -23,6 +24,12 @@ else
     export HOOKSHOT_BUILDER_EXE="$HERE/AppRun"
 fi
 PY="$HERE/usr/python/bin/python3"
+# The mod manager's core for the game's own menu (gpu/vk/modmenu.cpp starts `<this AppImage> --modmgr <arguments>`: no shell, an argument list): the
+# AppImage's own Python and its mods.py, whatever the game's folder.
+if [ "${1:-}" = "--modmgr" ]; then
+    shift
+    exec "$PY" -X utf8 -I -B "$HOOKSHOT_TOOLS/modmgr/mods.py" "$@"
+fi
 if [ "${1:-}" = "--cli" ]; then
     shift
     exec "$PY" -I "$HOOKSHOT_TOOLS/nx2/make_game.py" "$@"

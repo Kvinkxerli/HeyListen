@@ -2,7 +2,7 @@
  "schema": 1,
  "generated_by": "engine/scripts/list_switches.py",
  "scope": "C, C++ and headers under engine/ (engine/tests and vendored trees other than a64-kit excluded) and the Python the builder, the lifter and the scripts run: getenv, std::getenv, _wgetenv, the code's own env helpers and table-driven reads, and os.environ.",
- "count": 1611,
+ "count": 1613,
  "switches": [
   {
    "name": "A64_",
@@ -226,7 +226,7 @@
    "files": [
     {
      "path": "nx2/make_game.py",
-     "line": 1749
+     "line": 1751
     },
     {
      "path": "third_party/a64-kit/lift/a64_lift.py",
@@ -235,7 +235,7 @@
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: nx2/make_game.py:1749 reads it as a path: `env[\"A64_HOT_FUNCS\"] = os.path.join(work, \"hot_funcs.txt\")`. No comment in the source says what it changes.",
+   "explanation": "undocumented: nx2/make_game.py:1751 reads it as a path: `env[\"A64_HOT_FUNCS\"] = os.path.join(work, \"hot_funcs.txt\")`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -1634,11 +1634,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2718
+     "line": 2726
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2722
+     "line": 2730
     }
    ],
    "default": "off (unset)",
@@ -1659,7 +1659,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2714
+     "line": 2722
     }
    ],
    "default": "0 (unset)",
@@ -1680,7 +1680,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2703
+     "line": 2711
     }
    ],
    "default": "unset",
@@ -2327,6 +2327,27 @@
    "comment": "(FLASH1) HL_METER_TRACE=1: every meter read and every shot's mean luminance, one row each (vk_replay.cpp; default off).",
    "documented_in": null,
    "source": "comment at gpu/vk/vk_draw.cpp",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_MODMGR_ARGS",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "gpu/vk/modmenu.cpp",
+     "line": 314
+    }
+   ],
+   "default": "unset",
+   "values": "text",
+   "explanation": "Developer switch: more arguments for every call of the mod manager, split at spaces, e.g. `--gb-api http://127.0.0.1:<port>/apiv11 --gb-host 127.0.0.1:<port>` for `tests/modmenu_proof_server.py` (a GameBanana look-alike: no internet).",
+   "comment": "(HL_MODMGR_ARGS, a developer's switch: more arguments for the core, split at spaces, such as the test server's --gb-api and --gb-host).",
+   "documented_in": "development.md",
+   "source": "development.md",
    "documented": true,
    "set_via": "In `hookshot_env.txt`, or in the environment.",
    "use": null
@@ -3988,11 +4009,11 @@
     },
     {
      "path": "nx2/make_game.py",
-     "line": 2001
+     "line": 2004
     },
     {
      "path": "nx2/make_game.py",
-     "line": 2002
+     "line": 2005
     }
    ],
    "default": "unset",
@@ -4017,11 +4038,11 @@
     },
     {
      "path": "nx2/make_game.py",
-     "line": 1998
+     "line": 2001
     },
     {
      "path": "nx2/make_game.py",
-     "line": 1999
+     "line": 2002
     }
    ],
    "default": "unset",
@@ -4188,7 +4209,7 @@
     },
     {
      "path": "nx2/make_game.py",
-     "line": 2013
+     "line": 2016
     }
    ],
    "default": "",
@@ -4804,7 +4825,7 @@
     },
     {
      "path": "nx2/make_game.py",
-     "line": 1817
+     "line": 1819
     }
    ],
    "default": "unset",
@@ -4832,12 +4853,16 @@
      "line": 155
     },
     {
+     "path": "builder/linux/mods_page.py",
+     "line": 33
+    },
+    {
      "path": "builder/py/hookshot_builder/core.py",
      "line": 36
     },
     {
      "path": "nx2/make_game.py",
-     "line": 1895
+     "line": 1897
     }
    ],
    "default": "unset",
@@ -5696,7 +5721,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2898
+     "line": 2906
     }
    ],
    "default": "0 (unset)",
@@ -5843,11 +5868,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2907
+     "line": 2915
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2915
+     "line": 2923
     },
     {
      "path": "host/nn_vi.c",
@@ -5922,11 +5947,11 @@
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2907
+     "line": 2915
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2915
+     "line": 2923
     },
     {
      "path": "host/nn_vi.c",
@@ -6270,7 +6295,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 3009
+     "line": 3017
     },
     {
      "path": "host/display.c",
@@ -6925,7 +6950,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 3159
+     "line": 3168
     },
     {
      "path": "host/nn_hid.c",
@@ -7557,20 +7582,24 @@
    "audience": "player",
    "files": [
     {
-     "path": "host/mods.c",
-     "line": 155
+     "path": "builder/py/hookshot_builder/mods.py",
+     "line": 183
     },
     {
      "path": "host/mods.c",
-     "line": 156
+     "line": 219
+    },
+    {
+     "path": "host/mods.c",
+     "line": 220
     },
     {
      "path": "nx2/exefs_mods.py",
-     "line": 56
+     "line": 57
     }
    ],
-   "default": "off (unset)",
-   "values": "on or off (0, false, off, no and empty are off)",
+   "default": "unset",
+   "values": "text",
    "explanation": "Put mods in a `mods` folder in the game folder, beside `hookshot.exe` (or point `HOS_MODS` at another folder), in the layout emulators use: `mods/<name>/romfs/...` holds files that replace or add to the game's own. Deeper layouts such as `mods/contents/<title id>/<name>/romfs` work too. A folder whose name starts with `-` or `_` is off. When two mods have the same file, the one whose folder name sorts last wins, so name them `01-...`, `02-...` to set the order.",
    "comment": "Mods, in the layout emulators use, so RomFS mods made for them work as they are: <mods>/<name>/romfs/... files that replace (or add to) the game's RomFS <mods> is the \"mods\" folder beside the executable, or HOS_MODS=<dir>. A mod may sit deeper, as emulators keep them (<mods>/contents/<title id>/<name>/romfs): any folder holding a romfs or exefs folder is a mod.",
    "documented_in": "readme.md",
@@ -8560,7 +8589,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2791
+     "line": 2799
     }
    ],
    "default": "unset",
@@ -8581,7 +8610,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2794
+     "line": 2802
     },
     {
      "path": "host/hos_main.c",
@@ -8690,7 +8719,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2899
+     "line": 2907
     },
     {
      "path": "host/nn_applet.c",
@@ -9239,7 +9268,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2897
+     "line": 2905
     }
    ],
    "default": "0 (unset)",
@@ -10832,11 +10861,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 480
+     "line": 482
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 515
+     "line": 517
     },
     {
      "path": "host/hos_wide_ui.c",
@@ -15037,7 +15066,7 @@
     },
     {
      "path": "nx2/make_game.py",
-     "line": 1751
+     "line": 1753
     }
    ],
    "default": "",
@@ -16866,7 +16895,7 @@
     },
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9234
+     "line": 9302
     }
    ],
    "default": "off (unset)",
@@ -18711,7 +18740,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9376
+     "line": 9444
     }
    ],
    "default": "off (unset)",
@@ -19904,7 +19933,7 @@
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 318
+     "line": 320
     }
    ],
    "default": "unset",
@@ -19946,11 +19975,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 354
+     "line": 356
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2890
+     "line": 2898
     }
    ],
    "default": "unset",
@@ -21359,15 +21388,15 @@
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 472
+     "line": 474
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 539
+     "line": 541
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 569
+     "line": 571
     }
    ],
    "default": "off (unset)",
@@ -21577,7 +21606,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2660
+     "line": 2668
     }
    ],
    "default": "unset",
@@ -21954,7 +21983,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2884
+     "line": 2892
     }
    ],
    "default": "0 (unset)",
@@ -22046,7 +22075,7 @@
     },
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9400
+     "line": 9468
     },
     {
      "path": "host/nvn_native.c",
@@ -22859,7 +22888,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2886
+     "line": 2894
     }
    ],
    "default": "unset",
@@ -23081,15 +23110,15 @@
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 472
+     "line": 474
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 539
+     "line": 541
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 569
+     "line": 571
     }
    ],
    "default": "off (unset)",
@@ -23667,7 +23696,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9895
+     "line": 9963
     }
    ],
    "default": "0",
@@ -24623,7 +24652,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9130
+     "line": 9198
     }
    ],
    "default": "off (unset)",
@@ -24812,12 +24841,12 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9149
+     "line": 9217
     }
    ],
    "default": "off (unset)",
    "values": "on or off (0, false, off, no and empty are off)",
-   "explanation": "undocumented: gpu/vk/vk_replay.cpp:9149 (in `vmap_changing()`) reads it as an on/off switch: `static const bool log_calls = getenv(\"RX_VK_LOG_VMAP_CHANGING\") != nullptr;`. No comment in the source says what it changes.",
+   "explanation": "undocumented: gpu/vk/vk_replay.cpp:9217 (in `vmap_changing()`) reads it as an on/off switch: `static const bool log_calls = getenv(\"RX_VK_LOG_VMAP_CHANGING\") != nullptr;`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -24883,7 +24912,7 @@
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2878
+     "line": 2886
     }
    ],
    "default": "2",
@@ -25097,7 +25126,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 3216
+     "line": 3225
     }
    ],
    "default": "unset",
@@ -27510,7 +27539,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9497
+     "line": 9565
     }
    ],
    "default": "off (unset)",
@@ -27531,11 +27560,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9996
+     "line": 10064
     },
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10008
+     "line": 10076
     }
    ],
    "default": "off (unset)",
@@ -27577,7 +27606,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9646
+     "line": 9714
     }
    ],
    "default": "on (unless set to 0, false, off or no)",
@@ -27598,7 +27627,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10225
+     "line": 10293
     }
    ],
    "default": "off (unset)",
@@ -27619,7 +27648,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9641
+     "line": 9709
     }
    ],
    "default": "1",
@@ -27640,7 +27669,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10167
+     "line": 10235
     }
    ],
    "default": "unset",
@@ -27661,7 +27690,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10026
+     "line": 10094
     }
    ],
    "default": "on (unless set to 0, false, off or no)",
@@ -27682,7 +27711,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10119
+     "line": 10187
     }
    ],
    "default": "unset",
@@ -27703,7 +27732,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10043
+     "line": 10111
     }
    ],
    "default": "off (unset)",
@@ -27724,7 +27753,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10182
+     "line": 10250
     }
    ],
    "default": "off (unset)",
@@ -27745,7 +27774,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10006
+     "line": 10074
     }
    ],
    "default": "5",
@@ -27766,7 +27795,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9657
+     "line": 9725
     }
    ],
    "default": "2000",
@@ -27795,7 +27824,7 @@
     },
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9492
+     "line": 9560
     },
     {
      "path": "host/hos_main.c",
@@ -27849,7 +27878,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2885
+     "line": 2893
     }
    ],
    "default": "0 (unset)",
@@ -27870,7 +27899,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 359
+     "line": 361
     },
     {
      "path": "gpu/vk/vk_replay.cpp",
@@ -28121,7 +28150,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10914
+     "line": 10982
     }
    ],
    "default": "0 (unset)",
@@ -29199,7 +29228,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9226
+     "line": 9294
     }
    ],
    "default": "off (unset)",
@@ -29220,7 +29249,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 8990
+     "line": 9056
     }
    ],
    "default": "off (unset)",
@@ -30251,7 +30280,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10560
+     "line": 10628
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
@@ -30343,7 +30372,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10819
+     "line": 10887
     }
    ],
    "default": "on (unless set to 0, false, off or no)",
@@ -30385,7 +30414,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2892
+     "line": 2900
     }
    ],
    "default": "0 (unset)",
@@ -31074,7 +31103,7 @@
    "default": "unset",
    "values": "text",
    "explanation": "A PNG every `RX_VK_SHOT_EVERY` presents (300) as `vk_<present>.png`, at `RX_VK_SHOT_W` x `RX_VK_SHOT_H` (1280x720).",
-   "comment": "Uniform updates (UPDATE_UB) are written at the end of their recording, and the draws after one bind a copy of the range with it in (ub_overlay), so a pass need not end for them either. Without a window (HOS_HEADLESS) presents render into an image of their own; RX_VK_SHOTS=<dir> writes every RX_VK_SHOT_EVERY-th one (default 300) there as a PNG.",
+   "comment": "RX_VK_SHOT_FINAL=<folder> (a test aid, beside RX_VK_SHOTS, which does not show the Insert menu): the window's own picture, the menu and the overlays on it, as the swapchain image holds it just before the present. A picture is made when the file <folder>/go.txt exists (looked for every 4th present): the file's first word names the picture (letters, digits, - and _), the file is removed, <folder>/<name>.png is written once the frame's GPU work is done (the presenting thread waits for it: a test aid, a few ms). SDR swapchains of 8 bits only (HDR10: said, not written).",
    "documented_in": "development.md",
    "source": "development.md",
    "documented": true,
@@ -31098,6 +31127,35 @@
    "comment": "(FLASH1, HL_METER_TRACE=1 with RX_VK_SHOT_EVERY=1: every shown frame's mean luminance, 0-255).",
    "documented_in": null,
    "source": "comment at gpu/vk/vk_replay.cpp",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "RX_VK_SHOT_FINAL",
+   "area": "logging",
+   "group": "Dumps and screenshots",
+   "audience": "diagnostic",
+   "files": [
+    {
+     "path": "gpu/vk/vk_menu.cpp",
+     "line": 3241
+    },
+    {
+     "path": "gpu/vk/vk_menu.cpp",
+     "line": 3246
+    },
+    {
+     "path": "gpu/vk/vk_replay.cpp",
+     "line": 8800
+    }
+   ],
+   "default": "unset",
+   "values": "text",
+   "explanation": "The window's own picture WITH the Insert menu and the overlays on it (`RX_VK_SHOTS` does not show them): a PNG `<folder>/<name>.png` each time the file `<folder>/go.txt` appears (its first word is the name; the game removes it). 8-bit SDR windows only.",
+   "comment": "(A picture of the window as it is now: RX_VK_SHOT_FINAL's request file, labelled m01, m02, ...).",
+   "documented_in": "development.md",
+   "source": "development.md",
    "documented": true,
    "set_via": "In `hookshot_env.txt`, or in the environment.",
    "use": null
@@ -32293,7 +32351,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10337
+     "line": 10405
     }
    ],
    "default": "0",
@@ -32360,11 +32418,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10242
+     "line": 10310
     },
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 10318
+     "line": 10386
     }
    ],
    "default": "on (unless set to 0, false, off or no)",
@@ -32872,11 +32930,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2766
+     "line": 2774
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2891
+     "line": 2899
     }
    ],
    "default": "unset",
@@ -32918,7 +32976,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2765
+     "line": 2773
     }
    ],
    "default": "off (unset)",
@@ -33044,11 +33102,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9274
+     "line": 9342
     },
     {
      "path": "gpu/vk/vk_replay.cpp",
-     "line": 9275
+     "line": 9343
     }
    ],
    "default": "off (unset)",
@@ -33424,7 +33482,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 3188
+     "line": 3197
     }
    ],
    "default": "unset",
@@ -33592,7 +33650,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2894
+     "line": 2902
     }
    ],
    "default": "0 (unset)",

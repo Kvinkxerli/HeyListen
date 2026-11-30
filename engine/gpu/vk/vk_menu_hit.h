@@ -19,6 +19,7 @@ enum Part {
     kCtlCell,   // a binding: index the row, side 0 the gamepad's, 1 the keyboard's
     kListLine,  // a list (the teleport list, the inventory): a line as shown (index, 0 the top one), side -1 the left half, 1 the right half
     kButton,    // the restart question's buttons: index 0 Later, 1 Restart now
+    kMods,      // the Mods tab: a cell of its page (index the line, side the cell, -1 none)
 };
 struct Hit {
     Part part = kNone;
@@ -57,7 +58,7 @@ struct Map {
         float t0, t1;   // (a slider's track: kSlider along it; t0 >= t1: none)
         int side;       // (a fixed side: the Controls page's cells)
     };
-    static constexpr int kMax = 96;
+    static constexpr int kMax = 320;
     static constexpr float kGrab = 6;   // (a click this far past either end of a track still takes the end, in pixels)
     Box box[kMax];
     int n = 0;

@@ -205,6 +205,8 @@ def package(a):
     # (assets: HeyListen's icon resource, nx2/build.py; native: the native engine, compiled into the game by nx2/build.py)
     for f in tracked("assets", "gpu", "host", "native", "nx2", "scripts", "third_party"):
         copy(os.path.join(ROOT, f), os.path.join(tools, *f.split("/")))
+    # (the mod manager's core, one file the C# launcher runs with the build tools' Python: tools/modmgr/mods.py; nx2/ beside it has the patch readers)
+    copy(os.path.join(ROOT, "builder", "py", "hookshot_builder", "mods.py"), os.path.join(tools, "modmgr", "mods.py"))
     if a.list:
         if not profile(argparse.Namespace(list=a.list, work=os.path.join(tools, "work"))) == 0:
             return 1

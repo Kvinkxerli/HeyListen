@@ -1732,6 +1732,8 @@ def main(a=None):
         shutil.copytree(exefs, kept)
     check_supported_build(exefs)
     code_ranges = apply_code_mods(a, out, exefs)
+    import exefs_mods
+    code_built = exefs_mods.built_snapshot(exefs_mods.mods_root(out), exefs_mods.read_state(out))   # (what this build applies: the mod manager's record)
 
     # (made once on the development PC: lists of addresses and counts, no game code)
     for name in ("hot_funcs.txt", "hot_order.txt", "hookshot_pieces.prof", "hookshot.res"):
@@ -1966,6 +1968,7 @@ def main(a=None):
             f.write(code_patch_list)
     elif os.path.exists(patch_list):
         os.remove(patch_list)
+    exefs_mods.write_built(out, code_built)
     language = os.path.join(out, "language.txt")   # (the same text as host/nn_applet.c writes)
     with open(language, "w", encoding="utf-8", newline="\n") as f:
         f.write("# The game's language. Change the line below to one of the codes listed here, save, and start the game again.\n\n%s\n\n" % a.language)

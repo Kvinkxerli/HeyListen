@@ -43,6 +43,7 @@ MODULES = ["rtld", "main"] + ["subsdk%d" % i for i in range(10)] + ["sdk"]
 OFF_PREFIXES = ("-", "_")
 MAX_DEPTH = 4
 STATE_FILE = ".hookshot_code_mods"   # (in the game folder: "on" or "off", what the last build chose; an update keeps it)
+BUILT_FILE = ".hookshot_code_mods_built"   # (in the game folder: the code mods the last build applied, for the mod manager's "needs a rebuild")
 
 
 class PatchError(Exception):
@@ -471,6 +472,33 @@ def write_state(game_folder, on):
         return
     with open(os.path.join(game_folder, STATE_FILE), "w") as f:
         f.write("on\n" if on else "off\n")
+
+
+def fingerprint(mod):
+    """What a build of a code mod depends on: the SHA-256 over its patch files' names and bytes. builder/py/hookshot_builder/mods.py computes
+    the same, to tell whether the mods now on are the ones the game was built with"""
+    patches, _ = patch_files(mod)
+    h = hashlib.sha256()
+    for n, p, _kind in patches:
+        with open(p, "rb") as f:
+            h.update(n.lower().encode("utf-8") + b"\x00" + hashlib.sha256(f.read()).digest())
+    return h.hexdigest() if patches else ""
+
+
+def built_snapshot(root, on):
+    """{mod name: fingerprint} of the code mods a build with the option on applies (none when it is off), taken when the build starts"""
+    snap = {}
+    if on:
+        for mod in find_mods(root):
+            if mod["on"] and patch_files(mod)[0]:
+                snap[mod["name"]] = fingerprint(mod)
+    return snap
+
+
+def write_built(game_folder, snap):
+    with open(os.path.join(game_folder, BUILT_FILE), "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"version": 1, "code_mods": snap}, f, indent=1, sort_keys=True)
+        f.write("\n")
 
 
 def listing(root, exefs):

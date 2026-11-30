@@ -8781,6 +8781,72 @@ std::atomic<uint32_t> present_kind{0};   // (vk_framegen.cpp: 1 while a made fra
 // for the submit and the present. Held over vkAcquireNextImageKHR and the fence, it stopped the replay's submits for as long as
 // the swapchain had no image free, twice a frame with frame interpolation.
 std::mutex present_image_mu;
+// ---- RX_VK_SHOT_FINAL=<folder> (a test aid, beside RX_VK_SHOTS, which does not show the Insert menu): the window's own picture, the menu and the
+// overlays on it, as the swapchain image holds it just before the present. A picture is made when the file <folder>/go.txt exists (looked for
+// every 4th present): the file's first word names the picture (letters, digits, - and _), the file is removed, <folder>/<name>.png is written once
+// the frame's GPU work is done (the presenting thread waits for it: a test aid, a few ms). SDR swapchains of 8 bits only (HDR10: said, not written)
+namespace final_shot {
+struct State {
+    VkBuffer buf = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
+    void* map = nullptr;
+    uint64_t bytes = 0;
+    bool armed = false, bgra = false;
+    uint32_t w = 0, h = 0;
+    std::string path;
+};
+State st;
+bool record(VkCommandBuffer cmd, VkImage image, uint32_t w, uint32_t h) {
+    static const char* dir = getenv("RX_VK_SHOT_FINAL");
+    if (!dir || !*dir || !w || !h) return false;
+    static uint64_t seen = 0;
+    if (++seen % 4) return false;
+    const std::string request = std::string(dir) + "/go.txt";
+    FILE* f = fopen(request.c_str(), "rb");
+    if (!f) return false;
+    char label[80] = {};
+    const size_t got = fread(label, 1, sizeof label - 1, f);
+    fclose(f);
+    remove(request.c_str());
+    std::string name;
+    for (size_t i = 0; i < got && ((label[i] >= 'a' && label[i] <= 'z') || (label[i] >= 'A' && label[i] <= 'Z') || (label[i] >= '0' && label[i] <= '9') || label[i] == '-' || label[i] == '_'); i++) name += label[i];
+    if (name.empty()) name = "shot";
+    const VkFormat fmt = dev.swap_format;
+    const bool bgra = fmt == VK_FORMAT_B8G8R8A8_UNORM || fmt == VK_FORMAT_B8G8R8A8_SRGB;
+    if (!bgra && fmt != VK_FORMAT_R8G8B8A8_UNORM && fmt != VK_FORMAT_R8G8B8A8_SRGB) {
+        logf("vk: RX_VK_SHOT_FINAL: the window's images are format %d: not written", (int)fmt);
+        return false;
+    }
+    const uint64_t bytes = (uint64_t)w * h * 4;
+    if (st.bytes != bytes) {
+        if (st.buf) destroy_buffer(st.buf, st.alloc);
+        st = State();
+        if (!create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, st.buf, st.alloc, &st.map)) return st = State(), false;
+        st.bytes = bytes;
+    }
+    image_barrier(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    const VkBufferImageCopy c{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
+    vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, st.buf, 1, &c);
+    image_barrier(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    st.armed = true, st.bgra = bgra, st.w = w, st.h = h, st.path = std::string(dir) + "/" + name + ".png";
+    return true;
+}
+/// After the submit: the copy is done when the frame's fence is; the picture goes to its file
+void write(VkFence fence) {
+    if (!st.armed) return;
+    st.armed = false;
+    if (vkWaitForFences(dev.device, 1, &fence, VK_TRUE, 5000000000ull) != VK_SUCCESS) return;
+    invalidate_mapped(st.alloc, st.bytes);
+    std::vector<uint8_t> px((size_t)st.bytes);
+    memcpy(px.data(), st.map, px.size());
+    for (size_t i = 0; i < px.size(); i += 4) {
+        if (st.bgra) std::swap(px[i], px[i + 2]);
+        px[i + 3] = 255;
+    }
+    if (write_png(st.path.c_str(), px.data(), st.w, st.h)) logf("vk: RX_VK_SHOT_FINAL: wrote %s", st.path.c_str());
+}
+}  // namespace final_shot
+
 void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, bool pq) {
     std::lock_guard lk(present_image_mu);
     static int hdr_was = -1;   // (the Insert menu's HDR, on or off, as the swapchain was made for it; -1: not yet looked at)
@@ -9021,6 +9087,7 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
         }
     }
     menu_record(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height);   // (hookshot) Dear ImGui's overlays, over all of it
+    const bool final_now = final_shot::record(f.cmd, dst, dev.swap_extent.width, dev.swap_extent.height);   // (RX_VK_SHOT_FINAL)
     image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     if (blit_ts_pool) vkCmdWriteTimestamp2(f.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, blit_ts_pool, 2 * log_slot + 1);
     vkEndCommandBuffer(f.cmd);
@@ -9069,6 +9136,7 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
         if (logged++ < 8) logf("vk: the present's blit submit failed (VkResult %d): this frame is not shown", (int)blit_res);
         return;
     }
+    if (final_now) final_shot::write(f.done);
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.pNext = reflex_present_id(nullptr);   // (NVIDIA Reflex: the frame's present id, and its present's markers)
     pi.waitSemaphoreCount = 1;

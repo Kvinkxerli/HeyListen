@@ -161,6 +161,10 @@ case-sensitive, and an unknown one is ignored.
 | Switch | What it does |
 |---|---|
 | `RX_VK_SHOTS=<dir>` | A PNG every `RX_VK_SHOT_EVERY` presents (300) as `vk_<present>.png`, at `RX_VK_SHOT_W` x `RX_VK_SHOT_H` (1280x720) |
+| `RX_VK_SHOT_FINAL=<folder>` | The window's own picture WITH the Insert menu and the overlays on it (`RX_VK_SHOTS` does not show them): a PNG `<folder>/<name>.png` each time the file `<folder>/go.txt` appears (its first word is the name; the game removes it). 8-bit SDR windows only |
+| `RX_VK_MENU_SCRIPT=<s>:<key>,...` | Timed menu keys for test runs (`INS UP DOWN LEFT RIGHT ESC ENTER DEL BACK TABL TABR PGUP PGDN`); for the Mods tab also `SHOT` (a picture through `RX_VK_SHOT_FINAL`), `T<letters>` (a word typed into the search field), `NETD` / `NETU` (create / remove the file `down` beside the pictures, which the proof server reads as "the service is down") |
+| `HL_MODMGR_PYTHON`, `HL_MODMGR_SCRIPT` | Developer switches: the Python and the mod manager's `mods.py` the Mods tab starts, both or neither (a player's game finds them beside the HeyListen Builder that built it: `hookshot_version.txt`'s `builder=` line; on Linux `<builder> --modmgr`) |
+| `HL_MODMGR_ARGS=<words>` | Developer switch: more arguments for every call of the mod manager, split at spaces, e.g. `--gb-api http://127.0.0.1:<port>/apiv11 --gb-host 127.0.0.1:<port>` for `tests/modmenu_proof_server.py` (a GameBanana look-alike: no internet) |
 | `RX_VK_FLASH=1` | The flash detector, with `RX_VK_SHOTS` and `RX_VK_SHOT_EVERY=1`: writes the frames around a flash and dumps the next one |
 | `RX_VK_FRAMELOG=<file>` | Every frame shown, at 320x180, while `<file>.go` exists; `python -I scripts/framelog.py <file>` finds the flashes |
 | `RX_VK_DUMP=<present>[+<count>][,...]` | Every step of the frame after that present as PNGs, in `dump_<present>` under `RX_VK_DUMP_DIR` (or `RX_VK_SHOTS`, or the current folder); `RX_VK_DUMP_STEPS=<lo>-<hi>` and `RX_VK_DUMP_PROGS=<key>,...` narrow it. An RGB10A2 image is HDR10's PQ codes: logged in nits, Rec. 2020, and its PNG is an SDR preview of the light (`RX_VK_DUMP_PQ=0`: the code values as they are) |
