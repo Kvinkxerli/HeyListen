@@ -177,7 +177,7 @@ HOST_EXPORTS = ("hos_posix_*", "hos_jt_mark_ext",
                 "hos_mem_tag", "hos_mem_untag", "hos_gp_hold", "hos_gp_dropped_in", "hos_pool_trap_release", "hos_noaccess_import",
                 "hos_noaccess_unimport", "hos_mirror_held", "hos_drop_spill_bytes", "hos_hostsplit_totals", "hos_ledger_pages")
 HOST_LIBS = ["-lpthread", "-ldl", "-lm"] if LINUX else \
-    ["-lwinhttp", "-luser32", "-lwinmm", "-ladvapi32", "-lole32", "-lshell32", "-lgdi32", "-ldbghelp"]
+    ["-lwinhttp", "-lws2_32", "-luser32", "-lwinmm", "-ladvapi32", "-lole32", "-lshell32", "-lgdi32", "-ldbghelp"]
 GPU = os.path.join(kit.HERE, "..", "gpu")
 # (HeyListen) the native engine (engine/native, C++20: docs/native-engine): its own headers and the standard library only;
 # host/hl_host.c and one host/hl_<module>.c a module are the OS layer's side of it

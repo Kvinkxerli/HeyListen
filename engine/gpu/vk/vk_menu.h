@@ -92,6 +92,8 @@ struct Options {
     int first_person = 0;   // the view from Link's eyes, his head hidden (host/hos_main.c; HL_OPT_FIRST_PERSON)
     int skip_title = 0;   // (longshot) start with the most recent save, pressing through the title and its file list (host/oot_autoload.c); read at the start
     int discord = 1;   // (hookshot) the Discord status (host/discord_rpc.c): 1 on, shown while a Discord client runs on this PC
+    int multiplayer = 0;   // (heylisten) "Multiplayer (experimental)" (host/hl_coop.c): 0 off (the default), 1 host, 2 join; saved as multiplayer=, read once at the start
+    int multiplayer_port = 0;   // the UDP port: 47500 + this (0..9); saved as multiplayer_port=
     int update_check = 1;   // (heylisten) "Check for updates" (host/hos_update.c): 1 the offer at the start (the default), 0 off; saved as update_check=
     int send_perf = 0;    // (heylisten) "Send performance statistics" (gpu/vk/perf_report.cpp): 0 off (the default), 1 on; saved as send_performance_stats=
     int send_crash = 0;   // (heylisten) "Send crash reports automatically" (host/hos_crash_dialog.c): 0 off, the crash window asks (the default), 1 on; send_crash_reports=

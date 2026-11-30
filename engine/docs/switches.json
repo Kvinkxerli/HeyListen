@@ -2,7 +2,7 @@
  "schema": 1,
  "generated_by": "engine/scripts/list_switches.py",
  "scope": "C, C++ and headers under engine/ (engine/tests and vendored trees other than a64-kit excluded) and the Python the builder, the lifter and the scripts run: getenv, std::getenv, _wgetenv, the code's own env helpers and table-driven reads, and os.environ.",
- "count": 1613,
+ "count": 1636,
  "switches": [
   {
    "name": "A64_",
@@ -1002,6 +1002,484 @@
    "use": null
   },
   {
+   "name": "HL_COOP_BASIS_AT",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 885
+    }
+   ],
+   "default": "off (unset)",
+   "values": "on or off (0, false, off, no and empty are off); the description names `1`, `2`",
+   "explanation": "HL_COOP_TURN=2: the figure's facing through the actor's own basis (three vectors of three floats; the mapper reads it at actor+816 / 828 / 840: HL_COOP_BASIS_AT=<hex offset> moves it, HL_COOP_BASIS_T=1 writes the transpose); the value read back before the next write says whether something else writes it each frame (counted in P.basis_over, \"overwritten\" in the tick line).",
+   "comment": "HL_COOP_TURN=2: the figure's facing through the actor's own basis (three vectors of three floats; the mapper reads it at actor+816 / 828 / 840: HL_COOP_BASIS_AT=<hex offset> moves it, HL_COOP_BASIS_T=1 writes the transpose); the value read back before the next write says whether something else writes it each frame (counted in P.basis_over, \"overwritten\" in the tick line).",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_BASIS_T",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 886
+    }
+   ],
+   "default": "off (unset)",
+   "values": "on or off (0, false, off, no and empty are off); the description names `2`, `1`",
+   "explanation": "HL_COOP_TURN=2: the figure's facing through the actor's own basis (three vectors of three floats; the mapper reads it at actor+816 / 828 / 840: HL_COOP_BASIS_AT=<hex offset> moves it, HL_COOP_BASIS_T=1 writes the transpose); the value read back before the next write says whether something else writes it each frame (counted in P.basis_over, \"overwritten\" in the tick line).",
+   "comment": "HL_COOP_TURN=2: the figure's facing through the actor's own basis (three vectors of three floats; the mapper reads it at actor+816 / 828 / 840: HL_COOP_BASIS_AT=<hex offset> moves it, HL_COOP_BASIS_T=1 writes the transpose); the value read back before the next write says whether something else writes it each frame (counted in P.basis_over, \"overwritten\" in the tick line).",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_BODY_HOPS",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 284
+    }
+   ],
+   "default": "unset",
+   "values": "text",
+   "explanation": "(HL_COOP_BODY_HOPS=a,b,c,d,e,f in hex tries another walk without a build).",
+   "comment": "(HL_COOP_BODY_HOPS=a,b,c,d,e,f in hex tries another walk without a build).",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_CHAIN",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 879
+    }
+   ],
+   "default": "unset",
+   "values": "text",
+   "explanation": "HL_COOP_CHAIN=<index>,<link0>,<link1> in hex: the walk's slots, for a game version that moved them.",
+   "comment": "HL_COOP_CHAIN=<index>,<link0>,<link1> in hex: the walk's slots, for a game version that moved them.",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_DUMP",
+   "area": "native",
+   "group": "Native engine diagnostics",
+   "audience": "diagnostic",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 887
+    }
+   ],
+   "default": "off (unset)",
+   "values": "on or off (0, false, off, no and empty are off); the description names `1`, `3`",
+   "explanation": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "comment": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_GAIN",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 894
+    }
+   ],
+   "default": "off (unset)",
+   "values": "on or off (0, false, off, no and empty are off); the description names `3`, `1`",
+   "explanation": "HL_COOP_TURN=3: the facing through the body's angular velocity, the way the game turns a controller body: f_804f47b0 (body, out vec3, target quaternion) or f_8014aad0 (quaternion, out, body) COMPUTE the angular velocity that reaches the target in one step, f_8014b790 (body, pointer to a vec3) applies it. HL_COOP_QUAT=1 the second order, 2 the first (default), 5 no computing: omega = HL_COOP_GAIN (default 20) times the yaw error. The omega and the yaw read back from actor+0x328 are logged for the first frames; the flags at body+112 of the player's body and the puppet's are logged once.",
+   "comment": "HL_COOP_TURN=3: the facing through the body's angular velocity, the way the game turns a controller body: f_804f47b0 (body, out vec3, target quaternion) or f_8014aad0 (quaternion, out, body) COMPUTE the angular velocity that reaches the target in one step, f_8014b790 (body, pointer to a vec3) applies it. HL_COOP_QUAT=1 the second order, 2 the first (default), 5 no computing: omega = HL_COOP_GAIN (default 20) times the yaw error. The omega and the yaw read back from actor+0x328 are logged for the first frames; the flags at body+112 of the player's body and the puppet's are logged once.",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_HOST",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 849
+    },
+    {
+     "path": "host/hl_coop.c",
+     "line": 856
+    }
+   ],
+   "default": "unset",
+   "values": "text",
+   "explanation": "A session (HL_COOP_HOST / HL_COOP_JOIN): the puppet is the other player, not a shadow.",
+   "comment": "A session (HL_COOP_HOST / HL_COOP_JOIN): the puppet is the other player, not a shadow.",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_JOIN",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 849
+    },
+    {
+     "path": "host/hl_coop.c",
+     "line": 856
+    }
+   ],
+   "default": "unset",
+   "values": "text",
+   "explanation": "A session (HL_COOP_HOST / HL_COOP_JOIN): the puppet is the other player, not a shadow.",
+   "comment": "A session (HL_COOP_HOST / HL_COOP_JOIN): the puppet is the other player, not a shadow.",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_MAXW",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 893
+    }
+   ],
+   "default": "off (unset)",
+   "values": "on or off (0, false, off, no and empty are off)",
+   "explanation": "The yaw the figure is turned to: the remote's, moved toward at a bounded rate (HL_COOP_MAXW rad/s) the game's malloc block: create argument, name, handle slot, AS request, AS names.",
+   "comment": "The yaw the figure is turned to: the remote's, moved toward at a bounded rate (HL_COOP_MAXW rad/s) the game's malloc block: create argument, name, handle slot, AS request, AS names.",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_PASS",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 856
+    }
+   ],
+   "default": "unset",
+   "values": "text (`1`, `3` named)",
+   "explanation": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "comment": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_PUPPET_ACTOR",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 899
+    }
+   ],
+   "default": "unset",
+   "values": "text",
+   "explanation": "undocumented: host/hl_coop.c:899 reads it as a text value: `const char *n = getenv(\"HL_COOP_PUPPET_ACTOR\");`. No comment in the source says what it changes.",
+   "comment": null,
+   "documented_in": null,
+   "source": "undocumented",
+   "documented": false,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_PUPPET_DIR",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 882
+    }
+   ],
+   "default": "unset",
+   "values": "a path (text)",
+   "explanation": "(The other player's own place) beside the player along his own right: the rotation's first row (the layout reads as rows) scaled by the offset (HL_COOP_PUPPET_DIR=ahead: along the third row, in front or behind).",
+   "comment": "(The other player's own place) beside the player along his own right: the rotation's first row (the layout reads as rows) scaled by the offset (HL_COOP_PUPPET_DIR=ahead: along the third row, in front or behind).",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In the process environment (or in a file named by `HOS_ENV_FILE`); `hookshot_env.txt` refuses this one.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_PUPPET_FACE",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 897
+    }
+   ],
+   "default": "unset",
+   "values": "text (`1`, `3` named)",
+   "explanation": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "comment": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_PUPPET_FIX",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 895
+    }
+   ],
+   "default": "off (unset)",
+   "values": "on or off (0, false, off, no and empty are off); the description names `1`",
+   "explanation": "(HL_COOP_PUPPET_FIX=1: stays where it first stood, so the player can walk into it) (what its body does: where the engine left it since our last write, and how near the player came).",
+   "comment": "(HL_COOP_PUPPET_FIX=1: stays where it first stood, so the player can walk into it) (what its body does: where the engine left it since our last write, and how near the player came).",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_PUPPET_OFFSET",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 904
+    }
+   ],
+   "default": "unset",
+   "values": "text (`1`, `3` named)",
+   "explanation": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "comment": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_PUPPET_POSE",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 902
+    }
+   ],
+   "default": "unset",
+   "values": "text (`1`, `3` named)",
+   "explanation": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "comment": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_PUPPET_TEST",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 849
+    },
+    {
+     "path": "host/hl_coop.c",
+     "line": 855
+    }
+   ],
+   "default": "unset",
+   "values": "text (`1` named)",
+   "explanation": "(HeyListen) Co-op, step A: ONE extra figure standing beside the player, made, placed every frame and deleted by this file through the call bridge (host/hl_guest.h). Off unless HL_COOP_PUPPET_TEST=1: nothing is registered, no game memory is read, the lifted head of f_802eabd0 costs its one test (hl_wrap_active). The frame site: a wrap (host/hl_wrap.c) AFTER the delegate runner f_802eabd0 (the calc step's list of module frames: it runs once a frame on the game's calc thread; the module system frame f_80706be0 has a step hook already).",
+   "comment": "(HeyListen) Co-op, step A: ONE extra figure standing beside the player, made, placed every frame and deleted by this file through the call bridge (host/hl_guest.h). Off unless HL_COOP_PUPPET_TEST=1: nothing is registered, no game memory is read, the lifted head of f_802eabd0 costs its one test (hl_wrap_active). The frame site: a wrap (host/hl_wrap.c) AFTER the delegate runner f_802eabd0 (the calc step's list of module frames: it runs once a frame on the game's calc thread; the module system frame f_80706be0 has a step hook already).",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_QUAT",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 892
+    }
+   ],
+   "default": "off (unset)",
+   "values": "on or off (0, false, off, no and empty are off); the description names `1`, `2`, `5`, `3`",
+   "explanation": "HL_COOP_TURN=3: the facing through the body's angular velocity, the way the game turns a controller body: f_804f47b0 (body, out vec3, target quaternion) or f_8014aad0 (quaternion, out, body) COMPUTE the angular velocity that reaches the target in one step, f_8014b790 (body, pointer to a vec3) applies it. HL_COOP_QUAT=1 the second order, 2 the first (default), 5 no computing: omega = HL_COOP_GAIN (default 20) times the yaw error. The omega and the yaw read back from actor+0x328 are logged for the first frames; the flags at body+112 of the player's body and the puppet's are logged once.",
+   "comment": "HL_COOP_TURN=3: the facing through the body's angular velocity, the way the game turns a controller body: f_804f47b0 (body, out vec3, target quaternion) or f_8014aad0 (quaternion, out, body) COMPUTE the angular velocity that reaches the target in one step, f_8014b790 (body, pointer to a vec3) applies it. HL_COOP_QUAT=1 the second order, 2 the first (default), 5 no computing: omega = HL_COOP_GAIN (default 20) times the yaw error. The omega and the yaw read back from actor+0x328 are logged for the first frames; the flags at body+112 of the player's body and the puppet's are logged once.",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_SPIN",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 888
+    }
+   ],
+   "default": "off (unset)",
+   "values": "on or off (0, false, off, no and empty are off); the description names `1`",
+   "explanation": "(The same turn read the other way: the rows) (turned round: faces the camera behind the player) HL_COOP_SPIN=1 (a test): the target yaw turns a little each frame, to see in pictures whether the figure turns.",
+   "comment": "(The same turn read the other way: the rows) (turned round: faces the camera behind the player) HL_COOP_SPIN=1 (a test): the target yaw turns a little each frame, to see in pictures whether the figure turns.",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_TRACE",
+   "area": "native",
+   "group": "Hooks and tracing",
+   "audience": "diagnostic",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 889
+    },
+    {
+     "path": "host/hl_coop.c",
+     "line": 890
+    }
+   ],
+   "default": "0",
+   "values": "a whole number (`1`, `3` in the description)",
+   "explanation": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "comment": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_TURN",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 883
+    }
+   ],
+   "default": "unset",
+   "values": "text (`3`, `1` named)",
+   "explanation": "HL_COOP_TURN=3: the facing through the body's angular velocity, the way the game turns a controller body: f_804f47b0 (body, out vec3, target quaternion) or f_8014aad0 (quaternion, out, body) COMPUTE the angular velocity that reaches the target in one step, f_8014b790 (body, pointer to a vec3) applies it. HL_COOP_QUAT=1 the second order, 2 the first (default), 5 no computing: omega = HL_COOP_GAIN (default 20) times the yaw error. The omega and the yaw read back from actor+0x328 are logged for the first frames; the flags at body+112 of the player's body and the puppet's are logged once.",
+   "comment": "HL_COOP_TURN=3: the facing through the body's angular velocity, the way the game turns a controller body: f_804f47b0 (body, out vec3, target quaternion) or f_8014aad0 (quaternion, out, body) COMPUTE the angular velocity that reaches the target in one step, f_8014b790 (body, pointer to a vec3) applies it. HL_COOP_QUAT=1 the second order, 2 the first (default), 5 no computing: omega = HL_COOP_GAIN (default 20) times the yaw error. The omega and the yaw read back from actor+0x328 are logged for the first frames; the flags at body+112 of the player's body and the puppet's are logged once.",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_COOP_TURN_SIGN",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_coop.c",
+     "line": 891
+    }
+   ],
+   "default": "off (unset)",
+   "values": "on or off (0, false, off, no and empty are off); the description names `1`, `3`",
+   "explanation": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "comment": "HL_COOP_PUPPET_ACTOR=<actor name> what is created (default Animal_Cow_LinkHouse: the placement proof on an actor the game has; the Link puppet pack's actor name goes here, see nx2/puppet_pack.py) HL_COOP_PUPPET_POSE=none|shadow shadow: the player's own AS command (slot 0: name, frame, rate) copied to the figure 30 frames late HL_COOP_PUPPET_OFFSET=<metres> how far beside the player (default 2) HL_COOP_PUPPET_DIR=ahead (the test puppet along the player's third basis row: ahead or behind, by the offset's sign) HL_COOP_MAXW=<rad/s> (the most a remote figure turns a second toward the received yaw, default 6) HL_COOP_TRACE=1|2 (logs the wall-clock ms and place of the local player and of the shown remote every frame: a test of the delay; 2 adds the newest state, its speed, the prediction and the place read back from the figure) HL_COOP_TURN=3 (the body's next rotation from a quaternion of the ...",
+   "documented_in": null,
+   "source": "comment at host/hl_coop.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
    "name": "HL_DISPATCH",
    "area": "native",
    "group": "Native engine",
@@ -1177,7 +1655,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 1937
+     "line": 1930
     }
    ],
    "default": "unset",
@@ -1198,7 +1676,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 1573
+     "line": 1566
     }
    ],
    "default": "unset",
@@ -1634,11 +2112,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2726
+     "line": 2742
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2730
+     "line": 2746
     }
    ],
    "default": "off (unset)",
@@ -1659,7 +2137,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2722
+     "line": 2738
     }
    ],
    "default": "0 (unset)",
@@ -1680,7 +2158,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2711
+     "line": 2727
     }
    ],
    "default": "unset",
@@ -2381,7 +2859,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 608
+     "line": 609
     }
    ],
    "default": "unset",
@@ -2402,7 +2880,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 729
+     "line": 730
     }
    ],
    "default": "off (unset)",
@@ -3919,6 +4397,27 @@
    "use": null
   },
   {
+   "name": "HL_WRAP_TEST",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_wrap.c",
+     "line": 108
+    }
+   ],
+   "default": "unset",
+   "values": "text (`1` named)",
+   "explanation": "HL_WRAP_TEST=1 (off by default): the function-wrap proof. Wraps f_800219e0, a getter the game calls all the time, with a callback pair that counts the calls and checks the result against its own read of the same word; the log shows \"wrap test:\" lines. A development switch: it changes nothing the game computes.",
+   "comment": "HL_WRAP_TEST=1 (off by default): the function-wrap proof. Wraps f_800219e0, a getter the game calls all the time, with a callback pair that counts the calls and checks the result against its own read of the same word; the log shows \"wrap test:\" lines. A development switch: it changes nothing the game computes.",
+   "documented_in": null,
+   "source": "comment at host/hl_wrap.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
    "name": "HL_XINPUT_SDL_FIRST",
    "area": "native",
    "group": "Native engine",
@@ -3959,7 +4458,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 391
+     "line": 392
     },
     {
      "path": "host/hos_update.c",
@@ -4562,7 +5061,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2028
+     "line": 2021
     }
    ],
    "default": "unset",
@@ -5037,7 +5536,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2353
+     "line": 2346
     }
    ],
    "default": "unset",
@@ -5587,7 +6086,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     },
     {
      "path": "host/nn_os_sync.c",
@@ -5633,7 +6132,7 @@
    "files": [
     {
      "path": "host/hos_mem.c",
-     "line": 234
+     "line": 246
     }
    ],
    "default": "off (unset)",
@@ -5700,7 +6199,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 2182
+     "line": 2175
     }
    ],
    "default": "off (unset)",
@@ -5721,7 +6220,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2906
+     "line": 2922
     }
    ],
    "default": "0 (unset)",
@@ -5742,7 +6241,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 676
+     "line": 677
     }
    ],
    "default": "unset",
@@ -5805,7 +6304,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2377
+     "line": 2370
     }
    ],
    "default": "unset",
@@ -5868,11 +6367,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2915
+     "line": 2931
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2923
+     "line": 2939
     },
     {
      "path": "host/nn_vi.c",
@@ -5947,11 +6446,11 @@
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2915
+     "line": 2931
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2923
+     "line": 2939
     },
     {
      "path": "host/nn_vi.c",
@@ -6295,7 +6794,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 3017
+     "line": 3033
     },
     {
      "path": "host/display.c",
@@ -6429,7 +6928,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 204
+     "line": 205
     }
    ],
    "default": "unset",
@@ -6575,15 +7074,15 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 2066
+     "line": 2059
     },
     {
      "path": "host/hos_main.c",
-     "line": 2104
+     "line": 2097
     },
     {
      "path": "host/hos_main.c",
-     "line": 2137
+     "line": 2130
     },
     {
      "path": "host/mkw_glue.c",
@@ -6950,7 +7449,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 3168
+     "line": 3184
     },
     {
      "path": "host/nn_hid.c",
@@ -7143,12 +7642,12 @@
    "files": [
     {
      "path": "host/hos_mem.c",
-     "line": 150
+     "line": 162
     }
    ],
    "default": "off (unset)",
    "values": "on or off (0, false, off, no and empty are off)",
-   "explanation": "undocumented: host/hos_mem.c:150 (in `discard_pages()`) reads it as an on/off switch: `if (keep < 0) keep = getenv(\"HOS_KEEP_FREED_PAGES\") != NULL;`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_mem.c:162 (in `discard_pages()`) reads it as an on/off switch: `if (keep < 0) keep = getenv(\"HOS_KEEP_FREED_PAGES\") != NULL;`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -7214,7 +7713,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 175
+     "line": 176
     }
    ],
    "default": "unset",
@@ -7386,7 +7885,7 @@
    "files": [
     {
      "path": "host/hos_mem.c",
-     "line": 404
+     "line": 416
     }
    ],
    "default": "unset",
@@ -7407,7 +7906,7 @@
    "files": [
     {
      "path": "host/hos_mem.c",
-     "line": 415
+     "line": 427
     }
    ],
    "default": "off (unset)",
@@ -7491,12 +7990,12 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 750
+     "line": 751
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_main.c:750 (in `submit_thread_at_start()`) reads it as a text value: `const char *user = hos_submit_thread_user_value(mesa, getenv(HOS_SUBMIT_THREAD_MARK));`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_main.c:751 (in `submit_thread_at_start()`) reads it as a text value: `const char *user = hos_submit_thread_user_value(mesa, getenv(HOS_SUBMIT_THREAD_MARK));`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -8060,7 +8559,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 258
+     "line": 259
     }
    ],
    "default": "off (unset)",
@@ -8589,7 +9088,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2799
+     "line": 2815
     }
    ],
    "default": "unset",
@@ -8610,11 +9109,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2802
+     "line": 2818
     },
     {
      "path": "host/hos_main.c",
-     "line": 2174
+     "line": 2167
     }
    ],
    "default": "unset",
@@ -8635,12 +9134,12 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 1208
+     "line": 1209
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_main.c:1208 (in `oot_teleport()`) reads it as a text value: `const char *event_env = getenv(\"HOS_OOT_TELEPORT_EVENT\");`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_main.c:1209 (in `oot_teleport()`) reads it as a text value: `const char *event_env = getenv(\"HOS_OOT_TELEPORT_EVENT\");`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -8656,12 +9155,12 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 1210
+     "line": 1211
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_main.c:1210 (in `oot_teleport()`) reads it as a text value: `const char *starter_env = getenv(\"HOS_OOT_TELEPORT_STARTER\");`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_main.c:1211 (in `oot_teleport()`) reads it as a text value: `const char *starter_env = getenv(\"HOS_OOT_TELEPORT_STARTER\");`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -8719,7 +9218,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2907
+     "line": 2923
     },
     {
      "path": "host/nn_applet.c",
@@ -8744,7 +9243,7 @@
    "files": [
     {
      "path": "host/hos_mem.c",
-     "line": 458
+     "line": 470
     }
    ],
    "default": "off (unset)",
@@ -9025,12 +9524,12 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 87
+     "line": 88
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_main.c:87 (in `no_power_throttling()`) reads it as a text value: `const char *e = getenv(\"HOS_POWER_THROTTLING\");`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_main.c:88 (in `no_power_throttling()`) reads it as a text value: `const char *e = getenv(\"HOS_POWER_THROTTLING\");`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -9067,7 +9566,7 @@
    "files": [
     {
      "path": "host/hos_mem.c",
-     "line": 299
+     "line": 311
     }
    ],
    "default": "unset",
@@ -9268,7 +9767,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2905
+     "line": 2921
     }
    ],
    "default": "0 (unset)",
@@ -9331,7 +9830,7 @@
    "files": [
     {
      "path": "host/hos_mem.c",
-     "line": 191
+     "line": 203
     }
    ],
    "default": "unset",
@@ -9398,7 +9897,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2190
+     "line": 2183
     }
    ],
    "default": "unset",
@@ -9465,7 +9964,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2100
+     "line": 2093
     }
    ],
    "default": "unset",
@@ -9645,7 +10144,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2376
+     "line": 2369
     }
    ],
    "default": "off (unset)",
@@ -9754,7 +10253,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     },
     {
      "path": "host/hos_thread.c",
@@ -10110,7 +10609,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 254
+     "line": 255
     }
    ],
    "default": "unset",
@@ -10131,7 +10630,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     },
     {
      "path": "host/hos_thread.c",
@@ -10244,7 +10743,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2307
+     "line": 2300
     }
    ],
    "default": "off (unset)",
@@ -10986,7 +11485,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 106
+     "line": 107
     },
     {
      "path": "host/ws_floor.h",
@@ -11032,7 +11531,7 @@
    "files": [
     {
      "path": "host/hos_mem.c",
-     "line": 475
+     "line": 487
     }
    ],
    "default": "off (unset)",
@@ -11182,12 +11681,12 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 749
+     "line": 750
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_main.c:749 (in `submit_thread_at_start()`) reads it as a text value: `const char *mesa = getenv(\"MESA_VK_ENABLE_SUBMIT_THREAD\");`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_main.c:750 (in `submit_thread_at_start()`) reads it as a text value: `const char *mesa = getenv(\"MESA_VK_ENABLE_SUBMIT_THREAD\");`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -11354,7 +11853,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 787
+     "line": 788
     }
    ],
    "default": "unset",
@@ -17968,7 +18467,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -18978,7 +19477,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     },
     {
      "path": "host/rx_backend.c",
@@ -19979,7 +20478,7 @@
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2898
+     "line": 2914
     }
    ],
    "default": "unset",
@@ -20272,7 +20771,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -21317,7 +21816,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -21392,11 +21891,11 @@
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 541
+     "line": 547
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 571
+     "line": 577
     }
    ],
    "default": "off (unset)",
@@ -21606,7 +22105,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2668
+     "line": 2684
     }
    ],
    "default": "unset",
@@ -21983,7 +22482,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2892
+     "line": 2908
     }
    ],
    "default": "0 (unset)",
@@ -22708,7 +23207,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 790
+     "line": 791
     }
    ],
    "default": "unset",
@@ -22888,7 +23387,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2894
+     "line": 2910
     }
    ],
    "default": "unset",
@@ -23114,11 +23613,11 @@
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 541
+     "line": 547
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 571
+     "line": 577
     }
    ],
    "default": "off (unset)",
@@ -24912,7 +25411,7 @@
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2886
+     "line": 2902
     }
    ],
    "default": "2",
@@ -25126,7 +25625,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 3225
+     "line": 3241
     }
    ],
    "default": "unset",
@@ -25906,7 +26405,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -26295,7 +26794,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 228
+     "line": 229
     }
    ],
    "default": "unset",
@@ -27342,7 +27841,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -27828,7 +28327,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 730
+     "line": 731
     },
     {
      "path": "host/nvn_native.c",
@@ -27878,7 +28377,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2893
+     "line": 2909
     }
    ],
    "default": "0 (unset)",
@@ -29735,7 +30234,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 756
+     "line": 757
     },
     {
      "path": "host/hos_submit_thread.h",
@@ -30083,7 +30582,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -30414,7 +30913,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2900
+     "line": 2916
     }
    ],
    "default": "0 (unset)",
@@ -30812,7 +31311,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -30879,7 +31378,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -30967,7 +31466,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -31139,11 +31638,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 3241
+     "line": 3257
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 3246
+     "line": 3262
     },
     {
      "path": "gpu/vk/vk_replay.cpp",
@@ -31885,7 +32384,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -32930,11 +33429,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2774
+     "line": 2790
     },
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2899
+     "line": 2915
     }
    ],
    "default": "unset",
@@ -32976,7 +33475,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2773
+     "line": 2789
     }
    ],
    "default": "off (unset)",
@@ -33482,7 +33981,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 3197
+     "line": 3213
     }
    ],
    "default": "unset",
@@ -33650,7 +34149,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_menu.cpp",
-     "line": 2902
+     "line": 2918
     }
    ],
    "default": "0 (unset)",
@@ -33696,7 +34195,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 657
+     "line": 658
     }
    ],
    "default": "unset",
@@ -33721,7 +34220,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 657
+     "line": 658
     }
    ],
    "default": "unset",
@@ -34801,7 +35300,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 548
+     "line": 549
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -35558,7 +36057,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 391
+     "line": 392
     },
     {
      "path": "host/hos_update.c",
@@ -35633,16 +36132,16 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 614
+     "line": 615
     },
     {
      "path": "host/hos_main.c",
-     "line": 615
+     "line": 616
     }
    ],
    "default": "unset",
    "values": "a path (text)",
-   "explanation": "undocumented: host/hos_main.c:614 (in `nv_cache_env()`) reads it as a path: `if (getenv(\"__GL_SHADER_DISK_CACHE_PATH\")) {`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_main.c:615 (in `nv_cache_env()`) reads it as a path: `if (getenv(\"__GL_SHADER_DISK_CACHE_PATH\")) {`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -35658,7 +36157,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 634
+     "line": 635
     }
    ],
    "default": "unset",
@@ -35679,12 +36178,12 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 638
+     "line": 639
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_main.c:638 (in `nv_cache_env()`) reads it as a text value: `if (!getenv(\"__GL_SHADER_DISK_CACHE_SKIP_CLEANUP\")) {`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_main.c:639 (in `nv_cache_env()`) reads it as a text value: `if (!getenv(\"__GL_SHADER_DISK_CACHE_SKIP_CLEANUP\")) {`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",

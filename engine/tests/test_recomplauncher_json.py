@@ -47,7 +47,7 @@ def menu_rows():
     renamed = {  # (rows whose key is not their name)
         "Output resolution": "output_res", "Render resolution": "resolution", "Window scaling filter": "upscaling", "Upscaler": "dlss",
         "Send performance statistics": "send_performance_stats", "Send crash reports automatically": "send_crash_reports",
-        "Check for updates": "update_check", "V-Sync": "vsync", "V-Sync mode": "vsync_mode",
+        "Check for updates": "update_check", "Multiplayer (experimental)": "multiplayer", "Multiplayer port": "multiplayer_port", "V-Sync": "vsync", "V-Sync mode": "vsync_mode",
         "VRR (G-Sync / FreeSync)": "vrr",
         "DLAA before the bloom": "dlss_pre_bloom"}
     for key in re.findall(r'return "([a-z_0-9]+)";', ini_key):

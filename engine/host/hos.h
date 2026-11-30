@@ -92,6 +92,7 @@ void hos_keep_reuse(uint64_t lo, uint64_t hi);
 void hos_keep_discard(uint64_t addr, uint64_t size);
 int hos_jt_name_of_tid(unsigned long tid, char *out, int n);
 int hos_mem_tag_name(uint64_t addr, char *out, int n);
+int hos_mem_region(uint64_t addr, uint64_t size);   /* (hos_mem.c: inside one address region) */
 /* (hl_drop.c, HL_MEM_DROP) the drop module: started after the memory module; told of decodes, of guest memory handed to
    the kernel (hos_commit) and of the back end's imports */
 void hl_drop_init(void);

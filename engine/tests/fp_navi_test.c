@@ -61,6 +61,14 @@ static volatile float fp_link[3];
 static const char *const kNaviWings[] = {"Mt_Wings"};
 static volatile uint64_t fp_navi_vt, fp_navi_found;
 
+/* (the call bridge the guest call is made on: host/hl_guest.h, tested alone by tests/hl_guest_test.c; its memory is not used here)
+   but its macros must exist) */
+static unsigned char fp_bridge_mem[16];   /* (never read or written here: hl_game_ok below answers no; a real address, because GCC refuses
+                                             a null pointer handed to memcpy even on a path that is never taken) */
+#define A64_PTR(a) ((void *)fp_bridge_mem)
+#define A64_MARK(a, n) ((void)0)
+static int hos_mem_region(uint64_t a, uint64_t n) { (void)a; (void)n; return 0; }
+#include "hl_guest.h"
 #include "fp_navi_cut.inc"
 
 static void w64(uint64_t a, uint64_t v) { memcpy(at(a, 8), &v, 8); }

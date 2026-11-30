@@ -35,7 +35,7 @@ def main():
         temp = Path(tmp)
         (temp / "fp_navi_cut.inc").write_text(cut, encoding="utf-8")
         exe = temp / "fp_navi_test"
-        cmd = [a.cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(temp), str(ROOT / "tests/fp_navi_test.c"),
+        cmd = [a.cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(temp), "-I", str(ROOT / "host"), str(ROOT / "tests/fp_navi_test.c"),
                *(["-lm"] if sys.platform != "win32" else []), "-o", str(exe)]
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300)
         assert r.returncode == 0, r.stdout

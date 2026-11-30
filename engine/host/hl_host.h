@@ -93,6 +93,13 @@ void hl_answer(uint64_t guest, A64Fn fn, HlOn on, const char *what);
     __attribute__((constructor)) static void hl_naviturn_decl_##addr(void) { hl_gate_declared(0x##addr##ULL); } \
     extern const int hl_naviturn_hook_##addr
 
+/* HL_WRAP_HOOK(800219e0, "<hash>[,<hash>]"): a lift hook (nx2/hl_gates.py) that lets host code run before and after the WHOLE function:
+   at its head, when a module registered for the address (host/hl_wrap.h, hl_wrap_register), the function runs between
+   hl_wrap_enter and hl_wrap_leave. Unregistered: one load and a branch. Nothing in C. */
+#define HL_WRAP_HOOK(addr, hash) \
+    __attribute__((constructor)) static void hl_wrap_decl_##addr(void) { hl_gate_declared(0x##addr##ULL); } \
+    extern const int hl_wrap_hook_##addr
+
 /* HL_HEAP_HOOK(804566e0, "<hash>"): a lift hook (nx2/hl_gates.py) around f_804566e0's four allocations that are not checked
    (two CPU buffers, two GPU-memory calls): a failed one is tried again in the heap's parents (host/hl_heap_retry.c). Both
    pairs of lines or none. Nothing in C. */

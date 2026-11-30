@@ -71,6 +71,18 @@ int hos_regions_above(uint64_t from, uint64_t (*out)[2], int max) {
     return n;
 }
 
+/* 1 when [addr, addr+size) lies inside one address region the OS layer handed out (the heap, main and the system region are
+   not in this list: host/hl_guest.h tests those itself) */
+int hos_mem_region(uint64_t addr, uint64_t size) {
+    int found = 0;
+    if (!size || addr + size < addr) return 0;
+    LOCK();
+    for (int i = 0; i < nregions && !found; i++)
+        found = addr >= regions[i].addr && addr + size <= regions[i].addr + regions[i].size;
+    UNLOCK();
+    return found;
+}
+
 uint64_t hos_sys_alloc(uint64_t size, uint64_t align) {
     LOCK();
     uint64_t a = (sys_next + align - 1) & ~(align - 1);

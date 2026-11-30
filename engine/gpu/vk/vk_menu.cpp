@@ -518,6 +518,12 @@ const char* hn_hud_layout(int v, int variant) {
     if (variant < 0) return env && *env ? held : t[v ? 1 : 0];
     return variant == 0 ? t[v ? 1 : 0] : variant == 1 && env && *env ? held : nullptr;
 }
+const char* tx_multiplayer(int v) { return v == 1 ? "Host" : v == 2 ? "Join" : "Off"; }
+const char* tx_multiplayer_port(int v) {
+    static char buf[16];
+    snprintf(buf, sizeof buf, "%d", 47500 + std::min(std::max(v, 0), 9));
+    return buf;
+}
 const char* tx_prompts(int v) {
     static const char* t[HOS_PROMPT_N + 1] = {"Auto", "Switch", "Xbox", "PlayStation 4", "PlayStation 5", "Steam Deck",
                                               "Keyboard"};
@@ -1148,6 +1154,14 @@ Row rows[] = {
     {TAB_GAMEPLAY, "Discord status", &opts.discord, 0, 1, 1, tx_onoff,
      "Shows \"Playing Hookshot\" and the time played in your Discord status, while Discord runs on this PC.", nullptr, false,
      true},
+    {TAB_GAMEPLAY, "Multiplayer (experimental)", &opts.multiplayer, 0, 2, 1, tx_multiplayer,
+     "Off by default. Host: this game waits for other players on a UDP port. Join: this game connects to a host. No server of ours "
+     "and no account: players on one network, or a port the host opens himself. Only the other players' Link is shared (where he "
+     "stands, which way, his animation); nothing else is synced. The host's address and the shared passphrase are lines of "
+     "hookshot_options.ini (multiplayer_address=, multiplayer_passphrase=); the same words on every game or the packets are dropped. "
+     "Applies after a restart.", nullptr, true, true},
+    {TAB_GAMEPLAY, "Multiplayer port", &opts.multiplayer_port, 0, 9, 1, tx_multiplayer_port,
+     "The UDP port of the session: 47500 to 47509 (the host listens on it, a guest connects to it). Applies after a restart.", nullptr, true, true},
     {TAB_GAMEPLAY, "Check for updates", &opts.update_check, 0, 1, 1, tx_onoff,   // (host/hos_update.c reads update_check= from the options file at the start)
      "On (the default): at the start of a game you started yourself, a short look for a newer HeyListen release, and a window "
      "that offers to update, keep your version or skip that version. Nothing is asked when you are offline, and when the launcher "
@@ -1515,6 +1529,8 @@ const char* ini_key(const Row& r) {
     if (r.value == &opts.vsync) return "vsync";
     if (r.value == &opts.vsync_mode) return "vsync_mode";
     if (r.value == &opts.vrr) return "vrr";
+    if (r.value == &opts.multiplayer) return "multiplayer";   // (host/hl_coop.c reads it with multiplayer_port=, _address=, _passphrase= from the options file)
+    if (r.value == &opts.multiplayer_port) return "multiplayer_port";
     if (r.value == &opts.update_check) return "update_check";   // (host/hos_update.c reads it, and writes it for "Never ask again")
     static char k[32];
     size_t n = 0;

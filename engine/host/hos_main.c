@@ -15,6 +15,7 @@
 #include "hos_paths.h"
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
 #include "hos_run_logs.h"
+#include "hl_guest.h"           /* (the call bridge: fp_guest_call is its first user) */
 #include "../gpu/vk/vk_api.h"
 #include "../gpu/vk/oot_cheat_items.h"
 #include "../gpu/vk/vk_opt_ids.h"   /* (HL_OPT_FIRST_PERSON) */
@@ -1386,16 +1387,8 @@ static int fp_rd(uint64_t a, uint64_t n) {
 
 /* a guest call with the stack at sp and up to three arguments: x0 after it, in *ret; 0 when the function is not known */
 static int fp_guest_call(Ctx *c, uint64_t fn, uint64_t sp, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t *ret) {
-    if (!fp_in_main(fn)) return 0;
-    A64Fn f = a64_lookup(fn);
-    if (!f) return 0;
-    const Ctx saved = *c;
-    c->x[31] = sp;
-    c->x[0] = a0, c->x[1] = a1, c->x[2] = a2;
-    f(c);
-    if (ret) *ret = c->x[0];
-    *c = saved;
-    return 1;
+    const uint64_t args[3] = {a0, a1, a2};
+    return hl_game_call(c, fn, sp, args, 3, ret);   /* (the call bridge, host/hl_guest.h) */
 }
 
 /* Shows or hides the named materials on each of an actor's models; how many were set (visible < 0: only looked up, how many

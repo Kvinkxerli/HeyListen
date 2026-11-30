@@ -506,6 +506,26 @@ next frame. The row never asks for a restart. Where a mod replaces the game's fo
 copied from anywhere, so a folder from another build is not needed. No `prompts` folder in your game folder (a game built by a release up to 0.4.2,
 whose builder could not draw them): update to a newer release and build again to make it; the game's log says `prompts: NO PROMPTS FOLDER` while it is missing, the Button prompts row's help says it changes nothing, and the builder prints a boxed WARNING when it could not draw them (it needs the packages of `nx2/prompt_requirements.txt`).
 
+## Multiplayer (experimental, off by default)
+
+A first, small way to see other players' Link: up to four games (one host and up to three guests) on one network, or one player opens a UDP
+port on his router. No server of ours, no relay, no account. What is shared is only the other players' Link (where he stands, which way, his
+animation, in the same map); items, flags, enemies and the map itself are not.
+
+The Insert menu's Gameplay tab has **Multiplayer (experimental)** (Off / Host / Join) and **Multiplayer port** (47500 to 47509). They apply
+after a restart. The address of the host and the shared passphrase are two lines of `hookshot_options.ini` in the game folder, typed once:
+
+    multiplayer_address=192.168.1.20
+    multiplayer_passphrase=any words, the same on every game
+
+(the same words on every game, or the packets are dropped; leave the line out for no passphrase). For scripts and tests the switches
+`HL_COOP_HOST=<port>`, `HL_COOP_JOIN=<ip>:<port>` and `HL_COOP_PASS=<words>` do the same and win over the menu.
+
+The other Link is made from your own game's files: run `python -I engine/nx2/puppet_pack.py --romfs <your romfs folder> --out <folder>/puppet`
+once and start the game with `HOS_MODS=<folder>` (the mod folder holds `puppet/romfs`); a game without it shows nothing. A player who sets none
+of this runs none of this code. If Windows asks whether HeyListen may use the network, allow it on a private network for a host; a guest needs
+nothing (its replies come back through its own outgoing packets).
+
 ## Sound output device
 
 The **Output device** row (Insert menu, Gameplay page) chooses where the game's sound plays. **Default** follows Windows' default

@@ -39,7 +39,7 @@ static int device_channels, device_asked;
 static int au_device_channels(void) { device_asked++; return device_channels; }
 HOST
 struct Row { int tab; const char* name; int* value; };
-struct { int output_res, resolution, upscale, dlss, dlss_pre_bloom, audio_output, send_perf, send_crash, update_check, vsync, vsync_mode, vrr, preset, sharpness, pace, realtime, handheld, fog; } opts;
+struct { int output_res, resolution, upscale, dlss, dlss_pre_bloom, audio_output, send_perf, send_crash, update_check, multiplayer, multiplayer_port, vsync, vsync_mode, vrr, preset, sharpness, pace, realtime, handheld, fog; } opts;
 bool telemetry_available() { return true; }   // (heylisten: the two telemetry rows' availability, perf_report.cpp)
 MENU
 int main(int argc, char **argv) {

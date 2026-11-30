@@ -204,9 +204,15 @@ def movie_site(s, addr, off):
 #   Navi's turn toward Link (host/hl_high_fps.c, hos_oot_navi_turn): above a cap of 60 the core runs at 60 Hz with the arguments
 #   (seconds, step) of a whole step, called from the hook itself so that its result (w0, which its callers read) is kept; on the
 #   frames between it returns at once with that kept result. The game's call otherwise.
+# - HL_WRAP_HOOK(800219e0, "<hash>[,<hash>]"): (HeyListen; host/hl_wrap.c, the ground for modules such as co-op) host code before and
+#   after the WHOLE function. At its head: when hl_wrap_active (a module registered something) and the registry has this address, the
+#   head calls hl_wrap_enter (the before callback, the arguments x0-x7 in the Ctx may change), runs the function by calling itself
+#   once (a thread-local flag sends that second entry past the hook; a recursive call of the game is wrapped too), then hl_wrap_leave
+#   (the after callback sees the result x0). Nothing registered: one load and a branch, the function as it was. The hash is of the
+#   function's text in the form the lift writes for a hooked function (the context kept); both forms of the lift are listed.
 # Each goes in only where its function's text hashes as recorded, both lines of a kind or none. The marker is the address
 # plus one, as a step hook's (one hook a function), so a tree that does not ask for it takes it out as a stale gate.
-WANT_LIFT = re.compile(r'^HL_(SOUND|SOLVER|WHOLE|HEAP|NEW|BGM|TURN|HORSE|FLOOR|DRIVE|LOOP|POSE|SONG|OCB|TALK|NAVITURN)_HOOK\(\s*([0-9a-f]{8})\s*,\s*"([0-9a-f,]*)"((?:\s*,\s*(?:\d+|"[^"\n]*"))*)\s*\)',
+WANT_LIFT = re.compile(r'^HL_(SOUND|SOLVER|WHOLE|HEAP|NEW|BGM|TURN|HORSE|FLOOR|DRIVE|LOOP|POSE|SONG|OCB|TALK|NAVITURN|WRAP)_HOOK\(\s*([0-9a-f]{8})\s*,\s*"([0-9a-f,]*)"((?:\s*,\s*(?:\d+|"[^"\n]*"))*)\s*\)',
                        re.M)
 CUT = "    c->x[%d]=recomp_fp_to_int(c->vreg[0][0]&UINT64_C(0xffffffff),32,32,1,3,c->fpcr,&c->fpsr);\n"
 SOUND_SLOT = "g_module_base + 0x80435000ULL + (int64_t)75927552"   # (the page of the step's pointer, whose +2192 holds it)
@@ -352,6 +358,10 @@ def lift_lines(kind, addr, args, body=None):
                 (0 if addr == "832b2af0" else 1) + mark]
     if kind == "talk":
         return ["    { extern void hos_oot_talk_event(int); hos_oot_talk_event(%d); }" % args[0] + mark]
+    if kind == "wrap":
+        return ["    { extern volatile int hl_wrap_active; static _Thread_local int _hlw; if (_hlw) _hlw = 0; else if (__builtin_expect(hl_wrap_active, 0)) { "
+                "extern int hl_wrap_enter(Ctx *A64_NOESC, uint64_t, uint64_t *); extern void hl_wrap_leave(Ctx *A64_NOESC, uint64_t *); uint64_t _w[16]; "
+                "if (hl_wrap_enter(c, 0x%sULL, _w)) { _hlw = 1; f_%s(c); hl_wrap_leave(c, _w); return; } } }" % (addr, addr) + mark]
     if kind == "naviturn":
         return ["    { extern int hos_oot_navi_turn(uint64_t, uint64_t *, uint64_t *); extern uint64_t hos_oot_navi_last(uint64_t); "
                 "extern void hos_oot_navi_result(uint64_t, uint64_t); static _Thread_local int _in; "
@@ -472,6 +482,8 @@ def lift_places(body, addr, kind, args):
         return [body.index(call) + len(call)] if call and body.count(call) == 1 else None
     if kind == "talk":
         return [len(HEAD % addr)] if len(args) == 1 and isinstance(args[0], int) else None
+    if kind == "wrap":
+        return [len(HEAD % addr)] if not args else None
     if kind == "naviturn":
         return [len(HEAD % addr)] if not args else None
     if kind == "ocb":
