@@ -75,11 +75,30 @@ int main(void) {
     memcpy(t, buf, n); t[12 + 21] = 32; CHECK(hl_coop_decode(t, n, &none, &out) == HL_COOP_E_FIELD);         /* name length */
     memcpy(t, buf, n); t[12 + 21] = 200; CHECK(hl_coop_decode(t, n, &none, &out) == HL_COOP_E_FIELD);
     memcpy(t, buf, n); t[12 + 24] = 0x07; CHECK(hl_coop_decode(t, n, &none, &out) == HL_COOP_E_FIELD);       /* a control char */
+    {   /* the name holds letters, digits and underscores only: every other printable character is refused (it reaches the game's lookup) */
+        static const char no[] = " %/\\.-'\"{}:;()*?<>|&$#@!~`^+=,[]";
+        for (unsigned i = 0; i + 1 < sizeof no; i++) {
+            memcpy(t, buf, n); t[12 + 24 + 1] = (uint8_t)no[i];
+            CHECK(hl_coop_decode(t, n, &none, &out) == HL_COOP_E_FIELD);
+        }
+        memcpy(t, buf, n); t[12 + 24 + 1] = 0x7f; CHECK(hl_coop_decode(t, n, &none, &out) == HL_COOP_E_FIELD);
+        memcpy(t, buf, n); t[12 + 24 + 1] = 0xe9; CHECK(hl_coop_decode(t, n, &none, &out) == HL_COOP_E_FIELD);
+        static const char yes[] = "AZaz09_";
+        for (unsigned i = 0; i + 1 < sizeof yes; i++) {
+            memcpy(t, buf, n); t[12 + 24 + 1] = (uint8_t)yes[i];
+            CHECK(hl_coop_decode(t, n, &none, &out) == HL_COOP_OK);
+        }
+    }
     memcpy(t, buf, n); t[12 + 24 + 10] = 'x'; CHECK(hl_coop_decode(t, n, &none, &out) == HL_COOP_E_FIELD);   /* data after the name */
     memcpy(t, buf, n); t[12 + 22] = 1; CHECK(hl_coop_decode(t, n, &none, &out) == HL_COOP_E_FIELD);          /* padding */
     HlCoopMsg e = state(1); e.pos[1] = 1e30f; CHECK(!hl_coop_encode(&e, &none, buf, sizeof buf));
     e = state(1); e.rate = 1000.f; CHECK(!hl_coop_encode(&e, &none, buf, sizeof buf));
     e = state(1); memset(e.anim, 'a', 32); CHECK(!hl_coop_encode(&e, &none, buf, sizeof buf));   /* (no terminator) */
+    e = state(1); strcpy(e.anim, "Wa lk"); CHECK(!hl_coop_encode(&e, &none, buf, sizeof buf));    /* (a space in the name) */
+    e = state(1); strcpy(e.anim, "../Walk"); CHECK(!hl_coop_encode(&e, &none, buf, sizeof buf));
+    e = state(1); strcpy(e.anim, "Cut_S1"); CHECK(hl_coop_encode(&e, &none, buf, sizeof buf) != 0);
+    CHECK(hl_coop_name_ok("") && hl_coop_name_ok("Wait") && hl_coop_name_ok("Cut_S1") && hl_coop_name_ok("abcdefghijklmnopqrstuvwxyz01234"));
+    CHECK(!hl_coop_name_ok("abcdefghijklmnopqrstuvwxyz012345") && !hl_coop_name_ok("Wa lk") && !hl_coop_name_ok("a/b") && !hl_coop_name_ok("%s"));
     e = state(1); e.age = 2; CHECK(!hl_coop_encode(&e, &none, buf, sizeof buf));
     e = state(1); e.sender = 8; CHECK(!hl_coop_encode(&e, &none, buf, sizeof buf));
     CHECK(!hl_coop_encode(&in, &none, buf, 20));   /* (a buffer too small) */

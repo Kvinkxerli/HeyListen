@@ -698,7 +698,7 @@ static void coop_after(Ctx *c, HlWrapCall *call) {
             lm.age = (uint8_t)local_age;
             lm.tms = (uint32_t)hl_net_now_ms();
             if (P.trace) hos_log("coop trace snd %llu %.3f %.3f", (unsigned long long)hl_net_now_ms(), pos[0], pos[2]);
-            if (ls.valid && strlen(ls.name) < HL_COOP_NAME) { memcpy(lm.anim, ls.name, strlen(ls.name) + 1); lm.frame = ls.frame; lm.rate = ls.rate; }
+            if (ls.valid && hl_coop_name_ok(ls.name)) { memcpy(lm.anim, ls.name, strlen(ls.name) + 1); lm.frame = ls.frame; lm.rate = ls.rate; }
         }
         hl_net_pump(hl_net_now_ms(), have ? &lm : NULL, REM);
         const uint64_t tnow = hl_net_now_ms();

@@ -15,7 +15,7 @@
    replays inside the sequence window: the sequence rule refuses anything not newer than the last one seen from a peer.
 
    What a packet may change: a HlCoopRemote's own fields (hl_coop_apply), nothing else. Every number is range checked before it is
-   stored (finite, bounded), the animation name is printable ASCII within its length, ids and ages are small enums: no value from
+   stored (finite, bounded), the animation name is letters, digits and underscores within its length, ids and ages are small enums: no value from
    the network is a pointer, an index or a length that is not bounded by a constant here. */
 #ifndef HL_COOP_PROTO_H
 #define HL_COOP_PROTO_H
@@ -129,6 +129,19 @@ static inline size_t hl_coop_body_size(int type) {
 
 static inline int hl_coop_finite_in(float f, float lim) { return f > -lim && f < lim; }   /* (false for NaN and infinity) */
 
+/* a character an animation name may hold: a letter, a digit or an underscore (every name the game's own player uses is made of
+   these; the name is handed to the game's lookup on the receiving PC, so nothing else is let through) */
+static inline int hl_coop_name_char(uint8_t ch) {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
+}
+/* a whole name a state may carry: shorter than HL_COOP_NAME and made of those characters (the sender checks its own name with this:
+   a name that does not pass is sent as "no name", never as a state the encoder refuses) */
+static inline int hl_coop_name_ok(const char *s) {
+    size_t n = 0;
+    for (; s[n]; n++) if (n >= HL_COOP_NAME - 1 || !hl_coop_name_char((uint8_t)s[n])) return 0;
+    return 1;
+}
+
 /* the packet for a message; its length, 0 when the message is not one a game may send (a bad field, an unknown type) */
 static inline size_t hl_coop_encode(const HlCoopMsg *m, const HlCoopKey *key, uint8_t *buf, size_t cap) {
     const size_t body = hl_coop_body_size(m->type);
@@ -147,6 +160,7 @@ static inline size_t hl_coop_encode(const HlCoopMsg *m, const HlCoopKey *key, ui
         size_t len = 0;
         while (len < HL_COOP_NAME && m->anim[len]) len++;
         if (len >= HL_COOP_NAME || m->age > 1) return 0;
+        for (size_t i = 0; i < len; i++) if (!hl_coop_name_char((uint8_t)m->anim[i])) return 0;
         for (int i = 0; i < 3; i++) if (!hl_coop_finite_in(m->pos[i], HL_COOP_COORD_MAX)) return 0;
         if (!hl_coop_finite_in(m->yaw, 100.f) || !hl_coop_finite_in(m->frame, HL_COOP_FRAME_MAX) ||
             !hl_coop_finite_in(m->rate, HL_COOP_RATE_MAX)) return 0;
@@ -205,9 +219,9 @@ static inline int hl_coop_decode(const uint8_t *buf, size_t n, const HlCoopKey *
         m->age = b[20];
         const unsigned len = b[21];
         if (m->age > 1 || len >= HL_COOP_NAME || b[22] || b[23]) return HL_COOP_E_FIELD;
-        for (unsigned i = 0; i < HL_COOP_NAME; i++) {   /* (the name: printable up to its length, zeros after) */
+        for (unsigned i = 0; i < HL_COOP_NAME; i++) {   /* (the name: letters, digits, underscores up to its length, zeros after) */
             const uint8_t ch = b[24 + i];
-            if (i < len ? (ch < 0x20 || ch > 0x7e) : ch != 0) return HL_COOP_E_FIELD;
+            if (i < len ? !hl_coop_name_char(ch) : ch != 0) return HL_COOP_E_FIELD;
         }
         memcpy(m->anim, b + 24, len);
         m->anim[len] = 0;
