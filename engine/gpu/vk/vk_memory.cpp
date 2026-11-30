@@ -8849,8 +8849,8 @@ void retire_stress() {   // (pools_mu held)
 // stayed WANTED for good: mirrors_give_back only frees mirrors idle for kIdleEpochs, and the small ones are bound every frame.
 // Here a wanted pool that does not fit takes the room of mirrored pools bound at least four times less (heat), freed as the
 // idle ones are: done on the GPU, not GPU-only or GPU-written data, no inheritance pending (read in system memory after, slower,
-// not wrong). Every 64 submissions, the hottest wanted pool first. Off by default here (see mirror_heat_on); RX_VK_MIRROR_HEAT=1 turns
-// it on, on any card
+// not wrong). Every 64 submissions, the hottest wanted pool first. On by default (see mirror_heat_on); RX_VK_MIRROR_HEAT=0 turns
+// it off, on any card
 uint64_t mirror_hot_bytes() {   // (RX_VK_MIRROR_HOT_MB, 64: a pool's heat, bound bytes decayed, from which it is hot)
     static const uint64_t hot = (uint64_t)(getenv("RX_VK_MIRROR_HOT_MB") ? std::max(1, atoi(getenv("RX_VK_MIRROR_HOT_MB"))) : 64) << 20;
     return hot;
@@ -8866,7 +8866,7 @@ uint64_t mirror_small_cap() {   // (RX_VK_MIRROR_SMALL_PCT, 70: the share of the
 bool mirror_heat_on() {
     static const bool on = [] {
         if (const char* e = getenv("RX_VK_MIRROR_HEAT")) return atoi(e) != 0;
-        return false;   // (off by default: measured on a 4 GB card, Kokiri Forest ahead, Market's first seconds stalled in 2 of 4 starts)
+        return true;   // (on by default, the owner's call: 4 GB Kokiri Forest 45 against 32 fps; Market's first seconds stalled in 2 of 4 starts; 12 GB level)
     }();
     return on;
 }
