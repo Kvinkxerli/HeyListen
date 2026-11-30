@@ -5921,9 +5921,23 @@ void drain(int why, uint64_t limit = UINT64_MAX) {   // (limit, stream R3: only 
 // signal lets it, or a present, a wait for it, or hold_ms (sync_watch: nothing else may come while the game polls).
 // RX_VK_SYNC_WAITS=0: as before ----
 bool async_on();
-/// RX_VK_PER_QUEUE_FENCES=0: a fence waits for every queue's work up to it, stopped work forced on, as before
+bool order_thread_on();
+/// RX_VK_PER_QUEUE_FENCES=0: a fence waits for every queue's work up to it, stopped work forced on, as before. NOT with the
+/// order thread (RX_VK_ORDER_THREAD): its present holds a frame's stopped work until the CPU's signal, and a fence that waits
+/// for every queue's work waits for that held work too, so each side waits for the other until RX_VK_ORDER_SIGNAL_MS (2 s)
+/// lets the frame go (a player's v0.4.4 with this old test line left in hookshot_env.txt: 2 s freezes, over and over). With
+/// the order thread on the switch is ignored, and the log says so once.
 bool per_queue_fences_off() {
-    static const bool v = getenv("RX_VK_PER_QUEUE_FENCES") && atoi(getenv("RX_VK_PER_QUEUE_FENCES")) == 0;
+    static const bool v = [] {
+        const char* e = getenv("RX_VK_PER_QUEUE_FENCES");
+        if (!e || atoi(e) != 0) return false;
+        if (order_thread_on()) {
+            logf("vk: RX_VK_PER_QUEUE_FENCES=0 is ignored: the order thread is on (RX_VK_ORDER_THREAD) and the two together "
+                 "freeze the game 2 s at a time; take the line out of hookshot_env.txt, or set RX_VK_ORDER_THREAD=0 to test it");
+            return false;
+        }
+        return true;
+    }();
     return v;
 }
 // (HeyListen, TICK-059) sync_order_mu counts its sections: `entered` once a holder has it, `left` as it lets it go (both only
