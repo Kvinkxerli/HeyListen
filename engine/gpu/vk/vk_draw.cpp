@@ -1678,49 +1678,106 @@ void compute_note(uint64_t key) {
 // (hookshot_pipeline_states_shipped.bin, nx2/make_game.py: work/pipeline_states.bin), builds them before the game and not in
 // play. Only hashes, formats and state: the stages themselves come from the player's own game (hookshot_shaders.bin) ----
 constexpr char kStateMagic[8] = {'H', 'K', 'S', 'T', 'A', 'T', 'E', '1'};
-struct StateRec {
-    uint64_t code[4];        // the stages' code keys: vertex (mesh), fragment, task, the header-only stage (0: none)
-    uint64_t variant;        // the program's (its answers about the textures)
-    uint32_t mesh, topo, n, samples, depth_format, has_depth;
-    uint32_t color_format[8];
-    uint8_t color_types[8];  // (Shader::AttributeType of each target: what the fragment outputs are translated for)
-    uint64_t blend[8];       // (nvn_blend_st)
-    uint32_t vattr[16], nvattr;   // (nvn_va_st: the vertex attributes' formats)
-    uint32_t stride[16], divisor[16];
+constexpr char kStateMagic2[8] = {'H', 'K', 'S', 'T', 'A', 'T', 'E', '2'};
+// What both versions of a record start with (388 bytes: nx2/pipeline_states.py has the layout)
+#define HK_STATE_CORE                                                                                                    \
+    uint64_t code[4];        /* the stages' code keys: vertex (mesh), fragment, task, the header-only stage (0: none) */  \
+    uint64_t variant;        /* the program's (its answers about the textures) */                                        \
+    uint32_t mesh, topo, n, samples, depth_format, has_depth;                                                            \
+    uint32_t color_format[8];                                                                                            \
+    uint8_t color_types[8];  /* (Shader::AttributeType of each target: what the fragment outputs are translated for) */  \
+    uint64_t blend[8];       /* (nvn_blend_st) */                                                                        \
+    uint32_t vattr[16], nvattr; /* (nvn_va_st: the vertex attributes' formats) */                                        \
+    uint32_t stride[16], divisor[16];                                                                                    \
     uint32_t blend_en, chmask, poly_mode, depth_clamp, a2c, pad;
-    // the program variant's texture answers: by descriptor (Program::answers: stage << 28 | descriptor << 12 | image << 8 | type), and
-    // as the translation asked them (Program::questions); a variant with more is noted without them, and made in play
+/// Version 1 (file "HKSTATE1", 528 bytes): the variant's texture answers by descriptor (Program::answers: stage << 28 | descriptor << 12
+/// | image << 8 | type), 24 at most, and as the translation asked them (Program::questions), 32 at most; a variant with more is noted
+/// without them. Read for as long as lists of this version are about; never written
+struct StateRecV1 {
+    HK_STATE_CORE
     uint32_t nanswers, nquestions;
     uint32_t answers[24];
     uint8_t questions[32];
 };
-static_assert(sizeof(StateRec) == 528 && std::is_trivially_copyable_v<StateRec>, "the state list's record is a file format");
+/// Version 2 (file "HKSTATE2", 624 bytes): the same 388 bytes, then the answers' TYPES in the order the translation lists them
+/// (Program::answers: the descriptor of each follows from the translation, which the start makes again), 128 at most, and the questions,
+/// 96 at most
+struct StateRecV2 {
+    HK_STATE_CORE
+    uint32_t nanswers, nquestions, reserved;
+    uint8_t answers[128];
+    uint8_t questions[96];
+};
+static_assert(sizeof(StateRecV1) == 528 && offsetof(StateRecV1, nanswers) == 388 && std::is_trivially_copyable_v<StateRecV1>, "a file format");
+static_assert(sizeof(StateRecV2) == 624 && offsetof(StateRecV2, nanswers) == 388 && std::is_trivially_copyable_v<StateRecV2>, "a file format");
+/// A record in memory, of either version
+struct StateRec {
+    HK_STATE_CORE
+    uint32_t nanswers, nquestions;
+    uint32_t answers[24];    // (version 1: by descriptor)
+    uint8_t questions[96];
+    uint8_t order[128];      // (version 2: the types in the translation's order)
+    uint32_t v2;
+};
+static_assert(offsetof(StateRec, nanswers) == 388 && std::is_trivially_copyable_v<StateRec>, "the records' common part");
+constexpr size_t kStateCore = 388;
 std::string state_list_path(const char* name) {
     char exe[MAX_PATH];
     const DWORD n = game_module_path(exe, MAX_PATH);
     std::string dir(exe, n);
     return dir.substr(0, dir.find_last_of("\\/") + 1) + name;
 }
+/// (of the common part only: a record is the same pipeline whatever version it is kept in; the answers follow from the variant)
 uint64_t state_hash(const StateRec& r) {
     uint64_t h = 0xCBF29CE484222325ull;
     const uint8_t* b = (const uint8_t*)&r;
-    for (size_t i = 0; i < sizeof r; i++) h = (h ^ b[i]) * 1099511628211ull;
+    for (size_t i = 0; i < kStateCore; i++) h = (h ^ b[i]) * 1099511628211ull;
     return h;
 }
-/// The records of a state list (none when it is not one)
-std::vector<StateRec> state_list_read(const std::string& path) {
+StateRecV2 state_v2_of(const StateRec& r) {
+    StateRecV2 o{};
+    std::memcpy(&o, &r, kStateCore);
+    o.nanswers = r.nanswers, o.nquestions = r.nquestions, o.reserved = r.v2 ? 0 : 1;   // (1: carried from version 1)
+    if (r.v2) std::memcpy(o.answers, r.order, r.nanswers);
+    else
+        for (uint32_t k = 0; k < r.nanswers && k < 128; k++) o.answers[k] = (uint8_t)(r.answers[k] & 0xFF);   // (kept in the translation's order)
+    std::memcpy(o.questions, r.questions, r.nquestions);
+    return o;
+}
+/// The records of a state list, of either version (none when it is not one). *version: 1 or 2 (0: not a list)
+std::vector<StateRec> state_list_read(const std::string& path, int* version = nullptr) {
     std::vector<StateRec> out;
+    if (version) *version = 0;
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return out;
     char magic[8];
     uint32_t size = 0;
-    if (fread(magic, 8, 1, f) == 1 && !memcmp(magic, kStateMagic, 8) && fread(&size, 4, 1, f) == 1 && size == sizeof(StateRec)) {
-        StateRec r;
-        while (fread(&r, sizeof r, 1, f) == 1) {
-            if (r.nanswers > std::size(r.answers) || r.nquestions > std::size(r.questions) || r.nvattr > 16 ||
-                !targets_ok(r.n, r.samples, r.topo) || !formats_ok(r.n, r.color_format, r.has_depth, r.depth_format))
-                continue;   // (hookshot: a pipeline is made from the rest: its counts must be ones it can have)
-            out.push_back(r);
+    const auto sane = [](const StateRec& r) {
+        return r.nvattr <= 16 && targets_ok(r.n, r.samples, r.topo) && formats_ok(r.n, r.color_format, r.has_depth, r.depth_format);
+    };   // (hookshot: a pipeline is made from the rest: its counts must be ones it can have)
+    if (fread(magic, 8, 1, f) == 1 && fread(&size, 4, 1, f) == 1) {
+        if (!memcmp(magic, kStateMagic, 8) && size == sizeof(StateRecV1)) {
+            if (version) *version = 1;
+            StateRecV1 b;
+            while (fread(&b, sizeof b, 1, f) == 1) {
+                StateRec r{};
+                std::memcpy(&r, &b, kStateCore);
+                r.nanswers = b.nanswers, r.nquestions = b.nquestions;
+                if (r.nanswers > std::size(b.answers) || r.nquestions > std::size(b.questions) || !sane(r)) continue;
+                std::memcpy(r.answers, b.answers, sizeof b.answers), std::memcpy(r.questions, b.questions, sizeof b.questions);
+                out.push_back(r);
+            }
+        } else if (!memcmp(magic, kStateMagic2, 8) && size == sizeof(StateRecV2)) {
+            if (version) *version = 2;
+            StateRecV2 b;
+            while (fread(&b, sizeof b, 1, f) == 1) {
+                StateRec r{};
+                std::memcpy(&r, &b, kStateCore);
+                r.nanswers = b.nanswers, r.nquestions = b.nquestions, r.v2 = 1;
+                if (r.nanswers > std::size(b.answers) || r.nquestions > std::size(b.questions) || b.reserved > 1 || !sane(r)) continue;
+                std::memcpy(r.order, b.answers, sizeof b.answers), std::memcpy(r.questions, b.questions, sizeof b.questions);
+                out.push_back(r);
+            }
         }
     }
     fclose(f);
@@ -1733,21 +1790,29 @@ std::unordered_set<uint64_t> state_seen;
 /// play: the first new pipeline in play read and hashed the whole list on the thread replaying, 8-18 ms
 void state_open_locked() {
     const std::string path = state_list_path("hookshot_pipeline_states.bin");
-    const std::vector<StateRec> had = state_list_read(path);
+    int version = 0;
+    const std::vector<StateRec> had = state_list_read(path, &version);
     for (const StateRec& o : had) state_seen.insert(state_hash(o));
     FILE* probe = fopen(path.c_str(), "rb");
-    const bool keep = probe && !had.empty();
+    bool keep = probe && !had.empty();
     if (probe) fclose(probe);
+    if (keep && version == 1) keep = false;   // (a version 1 list of the game's own is written again as version 2, below)
     state_file = fopen(path.c_str(), keep ? "ab" : "wb");
     if (state_file && !keep) {
-        const uint32_t size = sizeof(StateRec);
-        fwrite(kStateMagic, 8, 1, state_file), fwrite(&size, 4, 1, state_file);
+        const uint32_t size = sizeof(StateRecV2);
+        fwrite(kStateMagic2, 8, 1, state_file), fwrite(&size, 4, 1, state_file);
+        for (const StateRec& o : had) {
+            const StateRecV2 v = state_v2_of(o);
+            fwrite(&v, sizeof v, 1, state_file);
+        }
+        fflush(state_file);
     }
 }
 void state_record(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, const uint8_t color_types[8]) {
     static const bool off = getenv("RX_VK_NO_STATE_LIST") != nullptr;
     if (off) return;
     StateRec r{};
+    r.v2 = 1;
     std::memcpy(r.code, p.codes, sizeof r.code);   // (kept with the program: the stages' lock is not taken on the draw's path)
     if (!r.code[0] || p.compute) return;
     r.variant = p.variant;
@@ -1759,18 +1824,18 @@ void state_record(const Program& p, const NvnState& s, const Targets& at, VkPrim
     for (int i = 0; i < 8; i++) std::memcpy(&r.blend[i], &s.blend[i], 8);
     r.blend_en = (uint32_t)s.color.blend_en, r.chmask = s.chmask.mask, r.poly_mode = (uint32_t)s.poly.mode;
     r.depth_clamp = s.depth_clamp ? 1 : 0, r.a2c = s.ms.a2c ? 1 : 0;
-    if (p.answers.size() <= 24 && p.questions.size() <= 32) {
+    if (p.answers.size() <= 128 && p.questions.size() <= 96) {
         r.nanswers = (uint32_t)p.answers.size(), r.nquestions = (uint32_t)p.questions.size();
-        for (size_t i = 0; i < p.answers.size(); i++) {
-            const Program::Answer& a = p.answers[i];
-            r.answers[i] = (uint32_t)(a.stage & 0xF) << 28 | (uint32_t)(a.desc & 0xFFFF) << 12 | (a.image ? 1u : 0u) << 8 | a.type;
-        }
+        for (size_t i = 0; i < p.answers.size(); i++) r.order[i] = p.answers[i].type;
         std::memcpy(r.questions, p.questions.data(), p.questions.size());
     }
     const uint64_t h = state_hash(r);
     std::lock_guard lk(state_mu);
     if (!state_file) state_open_locked();
-    if (state_file && state_seen.insert(h).second) fwrite(&r, sizeof r, 1, state_file), fflush(state_file);
+    if (state_file && state_seen.insert(h).second) {
+        const StateRecV2 v = state_v2_of(r);
+        fwrite(&v, sizeof v, 1, state_file), fflush(state_file);
+    }
 }
 /// (HL_SHIPPED_STATES) The shipped list's contents by a hash, and the hash state_list_prepare last went through, in
 /// hookshot_pipeline_states_shipped.done: a list that came after the shaders were prepared (a list shipped later, or a folder
@@ -1914,11 +1979,12 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
             if (i >= variant_of.size()) return;
             const StateRec& r = recs[variant_of[i]];
             std::vector<uint8_t> questions(r.questions, r.questions + r.nquestions);
-            std::vector<Program::Answer> answers(r.nanswers);
-            for (uint32_t k = 0; k < r.nanswers; k++)
+            std::vector<Program::Answer> answers(r.v2 ? 0 : r.nanswers);
+            std::vector<uint8_t> order(r.order, r.order + (r.v2 ? r.nanswers : 0));
+            for (uint32_t k = 0; k < answers.size(); k++)
                 answers[k] = {(uint16_t)(r.answers[k] >> 28), (uint16_t)(r.answers[k] >> 12 & 0xFFFF), (uint8_t)(r.answers[k] & 0xFF),
                               (r.answers[k] >> 8 & 1) != 0};
-            const Program* p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers);
+            const Program* p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers, r.v2 ? &order : nullptr);
             if (p && p->variant == r.variant) variants_made++;
             if (p && !background) ensure_layout(const_cast<Program&>(*p));
             if (diag && !background && !(p && p->variant == r.variant)) {
@@ -1926,7 +1992,7 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
                 size_t qused = 0;
                 std::string why = seed_variant_why(&desc, &qused);
                 char first[160]{};
-                if (p) {   // the first answer the translation does not have a slot for
+                if (p && !r.v2) {   // the first answer the translation does not have a slot for
                     for (uint32_t k = 0; k < r.nanswers; k++) {
                         const uint32_t st = r.answers[k] >> 28, d = r.answers[k] >> 12 & 0xFFFF, img = r.answers[k] >> 8 & 1;
                         const size_t have = st < p->stages.size() ? (img ? p->stages[st].info.image_descriptors.size() : p->stages[st].info.texture_descriptors.size()) : 0;

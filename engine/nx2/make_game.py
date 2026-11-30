@@ -985,7 +985,7 @@ def ship_state_list(out):
         return
     if not (os.path.isfile(dst) and filecmp.cmp(src, dst, shallow=False)):
         shutil.copyfile(src, dst)
-    print("the shipped pipeline state list: %d pipelines" % ((os.path.getsize(src) - 12) // 528), flush=True)
+    print("the shipped pipeline state list: %d pipelines" % ((os.path.getsize(src) - 12) // (624 if open(src, "rb").read(8) == b"HKSTATE2" else 528)), flush=True)
 
 
 # (the builders read this line's start: the step was skipped or failed, and the shaders' row says so instead of a check mark)

@@ -7,7 +7,7 @@ user name, no guest address or host pointer. Exits 1 and says why when the file 
 
     python -I tools/release/check_states.py <list> [--title-id <16 hex digits>]...
 
-The file: "HKSTATE1", u32 record size (528), then the records (engine/nx2/pipeline_states.py has the layout); nothing else, no
+The file: "HKSTATE2" (version 1, "HKSTATE1", is checked too: it is what older lists are), u32 record size (624; 528), then the records (engine/nx2/pipeline_states.py has the layout, version 2's tail: nanswers <= 128, nquestions <= 96, one reserved word 0 or 1, the answers' types one byte each, the questions one byte each, every byte a texture type 0 to 8 (+0x80 integer, 0xFF nothing bound) and no byte past the counts; no uniform-buffer word, handle or descriptor is kept); nothing else, no
 other header field. Each field is checked for what it can hold, which leaves no room for an address: the five 64-bit hashes (stage
 code keys, variant) are only compared with the title ids; the blend states are 37-bit bit fields (gpu/render/rx_nvn.h
 nvn_blend_st) whose factors and equations must be NVN's; every other field is 32 bits or less and bounded by what it is (a count, a flag, a
@@ -21,8 +21,11 @@ import re
 import struct
 import sys
 
-MAGIC = b"HKSTATE1"
-SIZE = 528
+MAGIC = b"HKSTATE2"
+SIZE = 624
+MAGIC1 = b"HKSTATE1"
+SIZE1 = 528
+SIZES = {MAGIC: SIZE, MAGIC1: SIZE1}
 # (what no list may hold, in any case: the game's, its series' and places' names, the console's and its maker's, the project's)
 NAMES = ("zelda", "ocarina", "hyrule", "navi", "kokiri", "nintendo", "switch", "hookshot", "heylisten", "users", "appdata")
 PATH = re.compile(rb"[A-Za-z]:[\\/][A-Za-z0-9 _.-]{3}|\\\\[A-Za-z0-9_.-]{3}")
@@ -57,15 +60,26 @@ U32 = [("mesh", 40, 1, lambda v: v <= 1), ("topology", 44, 1, lambda v: v <= 10)
        ("channel masks", 368, 1, lambda v: True),   # (4 bits a target, 8 targets)
        ("polygon mode", 372, 1, lambda v: v <= 0xFFFF), ("depth clamp", 376, 1, lambda v: v <= 1),
        ("alpha to coverage", 380, 1, lambda v: v <= 1), ("pad", 384, 1, lambda v: v == 0),
-       ("answers", 388, 1, lambda v: v <= 24), ("questions", 392, 1, lambda v: v <= 32),
-       ("answer", 396, 24, lambda v: v >> 28 <= 5 and (v >> 9) & 7 == 0)]   # (stage 4, descriptor 16, image 1, type 8 bits)
+       ]
+# version 1's tail: u32 counts, 24 u32 answers (stage 4, descriptor 16, image 1, type 8 bits), 32 question bytes
+U32_V1 = [("answers", 388, 1, lambda v: v <= 24), ("questions", 392, 1, lambda v: v <= 32),
+          ("answer", 396, 24, lambda v: v >> 28 <= 5 and (v >> 9) & 7 == 0)]
+# version 2's tail: u32 counts and a reserved word, 128 answer bytes, 96 question bytes
+U32_V2 = [("answers", 388, 1, lambda v: v <= 128), ("questions", 392, 1, lambda v: v <= 96), ("reserved", 396, 1, lambda v: v <= 1)]
+
+
+def type_ok(b):
+    """an answer: a texture type 0 to 8, 0x80 added for an integer format, or 0xFF (nothing bound)"""
+    return (b & 0x7F) <= 8 or b == 0xFF
 
 
 def check(data, title_ids):
     """The problems found (empty: a list that may be shipped)"""
     bad = []
-    if data[:8] != MAGIC:
+    if data[:8] not in SIZES:
         return ["the magic is %r, not %r" % (data[:8], MAGIC)]
+    version = 2 if data[:8] == MAGIC else 1
+    SIZE = SIZES[data[:8]]
     if len(data) < 12 or struct.unpack_from("<I", data, 8)[0] != SIZE:
         return ["the record size is not %d" % SIZE]
     body = len(data) - 12
@@ -93,15 +107,21 @@ def check(data, title_ids):
         for k, v in enumerate(struct.unpack_from("<8Q", r, 104)):
             if not blend_ok(v):
                 bad.append("%s: blend %d is %#x: not a blend state" % (where, k, v))
-        for name, off, n, ok in U32:
+        for name, off, n, ok in U32 + (U32_V2 if version == 2 else U32_V1):
             for k, v in enumerate(struct.unpack_from("<%dI" % n, r, off)):
                 if not ok(v):
                     bad.append("%s: %s%s is %#x" % (where, name, "[%d]" % k if n > 1 else "", v))
         nans, nq = struct.unpack_from("<2I", r, 388)
-        if nans <= 24 and nq <= 32 and (any(struct.unpack_from("<24I", r, 396)[nans:]) or any(r[492 + nq:524])):
-            bad.append("%s: bytes past its %d answers and %d questions" % (where, nans, nq))
-        if any(r[524:528]):
-            bad.append("%s: its padding is not zero" % where)
+        if version == 1:
+            if nans <= 24 and nq <= 32 and (any(struct.unpack_from("<24I", r, 396)[nans:]) or any(r[492 + nq:524])):
+                bad.append("%s: bytes past its %d answers and %d questions" % (where, nans, nq))
+            if any(r[524:528]):
+                bad.append("%s: its padding is not zero" % where)
+        elif nans <= 128 and nq <= 96:
+            if not all(type_ok(b) for b in r[400:400 + nans]) or any(r[400 + nans:528]):
+                bad.append("%s: an answer that is no texture type, or bytes past its %d answers" % (where, nans))
+            if any(b > 8 for b in r[528:528 + nq]) or any(r[528 + nq:624]):
+                bad.append("%s: a question that is no texture type, or bytes past its %d questions" % (where, nq))
         if len(bad) > 40:
             bad.append("...")
             break

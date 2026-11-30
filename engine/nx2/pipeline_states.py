@@ -8,29 +8,48 @@ hookshot_pipeline_states_shipped.bin, whose pipelines the first start's shader p
 A list holds no game code: each record is a pipeline's stage code keys (hashes of the game's shaders, which the player's own
 hookshot_shaders.bin turns back into the shaders), the program variant's hash, and the formats and draw state baked into the pipeline.
 
-    <list>: "HKSTATE1", u32 record size (528), then the records:
+    <list>: "HKSTATE2", u32 record size (624), then the records:
             u64 code[4] (vertex or mesh, fragment, task, the header-only stage), u64 variant,
             u32 mesh, topology, targets, samples, depth format, has depth, u32 color formats[8], u8 color types[8],
             u64 blend[8], u32 vertex attributes[16], u32 attribute count, u32 strides[16], u32 divisors[16],
-            u32 blend enables, channel mask, polygon mode, depth clamp, alpha to coverage, pad,
-            u32 answers, u32 questions, u32 answers[24] (stage, descriptor, image, type), u8 questions[32] (each answer as asked)
+            u32 blend enables, channel mask, polygon mode, depth clamp, alpha to coverage, pad      (388 bytes: version 1's too)
+            u32 answers (<= 128), u32 questions (<= 96), u32 reserved (0; 1: a version 1 record carried),
+            u8 answers[128] (each answer's type, in the order the translation lists them), u8 questions[96] (each as asked)
+    "HKSTATE1" (528 bytes: the same 388, then u32 answers (<= 24), u32 questions (<= 32), u32 answers[24] (stage, descriptor,
+    image, type), u8 questions[32]) is read too. A record is the same pipeline in either version when its first 388 bytes are the same
+    (the identity): the merge keeps one of them, the version 2 one, and the one that kept answers over one that kept none.
 """
 import argparse
 import collections
 import struct
 import sys
 
-MAGIC = b"HKSTATE1"
-SIZE = 528
+MAGIC = b"HKSTATE2"
+SIZE = 624
+MAGIC1 = b"HKSTATE1"
+SIZE1 = 528
+CORE = 388
 
 
 def read(path):
+    """The records of a list, each as a version 2 record (a version 1 one carried: its answers' types in their order, reserved 1)"""
     with open(path, "rb") as f:
         data = f.read()
-    if data[:8] != MAGIC or struct.unpack_from("<I", data, 8)[0] != SIZE:
-        raise SystemExit("%s: not a pipeline state list" % path)
+    size = struct.unpack_from("<I", data, 8)[0] if len(data) >= 12 else 0
     body = data[12:]
-    return [body[i:i + SIZE] for i in range(0, len(body) - SIZE + 1, SIZE)]
+    if data[:8] == MAGIC and size == SIZE:
+        return [body[i:i + SIZE] for i in range(0, len(body) - SIZE + 1, SIZE)]
+    if data[:8] == MAGIC1 and size == SIZE1:
+        out = []
+        for i in range(0, len(body) - SIZE1 + 1, SIZE1):
+            r = body[i:i + SIZE1]
+            na, nq = struct.unpack_from("<2I", r, 388)
+            if na > 24 or nq > 32:
+                continue
+            types = bytes(struct.unpack_from("<I", r, 396 + 4 * k)[0] & 0xFF for k in range(na))
+            out.append(r[:CORE] + struct.pack("<3I", na, nq, 1) + types.ljust(128, b"\x00") + r[492:492 + nq].ljust(96, b"\x00"))
+        return out
+    raise SystemExit("%s: not a pipeline state list" % path)
 
 
 def describe(recs):
@@ -49,14 +68,23 @@ def main():
     p.add_argument("lists", nargs="+")
     p.add_argument("--out")
     a = p.parse_args()
-    merged, seen = [], set()
+    merged, at = [], {}   # (by identity: the first 388 bytes)
     for path in a.lists:
         recs = read(path)
         print("%s: %s" % (path, describe(recs)))
         for r in recs:
-            if r not in seen:
-                seen.add(r)
+            k = r[:CORE]
+            if k not in at:
+                at[k] = len(merged)
                 merged.append(r)
+                continue
+            old = merged[at[k]]
+            # (the same pipeline: a record that kept answers is better than one that kept none; else the version 2 one, else the first)
+            have = lambda x: struct.unpack_from("<2I", x, 388) != (0, 0)
+            if have(r) and not have(old):
+                merged[at[k]] = r
+            elif have(r) == have(old) and old[396] == 1 and r[396] == 0:
+                merged[at[k]] = r
     if a.out:
         with open(a.out, "wb") as f:
             f.write(MAGIC + struct.pack("<I", SIZE) + b"".join(merged))

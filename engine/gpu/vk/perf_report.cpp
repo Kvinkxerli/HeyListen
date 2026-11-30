@@ -630,12 +630,12 @@ void states_queue() {
     const char* why = sr::why_not(opts.send_perf == 1, telemetry_available(), getenv(HOS_TELEMETRY_PIPELINES_ENV));
     const fsys::path dir = game_dir_path();
     std::string list, shipped_bytes;
-    std::unordered_set<uint64_t> shipped;
+    std::unordered_set<uint64_t> shipped, shipped_poor;
     if (!*why) {
         shipped_bytes = read_file(dir / sr::kShippedFile, 64u << 20);
-        shipped = sr::list_hashes(shipped_bytes);
+        shipped = sr::list_hashes(shipped_bytes, &shipped_poor);
         list = read_file(dir / sr::kListFile, 64u << 20);
-        if (shipped.empty()) why = "no shipped pipeline state list to tell new records from";
+        if (shipped.empty() && shipped_poor.empty()) why = "no shipped pipeline state list to tell new records from";
         else if (sr::list_records(list).empty()) why = "this session recorded no pipeline states";
     }
     if (*why) {
@@ -645,7 +645,7 @@ void states_queue() {
     bool valid = false;
     const std::string sent_bytes = read_file(dir / sr::kSentFile, sr::kMaxSentFile);
     const std::unordered_set<uint64_t> sent = sr::sent_decode(sent_bytes, &valid);
-    const sr::Batch batch = sr::select_new(list, shipped, sent);
+    const sr::Batch batch = sr::select_new(list, shipped, sent, sr::kMaxRecords, &shipped_poor);
     if (!batch.count) {
         if (first) logf("vk: pipeline states: 0 new records (%zu in the shipped list, %zu sent before, %zu not fit to send)", batch.in_shipped, batch.already_sent, batch.refused);
         return;

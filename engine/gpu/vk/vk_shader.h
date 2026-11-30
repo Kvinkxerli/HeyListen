@@ -160,7 +160,8 @@ std::unique_ptr<Program> seed_program_of(const uint64_t code[3], bool mesh, cons
 /// (Program::questions) and taking those answers (Program::answers); kept in memory for the precompile, and in the program cache.
 /// Null when a stage is not in the seed or it does not translate
 const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t attributes[16], const uint8_t color_types[8],
-                               const std::vector<uint8_t>& questions, const std::vector<Program::Answer>& answers);
+                               const std::vector<uint8_t>& questions, const std::vector<Program::Answer>& answers,
+                               const std::vector<uint8_t>* order = nullptr);
 /// (RX_VK_STATE_LIST_DIAG) the stage a code key is in the seed (-1: absent), and why the last seed_variant_of of this thread gave what it gave
 int seed_stage_of(uint64_t code);
 const char* seed_variant_why(const char** desc, size_t* questions_used);

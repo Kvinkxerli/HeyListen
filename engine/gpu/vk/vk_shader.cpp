@@ -471,6 +471,9 @@ struct QuestionsNoted {
     ~QuestionsNoted() { questions_out = nullptr; }
 };
 thread_local const std::vector<Program::Answer>* answers_in = nullptr;   // (and the variant's answers then)
+// (version 2 of the pipeline state list: the answers' types in the order the translation lists its answers: the descriptors are its own)
+thread_local const std::vector<uint8_t>* answers_order_in = nullptr;
+thread_local bool answers_order_fit = true;   // (whether the translation had as many answers as the record)
 
 class Env final : public Shader::Environment {
 public:
@@ -506,6 +509,10 @@ public:
             const nvn_p_bind_buf& u = s.ubo[nvn.stage][index - 3];
             uint32_t v = 0;
             if (u.addr && (uint64_t)offset + 4 <= (uint64_t)u.size) host->gpu_read(u.addr + offset, &v, 4);
+            // (the pipeline state list's variants, nothing bound: a word names a texture slot, and a zero is no texture: each word is given
+            // a slot of its own, as play's are, so that the translation has the descriptors play's had. RX_VK_STATE_LIST_TOKEN=0: off)
+            static const bool token = !getenv("RX_VK_STATE_LIST_TOKEN") || atoi(getenv("RX_VK_STATE_LIST_TOKEN")) != 0;
+            if (!u.addr && questions_in && token) v = ((uint32_t)(index & 0xF) << 8 | (offset >> 2 & 0xFF)) + 1;
             return v;
         }
         return 0;
@@ -1039,13 +1046,8 @@ uint64_t answers_hash(const Program& p) {
 }
 // (an unbound slot answers what the instruction itself says: nothing to tell the variants apart by, and a program prepared before
 // the game, with nothing bound at all, comes out as the plain variant of each of its slots)
-void record_answers(Program& p, const NvnState& s) {
+void record_answers_live(Program& p, const NvnState& s) {
     p.answers.clear();
-    if (answers_in && answers_fit(p, *answers_in)) {   // (the pipeline state list's variant: the answers it was made with)
-        p.answers = *answers_in;
-        p.variant = answers_hash(p);
-        return;
-    }
     for (size_t k = 0; k < p.stages.size(); k++) {
         const auto& list = p.stages[k].info.texture_descriptors;
         for (size_t i = 0; i < list.size(); i++)
@@ -1063,6 +1065,23 @@ void record_answers(Program& p, const NvnState& s) {
     }
     for (Program::Answer& a : p.answers) a.type = canonical_answer(p, a, a.type);
     p.variant = answers_hash(p);
+}
+void record_answers(Program& p, const NvnState& s) {
+    p.answers.clear();
+    if (answers_order_in) {   // (version 2: the translation's own list, the record's types in it)
+        record_answers_live(p, s);
+        answers_order_fit = p.answers.size() == answers_order_in->size();
+        if (answers_order_fit)
+            for (size_t k = 0; k < p.answers.size(); k++) p.answers[k].type = (*answers_order_in)[k];
+        p.variant = answers_hash(p);
+        return;
+    }
+    if (answers_in && answers_fit(p, *answers_in)) {   // (the pipeline state list's variant: the answers it was made with)
+        p.answers = *answers_in;
+        p.variant = answers_hash(p);
+        return;
+    }
+    record_answers_live(p, s);
 }
 /// Whether the textures bound now answer what the variant's translation was told (a variant whose translation
 /// asked nothing stands for any, and an unbound slot takes any)
@@ -2370,7 +2389,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         }
         for (const Stage& st : p.stages)
             if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
-        if (questions || answers_in) record_answers(p, s);
+        if (questions || answers_in || answers_order_in) record_answers(p, s);
         st_translated++;
         ptr_diag_log(p.key, csc ? "compute" : fsc ? "graphics" : "vertex");
         if (seed_capture) *seed_capture = std::move(kept);
@@ -3529,7 +3548,8 @@ std::unique_ptr<Program> seed_program_of(const uint64_t code[3], bool mesh, cons
     return seed_translate(by_stage, attributes, color_types, key_out);
 }
 const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t attributes[16], const uint8_t color_types[8],
-                               const std::vector<uint8_t>& questions, const std::vector<Program::Answer>& answers) {
+                               const std::vector<uint8_t>& questions, const std::vector<Program::Answer>& answers,
+                               const std::vector<uint8_t>* order) {
     seed_why = "stage not in the seed", seed_desc[0] = 0;
     const SeedStage* by_stage[8]{};
     const int want[3] = {mesh ? 7 : 0, 1, mesh ? 6 : -1};
@@ -3560,13 +3580,13 @@ const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t
     p->fallback = mesh && dev.uses_mesh_fallback(by_stage[6] != nullptr);   // (as play makes it, mesh_program_locked: a fallback one is an ordinary graphics pipeline)
     p->mesh = mesh && !p->fallback;
     p->codes[0] = code[0], p->codes[1] = code[1], p->codes[2] = code[2];
-    questions_in = &questions, questions_at = 0, answers_in = &answers;
-    struct Reset { ~Reset() { questions_in = nullptr, answers_in = nullptr; } } reset;
+    questions_in = &questions, questions_at = 0, answers_in = order ? nullptr : &answers, answers_order_in = order, answers_order_fit = true;
+    struct Reset { ~Reset() { questions_in = nullptr, answers_in = nullptr, answers_order_in = nullptr; } } reset;
     if (mesh) translate_mesh_into(*p, *blank, by_stage[6] ? &code_of[6] : nullptr, code_of[7], nullptr, fs, color_types);
     else translate_into(*p, *blank, &code_of[0], fs, nullptr, color_types);
     if (p->failed) return seed_why = "translation failed", nullptr;
     seed_qused = questions_at;
-    seed_why = answers_fit(*p, answers) ? "translated, answers fit" : "translated, answers do not fit the descriptor lists";
+    seed_why = (order ? answers_order_fit : answers_fit(*p, answers)) ? "translated, answers fit" : "translated, answers do not fit the descriptor lists";
     {
         size_t at = 0;
         for (size_t k = 0; k < p->stages.size() && at + 12 < sizeof seed_desc; k++)

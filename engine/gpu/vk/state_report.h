@@ -6,7 +6,7 @@
 // have, so that the list a release ships can grow from what players meet.
 //
 // On only with "Send performance statistics" (the same row, the same address) and not HL_TELEMETRY_PIPELINES=0. A record is the
-// state list's own (vk_draw.cpp StateRec, 528 bytes: hashes of the stages' code keys, formats and draw state, nothing of the game's
+// state list's own (vk_draw.cpp StateRecV2, 624 bytes: hashes of the stages' code keys, formats and draw state, nothing of the game's
 // code or data); it is checked here by the rules tools/release/check_states.py holds a shipped list to (every field in the range it
 // can have, no name, no path), and one that fails is left out. At most kMaxRecords a session; the hashes of those queued are kept
 // in hookshot_pipeline_states_sent.bin beside the list, so that no record is queued twice.
@@ -27,22 +27,25 @@
 
 namespace mkwvk::state_report {
 
-constexpr size_t kRecordSize = 528;    // (vk_draw.cpp StateRec, static_assert there; nx2/pipeline_states.py has the layout)
-constexpr size_t kHeaderSize = 12;     // ("HKSTATE1", u32 record size)
-constexpr char kListMagic[8] = {'H', 'K', 'S', 'T', 'A', 'T', 'E', '1'};
+constexpr size_t kRecordSize1 = 528;   // (version 1: vk_draw.cpp StateRecV1, static_assert there; nx2/pipeline_states.py has the layout)
+constexpr size_t kRecordSize = 624;    // (version 2: StateRecV2: what the game writes and sends)
+constexpr size_t kCore = 388;          // (what both start with)
+constexpr size_t kHeaderSize = 12;     // ("HKSTATE2", u32 record size)
+constexpr char kListMagic1[8] = {'H', 'K', 'S', 'T', 'A', 'T', 'E', '1'};
+constexpr char kListMagic[8] = {'H', 'K', 'S', 'T', 'A', 'T', 'E', '2'};
 constexpr char kSentMagic[8] = {'H', 'K', 'S', 'E', 'N', 'T', '1', 0};
 /// The records one session queues at most: 1800 of them are 0.95 MB, 1.27 MB as base64. More wait for the next session
 constexpr size_t kMaxRecords = 1800;
 constexpr size_t kMaxSentFile = 4u << 20;   // (the memory of what was sent: read to here)
-constexpr int kFormat = 1;                  // ("v" in the payload)
+constexpr int kFormat = 2;                  // ("v" in the payload)
 
 constexpr const char* kListFile = "hookshot_pipeline_states.bin";
 constexpr const char* kShippedFile = "hookshot_pipeline_states_shipped.bin";
 constexpr const char* kSentFile = "hookshot_pipeline_states_sent.bin";
 
-inline uint64_t record_hash(const uint8_t* r) {   // (vk_draw.cpp state_hash: FNV-1a over the record)
+inline uint64_t record_hash(const uint8_t* r) {   // (vk_draw.cpp state_hash: FNV-1a over the common 388 bytes, whatever the version)
     uint64_t h = 0xCBF29CE484222325ull;
-    for (size_t i = 0; i < kRecordSize; i++) h = (h ^ r[i]) * 1099511628211ull;
+    for (size_t i = 0; i < kCore; i++) h = (h ^ r[i]) * 1099511628211ull;
     return h;
 }
 
@@ -61,15 +64,15 @@ inline bool blend_ok(uint64_t v) {   // (check_states.py blend_ok: NVN's factors
     return (v >> 31 & 7) <= 5 && (v >> 34 & 7) <= 5;
 }
 /// A name no list may hold (check_states.py NAMES), as ASCII or UTF-16, in any case
-inline bool has_name(const uint8_t* r) {
+inline bool has_name(const uint8_t* r, size_t size) {
     static const char* const names[] = {"zelda", "ocarina", "hyrule", "navi", "kokiri", "nintendo", "switch", "hookshot", "heylisten", "users", "appdata"};
     uint8_t low[kRecordSize];
-    for (size_t i = 0; i < kRecordSize; i++) low[i] = (r[i] >= 'A' && r[i] <= 'Z') ? (uint8_t)(r[i] + 32) : r[i];
+    for (size_t i = 0; i < size; i++) low[i] = (r[i] >= 'A' && r[i] <= 'Z') ? (uint8_t)(r[i] + 32) : r[i];
     for (const char* n : names) {
         const size_t len = strlen(n);
-        for (size_t i = 0; i + len <= kRecordSize; i++)
+        for (size_t i = 0; i + len <= size; i++)
             if (!memcmp(low + i, n, len)) return true;
-        for (size_t i = 0; i + 2 * len <= kRecordSize; i++) {
+        for (size_t i = 0; i + 2 * len <= size; i++) {
             size_t k = 0;
             while (k < len && low[i + 2 * k] == (uint8_t)n[k] && low[i + 2 * k + 1] == 0) k++;
             if (k == len) return true;
@@ -81,14 +84,14 @@ inline bool path_char(uint8_t c) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ' ' || c == '_' || c == '.' || c == '-';
 }
 /// A path (check_states.py PATH): a drive letter, a colon, a separator and three name characters; or two backslashes and three
-inline bool has_path(const uint8_t* r) {
-    for (size_t i = 0; i + 6 <= kRecordSize; i++) {
+inline bool has_path(const uint8_t* r, size_t size) {
+    for (size_t i = 0; i + 6 <= size; i++) {
         const uint8_t c = r[i];
         if (((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) && r[i + 1] == ':' && (r[i + 2] == '\\' || r[i + 2] == '/') &&
             path_char(r[i + 3]) && path_char(r[i + 4]) && path_char(r[i + 5]))
             return true;
     }
-    for (size_t i = 0; i + 5 <= kRecordSize; i++)
+    for (size_t i = 0; i + 5 <= size; i++)
         if (r[i] == '\\' && r[i + 1] == '\\' && path_char(r[i + 2]) && path_char(r[i + 3]) && path_char(r[i + 4]) && r[i + 2] != ' ' &&
             r[i + 3] != ' ' && r[i + 4] != ' ')   // (a UNC name: no spaces)
             return true;
@@ -116,34 +119,54 @@ inline bool record_ok(const uint8_t* r) {
         if (u32(r, 236 + 4 * k) > 0xFFFF || u32(r, 300 + 4 * k) > 0xFFFFF) return false;   // (strides, divisors)
     if (u32(r, 364) > 0xFF || u32(r, 372) > 0xFFFF || u32(r, 376) > 1 || u32(r, 380) > 1 || u32(r, 384) != 0) return false;
     const uint32_t nanswers = u32(r, 388), nquestions = u32(r, 392);
-    if (nanswers > 24 || nquestions > 32) return false;
-    for (int k = 0; k < 24; k++) {
-        const uint32_t a = u32(r, 396 + 4 * k);
-        if ((a >> 28) > 5 || ((a >> 9) & 7) != 0) return false;
-        if ((unsigned)k >= nanswers && a) return false;   // (nothing past the answers it has)
+    if (nanswers > 128 || nquestions > 96 || u32(r, 396) > 1) return false;   // (the reserved word: 1 = carried from version 1)
+    for (size_t k = 0; k < 128; k++) {   // (an answer: a texture type 0 to 8, 0x80 added for an integer format, or 0xFF: nothing bound)
+        const uint8_t a = r[400 + k];
+        if (k >= nanswers ? a != 0 : !((a & 0x7F) <= 8 || a == 0xFF)) return false;
     }
-    for (size_t i = 492 + nquestions; i < 524; i++)
-        if (r[i]) return false;
-    for (size_t i = 524; i < kRecordSize; i++)
-        if (r[i]) return false;
-    return !has_name(r) && !has_path(r);
+    for (size_t k = 0; k < 96; k++) {   // (a question: a texture type, or whether the format is integer)
+        const uint8_t q = r[528 + k];
+        if (k >= nquestions ? q != 0 : q > 8) return false;
+    }
+    return !has_name(r, kRecordSize) && !has_path(r, kRecordSize);
 }
 
 /// The records of a state list's bytes, as pointers into it (none when it is not a list: its magic and record size are checked;
 /// a record cut short at the end is not one)
-inline std::vector<const uint8_t*> list_records(const std::string& bytes) {
-    std::vector<const uint8_t*> out;
-    if (bytes.size() < kHeaderSize || memcmp(bytes.data(), kListMagic, 8)) return out;
+/// 1 or 2: the version of a list's header (0: not a list)
+inline int list_version(const std::string& bytes) {
+    if (bytes.size() < kHeaderSize) return 0;
     const uint8_t* b = (const uint8_t*)bytes.data();
-    if (detail::u32(b, 8) != kRecordSize) return out;
-    for (size_t at = kHeaderSize; at + kRecordSize <= bytes.size(); at += kRecordSize) out.push_back(b + at);
+    if (!memcmp(bytes.data(), kListMagic, 8) && detail::u32(b, 8) == kRecordSize) return 2;
+    if (!memcmp(bytes.data(), kListMagic1, 8) && detail::u32(b, 8) == kRecordSize1) return 1;
+    return 0;
+}
+/// The records of a state list's bytes of either version, as pointers into it (none when it is not a list: its magic and record size are
+/// checked; a record cut short at the end is not one). *size: the record size of the version
+inline std::vector<const uint8_t*> list_records(const std::string& bytes, size_t* size = nullptr) {
+    std::vector<const uint8_t*> out;
+    const int v = list_version(bytes);
+    const size_t rs = v == 1 ? kRecordSize1 : kRecordSize;
+    if (size) *size = rs;
+    if (!v) return out;
+    const uint8_t* b = (const uint8_t*)bytes.data();
+    for (size_t at = kHeaderSize; at + rs <= bytes.size(); at += rs) out.push_back(b + at);
     return out;
 }
 
 /// The hashes of every record in a list (the shipped one: what the player's game already has the pipelines of)
-inline std::unordered_set<uint64_t> list_hashes(const std::string& bytes) {
+/// A record that kept no answers although its variant has some (a program with more than the version had room for): its pipeline cannot be
+/// prepared from it. A version 2 record of the same identity that has answers is worth sending once (select_new)
+inline bool record_poor(const uint8_t* r) {
+    return detail::u32(r, 388) == 0 && detail::u32(r, 392) == 0 && detail::u64(r, 32) != 0;
+}
+/// *poor: the identities of the records that are poor (not in the returned set: those are what the game already has whole)
+inline std::unordered_set<uint64_t> list_hashes(const std::string& bytes, std::unordered_set<uint64_t>* poor = nullptr) {
     std::unordered_set<uint64_t> out;
-    for (const uint8_t* r : list_records(bytes)) out.insert(record_hash(r));
+    for (const uint8_t* r : list_records(bytes)) {
+        if (poor && record_poor(r)) poor->insert(record_hash(r));
+        else out.insert(record_hash(r));
+    }
     return out;
 }
 
@@ -177,13 +200,16 @@ struct Batch {
 /// The records of the player's list that are not in the shipped list, not queued before, pass record_ok and are not repeated: the
 /// first `cap` of them in the list's order
 inline Batch select_new(const std::string& player_list, const std::unordered_set<uint64_t>& shipped,
-                        const std::unordered_set<uint64_t>& sent, size_t cap = kMaxRecords) {
+                        const std::unordered_set<uint64_t>& sent, size_t cap = kMaxRecords,
+                        const std::unordered_set<uint64_t>* shipped_poor = nullptr) {
     Batch b;
     std::unordered_set<uint64_t> seen;
     std::string body;
+    const bool v1 = list_version(player_list) == 1;   // (the game writes its own list again as version 2 at its start: a list that is still version 1 sends nothing)
     for (const uint8_t* r : list_records(player_list)) {
         const uint64_t h = record_hash(r);
-        if (shipped.count(h)) { b.in_shipped++; continue; }
+        if (v1) { b.refused++; continue; }
+        if (shipped.count(h) || (shipped_poor && shipped_poor->count(h) && record_poor(r))) { b.in_shipped++; continue; }   // (a poor shipped record is bettered by one with answers, once)
         if (sent.count(h)) { b.already_sent++; continue; }
         if (!seen.insert(h).second) { b.twice++; continue; }
         if (!record_ok(r)) { b.refused++; continue; }
