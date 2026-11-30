@@ -2,7 +2,7 @@
 
 Copyright (C) 2026 Sacrappy. Additional terms under GNU GPL v3 section 7(b): see ADDITIONAL-TERMS.md
 
-Status: a first pass, written on 29 Nov 2026 and corrected on 30 Nov; it will be corrected again as the open items are measured. It feeds the engine refactor (`refactor-plan.md`).
+Status: a first pass, written on 29 Nov 2026, corrected on 30 Nov and again the same day with the fifth batch of run counters; it will be corrected again as the open items are measured. It feeds the engine refactor (`refactor-plan.md`, `refactor-spec.md`).
 
 Scope: where the recompiled game spends its frame, how the CPU and the GPU exchange data, and what a native x86_64 engine side would do instead. Written in our own words from reading the lifted C and from run counters. It contains no lifted code, no decompiled text and no game data. Function names are ours; addresses are guest addresses (module base 0x80000000). Every statement carries one tag: READ (seen in the lifted code), MEASURED (a run counter; Market scene unless stated), INFERRED (deduced, not confirmed).
 
@@ -11,10 +11,10 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 - A frame goes through a top-level frame function (f_809667b0 -> f_83b6ea90 -> f_8348c680), a calc step (f_802eabd0 -> delegate runner f_802eacc0) and a module frame (f_80706be0). READ.
 - Work is split into job groups. Builder f_80070ea0 turns a job description (a table of jobs with ordering edges) into a group; runner f_80070b20 / f_8007fe60 hands the jobs to the main thread and five module workers with an atomic counter. READ.
 - Four group runs per steady frame (the order of the first one against the second is NOT settled: the calc step's group is started by a delegate callback of f_802eacc0; list order below is by role):
-  1. the calc step's own group: about 40 job calls, 8.7 ms of job time (8 executor gates f_83b001c0 at about 0.7 ms each, 2 graphics recording jobs f_80083580 at about 1.1 ms each, sound jobs, the culling job f_800998a0 six times);
+  1. the calc step's own group, which is the 84-job description of item 4 below (about 40 job calls, 8.7 ms of job time in the earlier counters: 8 executor gates f_83b001c0 at about 0.7 ms each, 2 graphics recording jobs f_80083580 at about 1.1 ms each, sound jobs, the culling job f_800998a0 six times);
   2. the 54-job description: 49 module wrapper jobs (run method f_83b78d80), the actor stage f_83aff1f0 (4.2 to 5.3 ms a call, measured: almost all of it waiting in the stage bracket for the other executors; see section 4), three f_805591e0 jobs, two small ones; 6.6 ms of job time;
   3. the 18-job description: all wrappers, 53 microseconds;
-  4. the present step's 8-job description, whose run method f_80083960 is the render item runner (culling, recording, GPU result readers, graphics jobs).
+  4. the calc step's own 84-job description (run site 0x802ead44; it holds the culling job, the batch jobs and ALL the frame's draw issue: 420 draws a frame in the Market, 679 in Hyrule Field, about four fifths of them on the module workers; 11.5 ms of wall time under heavy probes; a chain of six fork/join groups, twelve stages deep) and, last, the present step's 8-job description (render items, 0.2 ms).
   Two more passes run only in the first frames. READ for the order and classes, MEASURED for the times.
 - The module system registers six named stages (moduleCalc_, draw3DOpa_, draw3DXlu_, draw2D_, drawTool2D_, drawTool2DSuper_) in f_83b797e0. Which group is which stage is INFERRED: group 2 is the calc stage; the render item runner carries the 3D stages, and the key masks of the recording items are the pass kinds.
 - Dependency chain across groups: calc, then view setup, then culling and batch jobs, then recording, then submit. INFERRED from data flow (camera written in calc and read by culling; culling lists read by recording).
@@ -32,10 +32,10 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 - Native: CPU frustum culling plus GPU occlusion results consumed one frame late with a version stamp (the game already does this for R4). READ for the stamp rule.
 
 ### 2.3 Recorded draw lists and their replay
-- The batch job f_8009bb80 (one per draw list) is a producer: it walks the list, builds instance records (112 bytes each, f_8009ba60, f_814e86b0), writes uniform blocks, and records per-draw command lists through f_806002e0 (begin, end, commit via f_834bf260, f_834bb6b0, f_8007de00). It does not emit the draw calls itself. READ (an earlier reading that it did was refuted by counters).
-- Draw calls are emitted in the recording items: f_80084de0 with three inlined key loops emits about 60 percent of the draws; the rest come from the other emitter groups (2.5). 1,144 draws per frame in Market, 984 in Field. READ for structure, MEASURED for counts.
+- The batch job f_8009bb80 (one per draw list) walks the list, builds instance records (112 bytes each, f_8009ba60, f_814e86b0), writes uniform blocks, and issues about 64 draws a frame itself through three draw stubs; it also reaches the per-draw list recorder f_806002e0, which runs only 0.4 to 1.9 times a frame, in bursts at zone start. READ and MEASURED (COUNT5).
+- Draw calls: ALL of the frame's draws (420 in the Market, 679 in Hyrule Field at the host's draw entry points; the earlier counters gave 1,144 and 984 at another counting point, not reconciled) are issued inside the calc step's 84-job run, about four fifths of them on the module workers. The recording items (f_80084de0) run 0.00 to 0.02 items a frame: they are NOT the main source (an earlier reading of 60 percent is withdrawn). Which job classes issue the other draws is NOT YET ATTRIBUTED (counter 91). MEASURED.
 - The commit f_8007de00 stores a finished list into a slot of a command-memory manager under a mutex pair; the host replays the lists later. READ.
-- Native: replace per-draw recorded lists by a flat draw array per pass (sorted by the existing key), built by jobs and consumed by one native submit loop.
+- Native: replace the host's per-call recording of the draw stream by a flat draw array per pass, built by the jobs and consumed by one native submit loop; the lifted jobs keep issuing the draws at first.
 
 ### 2.4 PrepareDraw and state diffing
 - f_8008fc00 PrepareDraw compares the draw's state with the previous one and emits only changed bindings, through a per-variant table at 0x84c29878. READ.
@@ -43,7 +43,7 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 - Native: a state hash per draw; diff inside the native submit loop. INFERRED.
 
 ### 2.5 The four draw-emitter groups
-- (a) the recording item key loops (f_80084de0); (b) the model path (display lists built by f_804566e0; mesh draw through a virtual method at vtable offset 488; the concrete classes are not recovered); (c) a family of direct-draw functions in the 0x815xxxxx range; (d) the post pass (f_80299510). READ for the groups, INFERRED for how the draws split between them.
+- The groups of draw emitters are NOT yet attributed: the measured sites are the batch job's draw stubs (about 64 draws a frame) and its other indirect calls (f_80517330 about 70 calls, f_800a8770 50, f_80ddcb00 7.5, f_814fb9a0 4); the remaining draws (about 350 of 420 in the Market) come from job items of the 84-job description that have not been attributed. OPEN.
 - Native: one emitter interface (mesh, direct, post), each filling the flat draw array.
 
 ### 2.6 The UI stage
@@ -53,7 +53,7 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 ## 3. Skinning
 - Animation evaluation (f_801d99a0, about 548 evaluations a frame, 1.57 ms in total) runs inside the actor update, inside the actor stage. READ for the call chain (f_801d7ac0, f_80c934b0, f_8030b390, the actor update bodies), MEASURED for count and time.
 - The pose (world matrices, 64-byte stride) lives in guest RAM. Per draw list, the batch job calls the palette writer f_81500200, which multiplies each joint's bind matrix by its pose matrix and writes 3x4 matrices (48 bytes per joint) into the mapped uniform block of the current ring slot. READ.
-- The pose array is filled by the vendor animation library's tasks (chain f_8189b0e0 <- f_818a41e0 <- f_81890a80 <- f_81884800), run as job items in the actor stage; the skeleton the palette reads is the model file's own skeleton block loaded in place; pose entries are 64-byte records (3x4 row-major in the first 48 bytes) in the model's own space, indexed by bone index (the position of the bone in the skeleton's bone array). READ for the chain and layouts, INFERRED for the space. Whether the pose task of a frame finishes before the batch job reads it in the same frame is OPEN.
+- The pose is produced by the animation step f_801d7ac0 (14.6 calls a frame in the Market, on the executor threads, finishing 2 to 6 ms into the frame, 8 to 18 ms before the first palette write in steady frames; the vendor animation library chain that an earlier reading named never runs). The palette is written on the main thread (71 to 82 calls a frame). The skeleton the palette reads is the model file's own skeleton block loaded in place; pose entries are 64-byte records (3x4 row-major in the first 48 bytes) in the model's own space, indexed by bone index. READ and MEASURED. The store that fills an animated actor's pose entry is not identified. OPEN.
 - Native: compute the palette in the pose job and write it straight into the upload buffer; the palette loop is a small AVX2 kernel.
 
 ## 4. The actor system
@@ -66,8 +66,8 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 - Native: an entity table with explicit create and destroy queues drained at a fixed point of the frame; this replaces the polling thread; the scheduler replaces the dispatcher and its bracket (the 41 actor update calls stay lifted at first).
 
 ## 5. The player's facing
-- A chain from a module global (GOT slot 0x84c9e888) reaches the aim vector (three floats), read by the aim-to-angular-target function f_830395d0 and then by f_80950f40, f_8094fde0 and f_8014b790, which produce the next angular velocity. READ.
-- Who writes the aim vector is not identified: 37 functions read the chain, none writes it (so it is written through another pointer, probably the active camera's state: INFERRED). OPEN.
+- A chain from a module global leads to an aim-vector object that is NOT built in normal play (first person, Z-target, attacks, shield, items, zone change: the reader never ran and the chain stayed empty); it appears only in states not yet reached (aiming camera, ledge takeoff). MEASURED. The facing of the player is driven by the walking and lock-on actions; the body turn goes through the physics body setter.
+- The writer of the aim object is not identified because the object was never built in the tested states. OPEN.
 - Native: expose facing as an engine value written before f_830395d0 runs (VR can supply it from a head or hand pose). INFERRED.
 
 ## 6. Exchanges with the GPU
@@ -78,7 +78,7 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 
 ## 7. Effects (vfx)
 - The effect engine is a vendor library linked into the module (about 2,500 functions, 213,000 lifted lines, in the 0x8120xxxx range). READ.
-- Per-frame effect update runs as job items from the job runner (chain f_8126f660 <- f_81270540 <- f_8007f340 <- f_8007fe60) on module workers, and writes per-emitter constants through the uniform wrapper f_800a8df0. READ.
+- Per-frame effect update: about 37 effect-set updates a frame (Market) and 3.4 renderer-module calls a frame, on the main thread and the workers; the setup function an earlier reading named never runs; time below 0.2 ms a frame in the partial counts (complete time not obtained). READ and MEASURED. The effect library writes its per-emitter constants through the uniform wrapper f_800a8df0.
 - Effect resources load on two loader threads at zone change. READ.
 - GPU particle state is the R6 block updated by a compute dispatch. READ.
 - The per-frame cost of the effect update is not measured. OPEN.
@@ -91,4 +91,4 @@ Scope: where the recompiled game spends its frame, how the CPU and the GPU excha
 - Native: an engine IO queue with the same key contract, decompression on IO threads, a pool arena committed up front, and a compose job that hands GPU-ready data over without a copy. INFERRED.
 
 ## 9. Open items
-Edge tables of the three job descriptions; the pose producer; the aim vector writer; the full list of parameters the 0x8034 family sets (section 6); per-frame effect cost; the concrete mesh draw classes; the request keys of the resource system; per-stage physics times.
+The attribution of the draws to job classes (counter 91); the store that fills an animated actor's pose entry; the aim vector writer; the full list of parameters the 0x8034 family sets (section 6); per-frame effect cost; the concrete mesh draw classes; the request keys of the resource system; per-stage physics times.
