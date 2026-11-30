@@ -3393,7 +3393,19 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         // stayed zero, and the foliage's dithered LOD crossfade, which reads them, left trees bare at mid distance, #1151.
         // 3D images take the usage on the driver's word for the 2D one: the query does not cover 2D_ARRAY_COMPATIBLE's
         // per-slice attachment views)
-        if (format_props(raw).optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) {
+        // (issue 144, GTX 1060 3GB, NVIDIA driver 0x914fc000: the driver takes the usage and the views, and the first area's
+        // load loses the device inside these draws, both runs, with the checkpoints on 53509044401d78d2; left out (no usage, so
+        // no view: draw.cpp's default rule skips the pass) the game plays, with the known cost of #1151: trees bare at mid
+        // distance. By default on NVIDIA GPUs without mesh shaders (Pascal and older); RX_VK_BC_RAW_TARGET=1 / 0 decides over it)
+        static const bool raw_target = [] {
+            const char* e = getenv("RX_VK_BC_RAW_TARGET");
+            if (e) return atoi(e) != 0;
+            const bool off = dev.props.vendorID == 0x10de && !dev.mesh_shader;
+            if (off) logf("vk: BC images are not made raw colour attachments on this GPU (an NVIDIA GPU without mesh shaders: issue 144); "
+                          "the noise volumes' pass is left out (RX_VK_BC_RAW_TARGET=1: made)");
+            return !off;
+        }();
+        if (raw_target && (format_props(raw).optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
             // (asked with the flags a 3D image is made with below; a refused image is made again without the usage)
             const VkImageCreateFlags asked = flags | (x.type != VK_IMAGE_TYPE_3D ? 0u
                 : VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT | (dev.view_2d_of_3d ? VK_IMAGE_CREATE_2D_VIEW_COMPATIBLE_BIT_EXT : 0u));
