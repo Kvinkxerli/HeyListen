@@ -3171,7 +3171,16 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     {   // (RX_VK_SHADOW_SHIFT=<1..3>, a quality option, off by default: the game's sun shadow map, a square depth-only 2D image of 8192
         // texels or more (12288 x 12288 D16, 288 MB), is made 2^n times smaller in each direction. The guest still addresses it
         // at its own size: draw.cpp's viewport, scissor and clears shrink with it, and no upload goes into it)
-        static const uint32_t shift = getenv("RX_VK_SHADOW_SHIFT") ? (uint32_t)std::clamp(atoi(getenv("RX_VK_SHADOW_SHIFT")), 0, 3) : 0u;
+        // (issue 118, an RTX 3050 Ti Laptop: 4 GB, 3370 MB allowed, 3994 MB used, GPU 93 ms a frame: by default a card with 4.5 GB of VRAM
+        // or less gets the map at half size each way (288 -> 72 MB; the shadows' edges a little softer); RX_VK_SHADOW_SHIFT=0 keeps it whole)
+        static const uint32_t shift = [] {
+            if (const char* e = getenv("RX_VK_SHADOW_SHIFT")) return (uint32_t)std::clamp(atoi(e), 0, 3);
+            const uint64_t vram = device_vram_bytes();
+            const bool small = dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && vram && vram <= (4608ull << 20);
+            if (small) logf("vk: the sun's shadow map at half size each way by default (%llu MB of VRAM: 4.5 GB or less; RX_VK_SHADOW_SHIFT=0: whole)",
+                            (unsigned long long)(vram >> 20));
+            return small ? 1u : 0u;
+        }();
         if (shift && depth && x.aspect == VK_IMAGE_ASPECT_DEPTH_BIT && d.target == NVN_TEXTURE_TARGET_2D && d.width == d.height &&
             d.width >= 8192 && d.samples <= 1 && d.depth <= 1) {
             x.shrink = shift;
