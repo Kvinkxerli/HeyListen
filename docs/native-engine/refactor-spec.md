@@ -1,18 +1,18 @@
-# Refactor specification, fourth version (30 November 2026)
+# Refactor specification, fifth version (30 November 2026)
 
 Copyright (C) 2026 Sacrappy. Additional terms under GNU GPL v3 section 7(b): see ADDITIONAL-TERMS.md
 
 ## One-page summary for the owner
 
-Where the 19 ms go (RTX 3050, Market, 1440p). Three things run side by side and the slowest sets the pace. The graphics card, measured on the 3050 itself today: 14.5 ms at full resolution, 10.9 ms at half, 10.3 ms at the lowest level (a third); 9.7 ms of it does not shrink with resolution. Our layer that turns the game's drawing orders into real graphics calls and hands them to the driver: about 17.3 ms, 10 of them inside the driver. The game's own code: about 9.5 ms on the main PC, not yet measured on the 3050. The frame rate stops improving below 75 % resolution (57 to 58 fps from 75 % down, 53.5 at full): from there the replay layer, not the card, is the ceiling.
+Where the 19 ms go (RTX 3050, 1440p). Three things run side by side and the slowest sets the pace. The graphics card, measured on the 3050 itself in three scenes: at full resolution 14.5 ms (Market), 15.0 ms (Hyrule Field), 10.8 ms (Kokiri Forest); at half resolution 10.9, 11.0 and about 8.7; a part of 9.7, 9.7 and 7.9 ms does not shrink with resolution. Our layer that turns the game's drawing orders into real graphics calls and hands them to the driver is the ceiling: about 17.3 ms in the Market, 16.3 in the Field, 15.6 in Kokiri. The game's own code takes about 9.5 ms on the main PC; not yet measured on the 3050.
 
-What rewriting the game's code can give. It is the smallest of the three. A native scheduler and native kernels could save 2 to 3.5 ms on the game's side and 1 to 3 ms of processor time spread over the threads, which also frees cores for the replay layer. Alone it moves the 3050's frame rate little. All the frame's draws are issued inside one stage of that code, mostly by worker threads.
+What rewriting the game's code can give. It is the smallest of the three: 2 to 3.5 ms on the game's side and 1 to 3 ms of processor time spread over the threads, which also frees cores for the replay layer. Alone it moves the 3050's frame rate little.
 
-Is 120 fps out of reach? Not any more on the card alone, but only at the edge. At the lowest resolution level the card needs 10.3 ms; with the volumetric fog off (0.7 ms) and our emulation layer removed (about 1.4 ms) about 8.2 ms, which is the budget (8.33), with the barrier work (up to 0.7 ms) a little below. And the replay layer must first fall from 17.3 ms to 8.33 ms, which is the bigger job.
+Is 120 fps possible, scene by scene? Kokiri Forest: the card already reaches the budget (8.3 ms once, 9.0 ms once at half resolution) and has room with fog off; only the replay layer (15.6 ms to 8.33) stands in the way. Market and Hyrule Field: the card is at the edge only at the lowest levels with fog off and our emulation layer removed (about 8.2 ms in the Market at the lowest level; about 8.8 ms in the Field at half resolution, no lower level measured there). In every scene the replay layer is the larger job.
 
-Three decisions asked of you. (1) What "120 fps" means: rendered frames, or presented frames with frame generation, and at which resolution (the lowest level, a third of the pixels, is the only one that comes near). (2) May graphics options be lowered for the 120 profile (fog off, shadow size, grass)? (3) Which scenes count: the Market and Hyrule Field only, or every area?
+Three decisions asked of you. (1) What "120 fps" means: rendered frames, or presented frames with frame generation, and at which resolution. (2) May graphics options be lowered for the 120 profile (fog off, shadow size, grass)? (3) Which scenes count: the Market and Hyrule Field only (the hard ones), or every area?
 
-Work order proposed: the replay layer and draw submission first (the ceiling), the small safe items beside them, the scheduler next, the card's own work (fog, emulation layer) in parallel.
+Work order proposed: the replay layer and draw submission first, the small safe items beside them, the scheduler next, the card's own work (fog, emulation layer, the compute dispatches) in parallel.
 
 ---
 
@@ -34,6 +34,7 @@ Tags: MEASURED-3050 (recorded on the RTX 3050 PC), MEASURED-MAIN (recorded on th
 | RTX 3050, Market, profiled frame | 19.45 ms (about 51 fps) | MEASURED-3050, perf-plan LIFT3 row |
 | RTX 3050, Market, GPU-time runs at 1440p 100 % on 22 Nov builds | about 50 fps, GPU 16.1 to 16.3 ms (older build; count6 today: 14.5 ms, 53.5 fps) | MEASURED-3050, gpu-3050 lists A to E |
 | RTX 3050, 1 % low in Market | 39 to 43 fps | MEASURED-3050, measures-27 s.1 |
+| RTX 3050, Hyrule Field, count6: 100 % 52.2; 50 % 61.5. Kokiri Forest, count6: 100 % 59.2; 50 % 64.2 | as listed | MEASURED-3050, count6 (the Hyrule 50 % and Kokiri 50 % runs: one each flagged not clean, machine idle 82 to 86 %) |
 | RTX 3050, Market, count6 (shipped default, uncapped, camera turning): 100 % 53.7 and 53.4; 75 % 57.2 and 57.1; 67 % 57.2 and 57.5; level 5 (58 % asked, drawn at 50 %) 57.8 and 57.9; 50 % 57.5 and 57.8; 33 % 58.0 and 58.0 | as listed | MEASURED-3050, count6 |
 
 The 120 fps target is already met on the main PC and is about a factor two away on the 3050 (Market 17 to 19.5 ms against 8.33 ms). The resolution of the list r4 runs is not stated in the cited lines (NOT RECORDED there); the GPU-time runs (gpu-3050, gpu-pass) are 1440p, 100 % render.
@@ -51,11 +52,24 @@ A frame is the longest of three chains that run one behind the other (a pipeline
 
 The 3050's game chain on its own is NOT MEASURED (counter G3 below). On the main PC it is about 9.5 ms against 8.33: close there. The earlier wording "close" does NOT carry over to the 3050: the i5-10400F has a slower core than the Ryzen 7 7800X3D, and the repository's docs hold NO record of the ratio of their single-thread speeds (no benchmark of either processor in docs/research or docs/native-engine). INFERRED, clearly an assumption: if the i5's single-thread speed is 1.4 to 1.6 times slower (a general-benchmark figure, not verified here), the main-thread chain would be about 13 to 15 ms on the 3050, that is 4.5 to 6.5 ms above the budget, and not "close". The measured fact that points the same way: the 3050's 6 cores are 4.4 busy at a 60 fps limit (88 ms of CPU a frame). On the 3050 the replay chain is now the measured ceiling (fps 57 to 58 from 75 % scale down, that is about 17.3 ms: count6); the GPU chain is under it from 75 % down (12.4 ms and below); the game chain is probably a third critical one. Counter G3 replaces this assumption by a measurement.
 
-### 1.3 The decisive finding for the target (revised with the 3050's own numbers)
+### 1.3 The decisive finding for the target (revised with the 3050's own numbers, three scenes)
 
-At 120 fps the GPU chain must fit 8.33 ms and so must the replay chain. MEASURED-3050 (count6, unprofiled GPU time a frame, median): 14.5 ms at 100 % scale, 12.4 at 75 %, 11.85 at 67 %, 10.9 at 50 %, 10.3 at 33 %; fixed part (the part that does not scale with pixels) = (4 x 10.9 - 14.55) / 3 = 9.7 ms. The GPU frame is under 12.5 ms from 75 % down (at the edge), under 10 ms at no level and under 8.33 ms at no level. The earlier figures (18.90 / 13.55 / 11.7) came from older builds and are superseded.
-The frame rate says where the ceiling is: 53.5 fps at 100 %, then 57 to 58 fps from 75 % down: below 75 % the GPU is not the limit, the replay chain is (about 17.3 ms, MEASURED-3050 as 1000 / 57.8). So today: GPU 14.5 ms against 8.33 (gap +6.2), replay about 17.3 ms against 8.33 (gap +9), game chain unknown on the 3050.
-Is 120 fps in the Market still out of reach without a quality-profile decision? On the card alone it is now at the edge, not out of reach: from the lowest level (10.3 ms), fog off (-0.7 ms, MEASURED-3050) and the removal of our emulation layer (about 1.4 ms: INFERRED from the serialised rows) give about 8.2 ms, the budget; the barrier work (up to 0.7 ms) goes a little below. It needs the lowest resolution level AND those two cuts AND a replay chain brought from 17.3 ms to 8.33 ms. FSR 3.1 as shipped costs 1.3 to 1.65 ms MORE than the game's own path (13.5 ms at 67 %, 12.2 at 50 %), so the upscaler is not a GPU saving here. The owner's profile decision (section 5) is still needed: the only level near the target is the lowest.
+At 120 fps the GPU chain must fit 8.33 ms and so must the replay chain. MEASURED-3050 (count6, unprofiled GPU time a frame, median, 2 runs a cell):
+
+| Scene | 100 % scale | 50 % scale | Fixed part (4 x ms50 - ms100) / 3 | fps at 100 % | fps at 50 % | Replay ceiling (1000 / fps at 50 %) |
+|---|---|---|---|---|---|---|
+| Market | 14.5 | 10.9 (also 12.4 at 75 %, 11.85 at 67 %, 10.3 at 33 %) | 9.7 | 53.5 | 57.7 | about 17.3 ms |
+| Hyrule Field | 15.0 | 11.0 | 9.7 | 52.2 | 61.5 | about 16.3 ms |
+| Kokiri Forest | 10.8 | 8.3 and 9.0 (the two runs differ by 0.7 ms; mean 8.65) | 7.9 | 59.2 | 64.2 | about 15.6 ms |
+
+Three runs were flagged not clean (the machine was idle only 82 to 86 %): one Market FSR cell, one Hyrule 50 % run and one Kokiri 50 % run; the Kokiri 50 % spread may be that. The older figures (18.90 / 13.55 / 11.7) came from older builds and are superseded.
+Reading: the GPU frame is under 12.5 ms from 75 % down in the Market; under 10 ms only in Kokiri at 50 %; under 8.33 ms reliably nowhere (Kokiri 50 %: 8.3 once, 9.0 once). In Hyrule the fps rises from 52.2 to 61.5 at 50 %: there the GPU limits at 100 % and the replay chain (about 16.3 ms) at 50 %; in the Market the fps flattens at 57 to 58 from 75 % down: the replay chain (about 17.3 ms) limits.
+
+The 120 fps verdict, scene by scene (GPU side; INFERRED from the measured levers: fog off -0.7 ms, emulation layer about -1.4 ms, barrier work up to -0.7 ms):
+- Kokiri Forest: the card is already at the budget at 50 % (8.3 to 9.0 ms) and reaches about 6.7 to 7.4 ms with fog off and the emulation layer removed. Reachable on the GPU side. The replay chain (about 15.6 ms) is the obstacle.
+- Market: 10.3 ms at the lowest level; about 8.2 ms with fog off and the emulation layer removed; 7.5 to 8.0 with the barrier work: at the edge, only at the lowest level.
+- Hyrule Field: 11.0 ms at 50 % (no lower level measured); about 8.8 ms with the two cuts; 8.1 to 8.6 with the barrier work: at the edge; a level below 50 % would be needed or the compute work cut (WP-G-c).
+In every scene the replay chain (15.6 to 17.3 ms against 8.33) is the larger gap, and it comes first. FSR 3.1 as shipped costs 1.3 to 1.65 ms more than the game's own path (Market: 13.5 ms at 67 %, 12.2 at 50 %): the upscaler is not a GPU saving. The owner's profile decision (section 5) is still needed.
 
 ### 1.4 Budget table (RTX 3050, Market; three chains, each budgeted at 8.33 ms; stages sum to 8.33 inside a chain)
 
@@ -96,7 +110,20 @@ GPU chain (1440p, 100 % scale; MEASURED-3050, count6 serialised pass timing at 3
 
 At 50 % scale the serialised total is 12.88 ms (passes 7.7, dispatches 3.0), unprofiled 10.9 ms: the serialised fixed part is 11.6 ms against the unprofiled 9.7 ms. In the serialised run the queue window was 27.2 ms, busy 16.65 ms, empty between command buffers 10.56 ms (the replay layer not ready: the replay chain's gap shows here, not GPU work).
 
-Reading: the gaps of the three chains are +1.2 ms (game, main PC), about +9 ms (replay, 3050: 17.3 against 8.33; 18.08 in the older LIFT3 profile) and +6.2 ms (GPU, 3050). A refactor of the lifted game code alone moves only the smallest of the three; the replay chain is now the largest gap and the measured ceiling from 75 % scale down.
+Per scene (MEASURED-3050 count6; serialised pass timing at about 36 fps; gaps are against 8.33 ms; the serialised numbers sum above the unprofiled GPU time by about 8 to 22 %):
+
+| Scene and scale | Unprofiled GPU (ms) | Serialised total | Graphics passes | Compute dispatches | Barriers | Write-back | Other emulation and misc | GPU gap | Replay ceiling gap |
+|---|---|---|---|---|---|---|---|---|---|
+| Market 100 % | 14.5 | 16.65 | 10.83 | 3.52 | 0.59 | 0.33 | 1.38 (upload command buffers 0.91, transfers 0.14, mesh conversion 0.12, uniform updates and events 0.09, rest) | +6.2 | +9.0 |
+| Market 50 % | 10.9 | 12.88 | 7.7 | 3.0 | not itemised | not itemised | not itemised | +2.6 | +9.0 |
+| Hyrule 100 % | 15.0 | 16.21 | 10.34 | 3.78 | 0.50 | 0.43 | 1.16 | +6.7 | +8.0 |
+| Hyrule 50 % | 11.0 | 12.23 | 6.94 | 3.13 | not itemised | not itemised | not itemised | +2.7 | +8.0 |
+| Kokiri 100 % | 10.8 | 13.89 | 8.45 | 3.79 | 0.49 | 0.31 | 0.85 | +2.5 | +7.3 |
+| Kokiri 50 % | 8.3 and 9.0 (mean 8.65) | not recorded | not recorded | not recorded | - | - | - | 0.0 to +0.7 | +7.3 |
+
+The compute dispatches stay between 3.0 and 3.8 ms at every scale and in every scene: a fixed cost of their own (WP-G-c below).
+
+Reading: the gaps of the three chains are +1.2 ms (game, main PC), about +9 ms (replay, 3050 Market: 17.3 against 8.33; +8.0 Hyrule, +7.3 Kokiri; 18.08 in the older LIFT3 profile) and +6.2 ms (GPU, 3050 Market; +6.7 Hyrule, +2.5 Kokiri at full scale). A refactor of the lifted game code alone moves only the smallest of the three; the replay chain is now the largest gap and the measured ceiling from 75 % scale down.
 
 ### 1.5 Total CPU (a second budget)
 
@@ -210,17 +237,33 @@ What the passes are (the pass-by-pass table of the 21 to 24 Nov profiles stays t
 | Foliage colour pass | none from a shader rewrite (-0.05 ms measured on an older build; the depth twin costs 5 % of it) | MEASURED-3050 (gpu11, older build) | skipping it leaves leaves as dark silhouettes: not a lever |
 | Grass and ground cover | NOT MEASURED as a lever (density is chosen by the game's own code) | pass1, gpu11 | fewer or smaller blades if remapped: a quality option |
 | Sun shadow map smaller (2^n per side) | NOT MEASURED (switch built; the 3050 A/B pictures equal to off) | pass1 | softer sun shadows at larger n |
-| Compute dispatches: merge the tiny ones, take over the exposure meter | about -0.2 for the meter, the tiny dispatches NOT MEASURED | gpu11 (older build) | none expected |
+| Compute dispatches (3.0 to 3.8 ms serialised at every scale and scene): see the table below; merge the tiny ones, take over the exposure meter and the fog | the fog is 0.7 (already a lever above); the meter about 0.2; the rest NOT MEASURED per program on the current build | MEASURED-3050 (count6 totals), gpu11 (older build: rows) | none expected for merging; fog as above |
 | FSR 3.1 upscaler | +1.3 to +1.65 ms (13.5 ms at 67 %, 12.2 at 50 %): it COSTS more than the game's own path | MEASURED-3050 count6 | reconstructed image; a quality choice, not a saving |
 | Variable-rate shading on smooth full-screen passes | NOT MEASURED on the 3050 (about 1 ms candidate on an older build; slowed the main PC twice) | pass1 | blocky 2x2 areas on passes read later by texel |
 | Frame generation | doubles or triples the presented rate without changing GPU time per rendered frame; NOT MEASURED on the 3050 | perf-plan FG1 | interpolated picture; the HUD inside it is the open problem; about one frame more latency; owner decision 1 |
 | Async compute | about 0 (0.02 to 0.08 ms of 2.5 to 2.9 ms of compute runs beside graphics on an older build) | MEASURED-3050 (ASYNC1) | none |
 
+#### The compute dispatches that cost 3.0 to 3.8 ms at every scale (WP-G-c)
+
+MEASURED-3050 (count6, serialised): Market 3.52 ms at 100 % and 3.0 at 50 %; Hyrule 3.78 and 3.13; Kokiri 3.79 at 100 %. They barely scale with resolution, so they are a fixed cost of their own, about a fifth of the GPU frame. The per-program split on the current build is NOT MEASURED; from the older profiles (gpu11, gpu-pass B1 and B3: 147 to 162 dispatches a frame, 153 spans of about 26 microseconds each; on the main PC about 100 of 168 spans are 1x1x1 or tiny) the candidates, with their older measured costs, are:
+
+| Candidate | Older measured cost (3050) | What it is | Lever and how the picture changes |
+|---|---|---|---|
+| Volumetric fog (three compute programs) | 0.9 to 1.0 ms of the dispatch total (fog off: -0.7 ms on the current build) | two fog volumes, ping-ponged by frame parity | fog off (option); no half-rate version possible |
+| The game's upscaling network | 0.29 to 0.42 ms (a different program per resolution) | the game's own anti-aliasing network | replaced when our upscaler is on (our upscaler costs more: +1.3 to 1.65 ms) |
+| Exposure meter sum | about 0.2 ms | one 1x1x1 workgroup | taken over natively with the exposure ring: no picture change |
+| Serial-code dispatches (a few threads each, 60 microseconds each) | about 0.36 ms in Kokiri | 128 threads of serial code | merge or rewrite; no picture change expected |
+| Many tiny dispatches (1x1x1 and similar, 11 to 59 a frame) | 0.2 to 0.24 ms each program family | latency-bound small jobs | merge into one dispatch; no picture change expected |
+| GPU-driven culling for the mesh passes and indirect-argument builders | 0.05 to 0.16 ms each, about 1.5 to 2 ms together (rest of the total) | per-pass visibility and draw arguments | native culling on the CPU (WP5) could remove some; picture unchanged if identical |
+| Particle and debris state update | part of the dispatches (one compute pass over 5,000 slots) | the GPU-updated state block | WP10 scan on the CPU removes the CPU wait; the GPU part stays |
+
+Counter to confirm: G15, a serialised per-program dispatch profile on the current build (program, grid, count a frame, ms) at 100 % and 50 % for the three scenes, on the 3050; and G16 (host side), the number of dispatches per frame by the guest function that issues them (return address of each dispatch call), so that each dispatch family is tied to a producer and WP-G-c can be sized.
+
 #### What the arithmetic says (INFERRED from the two tables above)
 
 From the 50 % level (10.9 ms): minus fog 0.7 gives 10.2 (this is MEASURED: 10.2 at 50 %); minus the emulation layer 1.4 gives about 8.8; minus the barrier work (0.2 to 0.7) gives 8.1 to 8.6. From the 33 % level (10.3 ms): minus fog 9.6; minus the emulation layer about 8.2; minus the barrier work 7.5 to 8.0. So the GPU chain reaches the 8.33 ms budget only at the lowest level (a third of the pixels) AND with fog off AND with the emulation layer removed; at 50 % it ends at 8.1 to 8.8, on the edge. The replay chain must also reach 8.33 (today about 17.3 ms), and that is the larger gap.
 
-Chain: GPU (critical on the 3050 at 100 % scale only; from 75 % down the replay chain is). Parts inside WP-G: G-a pool handling that removes write-back, upload command buffers and mirror sync (about 1.4 ms today; the end state of WP3 plus the pool work); G-b barrier policy (up to about 0.7 ms, hazard-checked); G-c tiny-dispatch merging and the meter (about 0.2 plus NOT MEASURED); G-d quality profile (owner decision); G-e game-side options (fog off, shadow map size, grass), with picture checks. Size: not estimated; G-a is the largest. Counters: G2 answered for the Market (Hyrule and Kokiri pending), G2b next, then G12.
+Chain: GPU (critical on the 3050 at 100 % scale only; from 75 % down the replay chain is). Parts inside WP-G: G-a pool handling that removes write-back, upload command buffers and mirror sync (about 1.4 ms today; the end state of WP3 plus the pool work); G-b barrier policy (up to about 0.7 ms, hazard-checked); G-c the compute dispatches (3.0 to 3.8 ms serialised everywhere: a fixed cost of their own; see the next table); G-d quality profile (owner decision); G-e game-side options (fog off, shadow map size, grass), with picture checks. Size: not estimated; G-a is the largest. Counters: G2 answered for the Market (Hyrule and Kokiri pending), G2b next, then G12.
 
 ## 3. The order
 
@@ -249,15 +292,15 @@ Because the replay and GPU chains are the critical ones on the 3050, the sequenc
 7. WP2 in parallel with 3 to 6 (a third agent): hitches.
 8. WP8 and WP9 after WP1; WP11 and WP12 only on numbers.
 
-### 3.3 Milestones on the 3050 (Market; frame budget per chain)
+### 3.3 Milestones on the 3050 (frame budget per chain; scene by scene)
 
-| Milestone | Frame budget | Needs |
-|---|---|---|
-| 80 fps | 12.5 ms | GPU under 12.5 ms: MEASURED-3050 at 75 % scale and below (12.4 ms at 75 %: the edge; 11.85 at 67 %); replay chain from about 17.3 to 12.5 ms (WP3 and fewer submits: INFERRED reachable); game chain under 12.5 (true on the main PC, 3050 pending) |
-| 100 fps | 10 ms | GPU under 10 ms: at no level today (10.3 at 33 %); with fog off 9.6 at 33 % and 10.2 at 50 %; the emulation layer removed (about 1.4 ms) gives about 8.8 at 50 %; replay chain under 10 ms (about 7.3 ms to find) |
-| 120 fps | 8.33 ms | GPU: the lowest level, fog off, emulation layer removed (about 8.2 ms) and barrier work (down to about 7.5 to 8.0), on the edge; replay chain about 9 ms to find (WP3, fewer submits); game chain at 8.33 (WP1, WP5, WP8, WP9) |
+| Milestone | Frame budget | Market | Hyrule Field | Kokiri Forest |
+|---|---|---|---|---|
+| 80 fps | 12.5 ms | GPU under 12.5 at 75 % scale and below (12.4 at 75 %: edge); replay chain 17.3 to 12.5 ms (WP3, fewer submits: INFERRED reachable) | GPU 11.0 at 50 %: yes at 50 %; replay chain 16.3 to 12.5 | GPU 10.8 at 100 %: yes already; replay chain 15.6 to 12.5 |
+| 100 fps | 10 ms | GPU under 10 ms at no level today (10.3 at 33 %); fog off gives 9.6 at 33 %, 10.2 at 50 %; with the emulation layer removed about 8.8 at 50 %; replay chain about 7.3 ms to find | GPU 11.0 at 50 %: needs fog off and the emulation layer (about 8.8) ; replay chain 6.3 ms to find | GPU 8.3 to 9.0 at 50 %: yes (at 100 % 10.8: 0.8 over); replay chain 5.6 ms to find |
+| 120 fps | 8.33 ms | GPU: lowest level, fog off, emulation layer removed (about 8.2), barrier work (7.5 to 8.0): the edge; replay chain about 9 ms to find | GPU: 50 % with the two cuts about 8.8, barrier work 8.1 to 8.6: the edge, a level below 50 % or WP-G-c needed; replay chain about 8 ms to find | GPU: 50 % reaches 8.3 to 9.0, about 6.7 to 7.4 with the cuts: reachable; replay chain about 7.3 ms to find |
 
-Quality profile for each milestone: 80 fps at 75 % scale or below; 100 fps at 50 % with fog off and WP-G-a; 120 fps only at the lowest level with all of them (owner decision 1).
+Quality profile for each milestone: 80 fps at 50 % scale or below in every scene; 100 fps at 50 % with fog off and WP-G-a; 120 fps at the lowest level with all cuts (Market and Hyrule), and at 50 % with the cuts (Kokiri) (owner decision 1). In every row the replay chain, not the card, decides the date.
 
 ## 4. Constraints
 
@@ -285,7 +328,7 @@ Quality profile for each milestone: 80 fps at 75 % scale or below; 100 fps at 50
 
 | Rank | Id | What | Where | Unblocks |
 |---|---|---|---|---|
-| (Market done) | G2 | GPU frame time against the render scale, with the serialised split | 3050 | ANSWERED for the Market by count6 (levels 1 to 6); Hyrule and Kokiri at 100 % and 50 % PENDING; G2b (per-pass profile on the current build) wanted |
+| (done) | G2 | GPU frame time against the render scale, with the serialised split | 3050 | ANSWERED by count6 for the Market (levels 1 to 6), Hyrule Field and Kokiri (100 % and 50 %); G2b (per-pass profile on the current build) and G15 / G16 (the compute dispatches) wanted |
 | 2 (pending) | G6 | submits per frame, driver time per submit, with the replay's segment count, on the 3050 | 3050 | WP3's gain (the 10.23 ms of driver time) |
 | 3 (pending) | G3 | the game chain's wall times (calc group, 54-job pass) on the 3050 | 3050 | budget table; whether WP1 shows in the frame time |
 | 4 (pending) | G1 | idle-poll counts and CPU time of the six executors per frame | main PC and 3050 | WP1 (CPU-total gain) |
@@ -300,6 +343,9 @@ Quality profile for each milestone: 80 fps at 75 % scale or below; 100 fps at 50
 
 | new | G13 | draws by job class and run method inside the 84-job run; reconcile 420 (COUNT5) against 1,144 (COUNT2) | main PC | WP3's emitter list (first) |
 | new | G14 | the store that fills an animated actor's pose entry; animation step time per frame | main PC | WP4, WP9 |
+
+| new | G15 | serialised per-program dispatch profile (program, grid, count a frame, ms), 100 % and 50 %, three scenes | 3050 | WP-G-c |
+| new | G16 | dispatches per frame by issuing guest function (return address), host side | main PC | WP-G-c |
 
 Previously requested counters stay valid (map list: counters 40 to 93; COUNT5 answered 41, 42, 48, 51, 52, 53, 55, 56, 57, 58, 60, 62, 63, 66, 69, 71, 73, 76, 77, 78 in whole or part).
 
@@ -342,4 +388,4 @@ G1, the executors' waiting and the CPU it costs (unblocks WP1's CPU-total gain).
 
 ## 6. Status of this draft
 
-Fourth version, with the 3050's own G2 numbers (count6, Market): the GPU chain is 14.5 ms at 100 % (not 18.9), 10.9 at 50 %, 10.3 at the lowest level; the fixed part 9.7 ms; fps limited by the replay chain (about 17.3 ms) from 75 % scale down; FSR 3.1 costs more than the game's own path; fog off -0.7 ms. WP-G is smaller than first thought (the card alone reaches 8.33 ms only at the lowest level with fog off and the emulation layer removed); the replay chain becomes the largest gap. Pending on the 3050: G2 for Hyrule Field and Kokiri, G6, G3, G1. Earlier versions' changes (COUNT5: four job descriptions, draws all in the 84-job run, pose producer, physics and effects) stand. Gaps are marked NOT MEASURED or pending.
+Fifth version, with G2 complete on the 3050 (count6: Market, Hyrule Field, Kokiri Forest at 100 % and 50 %): per-scene GPU numbers, replay ceilings (17.3, 16.3, 15.6 ms), the 120 fps verdict scene by scene (Kokiri reachable on the card; Market and Hyrule at the edge; the replay chain is the larger gap everywhere), the compute dispatches (3.0 to 3.8 ms at every scale) as WP-G-c with candidates and counters G15 and G16. Three runs were flagged not clean (a Market FSR cell, a Hyrule 50 % run, a Kokiri 50 % run). PENDING on the 3050: G6 (submits, driver time), G3, G1. Earlier versions' changes stand (COUNT5: four job descriptions, draws all in the 84-job run, pose producer, physics and effects). Gaps are marked NOT MEASURED or pending.
