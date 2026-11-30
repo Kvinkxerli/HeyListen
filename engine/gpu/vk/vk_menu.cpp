@@ -2785,6 +2785,7 @@ static void lowend_probe_frame() {
     }
 }
 static bool options_file_found;   // (hookshot_options.ini existed when the menu started: menu_first_run_textures)
+static bool texture_row_saved;    // (the options file has a texture_resolution line: menu_small_discrete_textures)
 void menu_first_run_textures() {
     static const bool on = getenv("RX_VK_TEX_LOW_FIRST_RUN") && atoi(getenv("RX_VK_TEX_LOW_FIRST_RUN")) != 0;
     if (!on || options_file_found || getenv("RX_VK_TEX_LOW")) return;
@@ -2795,6 +2796,15 @@ void menu_first_run_textures() {
     save();
     logf("vk: Texture resolution: first run on a card of %llu MB, started at Low (saved to the options file; the player's choice from now on)",
          (unsigned long long)(vram >> 20));
+}
+// (texture_row_saved: the options file has a texture_resolution line, the player's choice whatever it is)
+void menu_small_discrete_textures(bool discrete) {
+    if (!discrete || texture_row_saved || getenv("RX_VK_TEX_LOW")) return;
+    const uint64_t vram = device_vram_bytes();
+    if (!vram || vram > (4ull << 30) + (512ull << 20)) return;   // (4.5 GB or less)
+    opts.tex_low = 1;
+    logf("vk: Texture resolution: a discrete card of %llu MB starts at Low (issue 118: its textures held the allowance; not saved, "
+         "the player's choice from the first save on; RX_VK_TEX_LOW=0 keeps High)", (unsigned long long)(vram >> 20));
 }
 static bool dlss_model_saved;   // (hookshot_options.ini has a dlss_model line)
 void menu_first_run_model(uint32_t vendor_id, uint32_t device_id) {
@@ -2841,6 +2851,7 @@ void menu_init() {
                 if (r.value == &opts.hdr && v == 3) saved_hdr_ours = true;   // (clamped to Native above: the old fourth value, below)
             }
             has_resolution |= !strcmp(line, "resolution");
+            texture_row_saved |= !strcmp(line, "texture_resolution");
             v2 |= !strcmp(line, "options_version");
             if (!strcmp(line, "options_version")) version = atoi(eq + 1);
             if (!strcmp(line, "quality_preset")) saved_preset = atoi(eq + 1);

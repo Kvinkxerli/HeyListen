@@ -114,6 +114,9 @@ void menu_first_run_model(uint32_t vendor_id, uint32_t device_id);
 /// (HeyListen, a proposal: RX_VK_TEX_LOW_FIRST_RUN=1, off by default) A first run, with no options file at all: the Texture resolution row starts on
 /// Low when the card's video memory is 6 GB or less (device_vram_bytes), saved to the file at once; a saved file's choice is never changed
 void menu_first_run_textures();
+/// (issue 118) A discrete card of 4.5 GB or less of video memory starts the Texture resolution row at Low, unless the options file
+/// has the row (the player's choice) or RX_VK_TEX_LOW says otherwise; not saved. Called once the device is known
+void menu_small_discrete_textures(bool discrete);
 /// (a test: RX_VK_TEST_VRAM_MB=<n> takes the card's VRAM as at most n MB wherever the renderer sizes something by it: the
 /// mirrors' budget, the DLSS model row's small-card preset. With RX_VK_TEST_ALLOWED_MB a large card plays a small one's whole
 /// policy. Unset: the card's own)

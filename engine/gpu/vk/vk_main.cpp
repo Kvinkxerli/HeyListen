@@ -386,6 +386,7 @@ bool pick_device() {
     vkGetPhysicalDeviceProperties(dev.physical, &dev.props);
     vkGetPhysicalDeviceMemoryProperties(dev.physical, &dev.memory);
     menu_first_run_textures();   // (HeyListen, a proposal, off: RX_VK_TEX_LOW_FIRST_RUN)
+    menu_small_discrete_textures(dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);   // (issue 118: Low by default there)
     menu_first_run_model(dev.props.vendorID, dev.props.deviceID);   // (the DLSS model row's first-run default, by the GPU)
     return true;
 }
