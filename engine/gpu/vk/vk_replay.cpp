@@ -2652,7 +2652,7 @@ void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_
 bool drawcap_on() {   // (RX_VK_DRAW_CAPTURE_KEY=1, step 2, also turns the capture on)
     static const bool on = [] {
         const char* e = getenv("RX_VK_DRAW_CAPTURE");
-        return (e && atoi(e) != 0) || drawcap_key_on();
+        return (e && atoi(e) != 0) || drawcap_key_on() || drawcap_lists_on();
     }();
     return on;
 }
@@ -2771,12 +2771,45 @@ void drawcap_flat(uint32_t op, const uint8_t* a, uint32_t avail, NvnState& s, ui
 void drawcap_exec(uint32_t op, const DrawArgs& da, const NvnState& s, uint64_t serial) {
     drawcap::Rec rec = drawcap_rec(op, da, s, serial);
     if (drawcap_key_on()) rec.key = drawcap_draw_key;   // (what draw() just found)
+    if (drawcap_lists_on()) drawcap_observe(s, &rec.st, &rec.uni, rec.stc);   // (step 4)
     drawcap_store.add_exec(rec);
 }
+// ---- (step 4) the lists called into the stream: the walk without recording (not a worker) sees the host's marker before each copy and
+// follows the copy's extent; the outermost list's draws are the stream numbers from its marker to its end ----
+drawcap::ListMemory drawcap_list_mem;
+drawcap::ListStats drawcap_list_stats;
+struct DrawcapListWalk {
+    struct Open {
+        const uint8_t* end;
+        bool outer;
+        drawcap::ListExec l;
+    };
+    std::vector<Open> open;
+    void enter(const uint8_t* at, uint32_t size, const uint8_t* a, uint32_t avail, uint64_t serial) {
+        if (avail < sizeof(nvn_p_call_mark)) return;
+        const auto k = payload<nvn_p_call_mark>(a, avail);
+        Open o;
+        o.end = at + size + k.bytes, o.outer = open.empty();
+        o.l.id = drawcap::hash_bytes(at + size, (size_t)k.bytes, drawcap::mix(1469598103934665603ull, k.bytes)), o.l.s0 = serial;   // (by content: a list recorded again each frame is the same list; k.handle: not part of it)
+        open.push_back(o);
+    }
+    void tick(const uint8_t* p, uint64_t serial) {
+        while (!open.empty() && p >= open.back().end) {
+            Open o = open.back();
+            open.pop_back();
+            if (o.outer) o.l.s1 = serial, drawcap_store.add_list(o.l);
+        }
+    }
+    ~DrawcapListWalk() {
+        tick((const uint8_t*)~(uintptr_t)0, occ_serial);   // (a list that reached the end of the walk)
+    }
+};
 /// At a present: the frame's two lists compared, logged
 void drawcap_frame_end(int64_t present) {
     static int64_t frames = 0, equal = 0, bad = 0, draws = 0, passes = 0, missing = 0, extra = 0, different = 0, pass_diff = 0, shown = 0;
-    const drawcap::Result r = drawcap_store.end_frame();
+    drawcap::Store::Frame fr = drawcap_store.take();
+    if (drawcap_lists_on()) drawcap_list_mem.analyse(fr.lists, fr.exec, drawcap_list_stats);
+    const drawcap::Result r = drawcap::compare(std::move(fr.flat), std::move(fr.exec));
     if (!r.flat_draws && !r.exec_draws && !r.missing && !r.extra && !r.disabled) return;
     frames++, draws += (int64_t)r.exec_draws, passes += (int64_t)r.exec_passes;
     if (r.equal()) equal++;
@@ -2809,6 +2842,21 @@ void drawcap_frame_end(int64_t present) {
              (long long)drawcap_miss[1].load(), (long long)drawcap_miss[2].load(), (long long)drawcap_miss[3].load(), (long long)drawcap_miss[4].load(),
              (long long)drawcap_miss[5].load(), (long long)drawcap_miss[6].load(), ts.c_str(), (long long)drawcap_mask_kept.load());
     }
+    if (frames % 120 == 0 && drawcap_lists_on()) {
+        const drawcap::ListStats& l = drawcap_list_stats;
+        const double dr = (double)std::max<uint64_t>(1, l.draws), in = (double)std::max<uint64_t>(1, l.in_lists);
+        logf("vk: drawcap: lists (the last %llu frames): %.1f lists and %.0f of %.0f draws (%.0f %%) a frame came from lists called into the stream; "
+             "against the list's last execution, by draws: first time %.1f %%, unchanged %.1f %%, only its uniform data changed %.1f %%, other state changed %.1f %%; "
+             "by lists: first %llu, unchanged %llu, uniform only %llu, state %llu",
+             (unsigned long long)l.frames, (double)l.lists / l.frames, (double)l.in_lists / l.frames, (double)l.draws / l.frames, 100.0 * l.in_lists / dr,
+             100.0 * l.first_d / in, 100.0 * l.same_d / in, 100.0 * l.uni_d / in, 100.0 * l.state_d / in,
+             (unsigned long long)l.first_l, (unsigned long long)l.same_l, (unsigned long long)l.uni_l, (unsigned long long)l.state_l);
+        logf("vk: drawcap: of the %.1f %% of draws in lists whose state changed, the draws in lists where changed: textures and samplers %.1f %%, vertex inputs %.1f %%, "
+             "fixed-function and targets %.1f %%, storage buffers %.1f %%, texture registrations %.1f %%, uniform sizes %.1f %% (of all draws in lists)",
+             100.0 * l.state_d / in, 100.0 * l.part_d[0] / in, 100.0 * l.part_d[1] / in, 100.0 * l.part_d[2] / in, 100.0 * l.part_d[3] / in,
+             100.0 * l.part_d[4] / in, 100.0 * l.part_d[5] / in);
+        drawcap_list_stats = drawcap::ListStats{};   // (each line is the last 120 frames)
+    }
     if (frames % 120 == 0)
         logf("vk: drawcap: %lld frames compared, %lld equal, %lld not; %.0f draws and %.1f passes a frame; missing %lld, extra %lld, different %lld, "
              "passes differing %lld", (long long)frames, (long long)equal, (long long)bad, (double)draws / frames, (double)passes / frames,
@@ -2819,6 +2867,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
     const Mode mode = rmode;
     const bool dry = mode == Mode::Dry, worker = mode == Mode::Worker;
     OpTimer op_timer(dry, worker);
+    DrawcapListWalk list_walk;   // (WP3 step 4: unused unless RX_VK_DRAW_CAPTURE_LISTS=1)
     if (!dry) mesh_rescan_at = nullptr, mesh_conv_batch(cmd, nullptr, 0);   // (RX_VK_MESH_CONV=2: no batch or rescan carries over from another stretch)
     for (;;) {
         if (p == end) return;
@@ -2827,6 +2876,10 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         if (op_timer.on) op_timer.at(h.op);
         const uint8_t* a = p + 8;
         const uint32_t avail = h.size - 8;
+        if (!worker && drawcap_lists_on()) {   // (WP3 step 4)
+            list_walk.tick(p, occ_serial);
+            if (h.op == NOP_CALL) list_walk.enter(p, h.size, a, avail, occ_serial);
+        }
         // (the part's end maybe_split asked for: here, right before a draw with a vertex stage that will be recorded, so that the next
         // part begins with it and not with a mesh draw or a dispatch)
         if (!dry && !worker && part_end_wanted && (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT) &&

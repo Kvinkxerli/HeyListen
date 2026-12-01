@@ -100,6 +100,33 @@ int main() {
         CHECK("store equal", r.equal() && r.flat_draws == 20);
         CHECK("emptied", st.pending() == 0 && st.end_frame().flat_draws == 0);
     }
+    // (step 4) lists against their last execution
+    {
+        using mkwvk::drawcap::ListExec;
+        mkwvk::drawcap::ListMemory mem;
+        mkwvk::drawcap::ListStats st;
+        auto exec = [](uint64_t uni_salt, uint64_t st_salt) {
+            std::vector<Rec> v = frame();
+            for (Rec& r : v) r.st = st_salt, r.uni = uni_salt + r.serial;
+            return v;
+        };
+        const std::vector<ListExec> ls = {{11, 100, 110}, {12, 110, 120}};   // two lists of 10 draws
+        mem.analyse(ls, exec(1, 1), st);
+        CHECK("first", st.first_l == 2 && st.first_d == 20 && st.in_lists == 20 && st.draws == 20);
+        mem.analyse(ls, exec(1, 1), st);
+        CHECK("unchanged", st.same_l == 2 && st.same_d == 20);
+        mem.analyse(ls, exec(2, 1), st);
+        CHECK("uniform data only", st.uni_l == 2 && st.uni_d == 20 && st.state_l == 0);
+        mem.analyse(ls, exec(2, 5), st);
+        CHECK("state", st.state_l == 2 && st.state_d == 20);
+        std::vector<Rec> e = exec(2, 5);
+        e[3].count++;   // a draw of the first list changes its arguments
+        mem.analyse(ls, e, st);
+        CHECK("one list drew something else (a new list), one did not", st.first_l == 3 && st.state_l == 2 && st.same_l == 3 && st.frames == 5);
+        mkwvk::drawcap::Store s2;
+        s2.add_list({1, 2, 3});
+        CHECK("store lists", s2.take().lists.size() == 1 && s2.take().lists.empty());
+    }
     std::puts("draw_capture: ok");
     return 0;
 }

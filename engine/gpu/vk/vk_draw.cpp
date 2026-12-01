@@ -10,6 +10,7 @@
 // Pipelines persist in a VkPipelineCache next to the executable (mkw_vk_pipelines.bin).
 #include <algorithm>
 #include <tuple>
+#include "draw_capture.h"
 #include "checkpoint_mask.h"
 #include <cmath>
 #include <filesystem>
@@ -8716,12 +8717,57 @@ bool drawcap_key_mask_on() {   // (WP3 step 3: the kept answer stands while the 
     }();
     return on;
 }
+bool drawcap_lists_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRAW_CAPTURE_LISTS");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
 bool drawcap_key_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_DRAW_CAPTURE_KEY");
         return (e && atoi(e) != 0) || drawcap_key_mask_on();
     }();
     return on;
+}
+thread_local const Program* drawcap_draw_prog = nullptr;   // (the program draw() just used, for the lists' measurement)
+void drawcap_observe(const NvnState& s, uint64_t* state, uint64_t* uniform, uint64_t* parts) {
+    using drawcap::hash_bytes;
+    uint64_t p[drawcap::kStateParts];
+    for (uint64_t& x : p) x = 1469598103934665603ull;
+    p[0] = hash_bytes(s.tex, sizeof s.tex, p[0]), p[0] = hash_bytes(s.samp, sizeof s.samp, p[0]), p[0] = hash_bytes(s.img, sizeof s.img, p[0]);
+    p[1] = hash_bytes(&s.nvattr, sizeof s.nvattr, p[1]), p[1] = hash_bytes(s.vattr, sizeof s.vattr, p[1]);
+    p[1] = hash_bytes(s.vstream, sizeof s.vstream, p[1]), p[1] = hash_bytes(s.vbuf, sizeof s.vbuf, p[1]);
+    p[2] = hash_bytes(s.blend, sizeof s.blend, p[2]), p[2] = hash_bytes(&s.color, sizeof s.color, p[2]), p[2] = hash_bytes(&s.chmask, sizeof s.chmask, p[2]);
+    p[2] = hash_bytes(&s.ms, sizeof s.ms, p[2]), p[2] = hash_bytes(&s.poly, sizeof s.poly, p[2]), p[2] = hash_bytes(&s.ds, sizeof s.ds, p[2]);
+    p[2] = hash_bytes(s.viewport, sizeof s.viewport, p[2]), p[2] = hash_bytes(s.scissor, sizeof s.scissor, p[2]);
+    p[2] = hash_bytes(s.stencil_value_mask, sizeof s.stencil_value_mask, p[2]), p[2] = hash_bytes(s.stencil_mask, sizeof s.stencil_mask, p[2]);
+    p[2] = hash_bytes(s.stencil_ref, sizeof s.stencil_ref, p[2]), p[2] = hash_bytes(s.poly_offset, sizeof s.poly_offset, p[2]);
+    p[2] = hash_bytes(s.blend_color, sizeof s.blend_color, p[2]), p[2] = hash_bytes(&s.depth_near, 8, p[2]);
+    for (int ns = 0; ns < kNvnStages; ns++)
+        for (int i = 0; i < 16; i++) p[3] = drawcap::mix(drawcap::mix(p[3], s.ssbo[ns][i].addr), s.ssbo[ns][i].size);
+    p[4] = drawcap::mix(p[4], (uint64_t)registrations_generation());
+    for (int ns = 0; ns < kNvnStages; ns++)   // (the uniform buffers' sizes; their addresses and bytes are the uniform data)
+        for (int i = 0; i < 16; i++) p[5] = drawcap::mix(p[5], s.ubo[ns][i].addr ? s.ubo[ns][i].size : 0);
+    uint64_t h = 1469598103934665603ull;
+    for (int k = 0; k < drawcap::kStateParts; k++) h = drawcap::mix(h, p[k]), parts[k] = p[k];
+    *state = h;
+    uint64_t u = 1469598103934665603ull;
+    if (const Program* p = drawcap_draw_prog) {   // (what the program reads: the uniform buffers its stages use)
+        for (const Stage& st : p->stages) {
+            const int ns = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
+            for (int i = 0; i < 16; i++) {
+                const nvn_p_bind_buf& b = s.ubo[ns][i];
+                if (!b.addr || !(i + 3 < Shader::Info::MAX_CBUFS && st.info.constant_buffer_used_sizes[i + 3])) continue;
+                uint8_t buf[4096];
+                const uint64_t n = std::min<uint64_t>(sizeof buf, b.size ? b.size : sizeof buf);
+                u = drawcap::mix(drawcap::mix(u, b.addr), b.size);
+                if (ub_read(b.addr, buf, n)) u = hash_bytes(buf, n, u);
+            }
+        }
+    }
+    *uniform = u;
 }
 thread_local uint64_t drawcap_draw_key = 0;
 std::atomic<int64_t> drawcap_draw_ns{0}, drawcap_draw_calls{0};
@@ -8758,6 +8804,7 @@ uint64_t drawcap_resolve_key(NvnState& s, bool mesh, uint32_t* amask) {
 }
 
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
+    if (drawcap_lists_on()) drawcap_draw_prog = nullptr;   // (WP3 step 4: set below once the program is found)
     FineDraw fine_draw;   // (DRAW1, RX_VK_PROF_FINE: the draw's whole time, by size, section and program)
     const int64_t fine_pre_t0 = g_fine ? prof_now() : 0;
     Pass& ps = pass();   // (hookshot, once: the accessor is a call and a thread-local read at each use (__tls_get_addr in the shared library). The same object for the thread's life: draw_begin_recording resets it in place)
@@ -8798,7 +8845,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     const Program* cp;
-    const bool dck = drawcap_key_on();   // (WP3 step 2: this draw's lookup timed, its answer left for the replay's record)
+    const bool dck = drawcap_key_on() || drawcap_lists_on();   // (WP3 step 2: this draw's lookup timed, its answer left for the replay's record)
     const auto dck_t0 = dck ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (g_fine) fine_ns[FT_PRE] += prof_now() - fine_pre_t0;
     {
@@ -8829,6 +8876,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (dck) {
         drawcap_draw_key = cp ? cp->key : 0;
+        drawcap_draw_prog = cp;
         drawcap_draw_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dck_t0).count(), std::memory_order_relaxed);
         drawcap_draw_calls.fetch_add(1, std::memory_order_relaxed);
     }

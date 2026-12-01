@@ -12,12 +12,15 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace mkwvk::drawcap {
 
+constexpr int kStateParts = 6;
 /// One draw: what the flat array's record will carry at least (the program and the targets by identity for now)
 struct Rec {
     uint64_t serial = 0;   // the replay's stream number of the draw (its own counter: shared by both lists)
@@ -28,6 +31,8 @@ struct Rec {
     int32_t op = 0, prim = 0, itype = 0, count = 0, first = 0, base_vertex = 0, base_instance = 0, instances = 0;
     int32_t max = 0, stride = 0, groups[3] = {0, 0, 0}, first_task = 0;
     uint8_t indexed = 0, mesh = 0;
+    uint64_t st = 0, uni = 0;
+    uint64_t stc[kStateParts] = {};   // (st by parts: textures and samplers, vertex inputs, fixed-function and targets state, storage buffers, texture registrations, uniform sizes)   // (step 4, not in the hash: the draw's Vulkan-visible state without its uniform data, and the uniform data)
     uint8_t enabled = 1;   // (render enabled and no raster discard: the draws that reach draw(); a disabled one is counted only)
 };
 
@@ -131,20 +136,100 @@ inline Result compare(std::vector<Rec> flat, std::vector<Rec> exec) {
     return r;
 }
 
+
+// ---- (step 4, RX_VK_DRAW_CAPTURE_LISTS=1) the lists a game thread calls into a recording (CallCommands copies them into the caller, so the
+// stream has no boundaries: the host leaves an uncounted marker before each copy). For each outermost list called in a frame: its draws
+// (a range of stream numbers), and whether what they would do is what they did when the same list was last executed ----
+struct ListExec {
+    uint64_t id = 0;       // a hash of the list's records (not the key of the comparison: that is what the list draws)
+    uint64_t s0 = 0, s1 = 0;   // the stream numbers of its draws and dispatches: [s0, s1)
+};
+struct ListStats {
+    uint64_t frames = 0, draws = 0, in_lists = 0, lists = 0;
+    uint64_t first_l = 0, same_l = 0, uni_l = 0, state_l = 0;   // lists by what they were against their last execution
+    uint64_t first_d = 0, same_d = 0, uni_d = 0, state_d = 0;   // the draws in them
+    uint64_t part_l[kStateParts] = {}, part_d[kStateParts] = {};   // of the lists whose state changed: those where each part of it changed (a list can count in several)
+};
+class ListMemory {
+public:
+    /// exec: the frame's executed records (any order); the lists of the frame
+    void analyse(const std::vector<ListExec>& lists, std::vector<Rec> exec, ListStats& st) {
+        std::stable_sort(exec.begin(), exec.end(), [](const Rec& a, const Rec& b) { return a.serial < b.serial; });
+        st.frames++;
+        for (const Rec& r : exec) st.draws += r.enabled;
+        for (const ListExec& l : lists) {
+            uint64_t n = 0, sd = 1469598103934665603ull, sl = 1469598103934665603ull, ul = 1469598103934665603ull, sc[kStateParts];
+            for (uint64_t& x : sc) x = 1469598103934665603ull;
+            auto it = std::lower_bound(exec.begin(), exec.end(), l.s0, [](const Rec& r, uint64_t v) { return r.serial < v; });
+            for (; it != exec.end() && it->serial < l.s1; ++it) {
+                if (!it->enabled) continue;
+                n++, sd = mix(sd, rec_hash(*it)), sl = mix(sl, it->st), ul = mix(ul, it->uni);
+                for (int k = 0; k < kStateParts; k++) sc[k] = mix(sc[k], it->stc[k]);
+            }
+            if (!n) continue;
+            st.lists++, st.in_lists += n;
+            // the list is known by what it draws (the draws' arguments, programs and targets in order), not by the bytes of its records,
+            // which carry per-frame addresses: the same draws again are what a recorded segment could be reused for
+            const uint64_t id = mix(sd, n);
+            auto m = last_.find(id);
+            if (m == last_.end()) st.first_l++, st.first_d += n;
+            else if (m->second.first != sl) {
+                st.state_l++, st.state_d += n;
+                for (int k = 0; k < kStateParts; k++)
+                    if (m->second.parts[k] != sc[k]) st.part_l[k]++, st.part_d[k] += n;
+            }
+            else if (m->second.second != ul) st.uni_l++, st.uni_d += n;
+            else st.same_l++, st.same_d += n;
+            Last& L = last_[id];
+            L.first = sl, L.second = ul;
+            for (int k = 0; k < kStateParts; k++) L.parts[k] = sc[k];
+        }
+        if (last_.size() > (1u << 20)) last_.clear();   // (a handle's copy is freed some frames after its last call)
+    }
+
+private:
+    struct Last {
+        uint64_t first = 0, second = 0, parts[kStateParts] = {};
+    };
+    std::unordered_map<uint64_t, Last> last_;
+};
+inline uint64_t hash_bytes(const void* p, size_t n, uint64_t h = 1469598103934665603ull) {
+    const unsigned char* b = (const unsigned char*)p;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t v;
+        std::memcpy(&v, b + i, 8);
+        h = mix(h, v);
+    }
+    for (; i < n; i++) h = mix(h, b[i]);
+    return h;
+}
+
 /// The two lists of the frame being made, from any thread
 class Store {
 public:
     void add_flat(const Rec& r) { add(flat_, r); }
     void add_exec(const Rec& r) { add(exec_, r); }
+    struct Frame {
+        std::vector<Rec> flat, exec;
+        std::vector<ListExec> lists;
+    };
+    /// At the present: the frame's lists taken, the next frame's started
+    Frame take() {
+        Frame f;
+        std::lock_guard lk(mu_);
+        f.flat.swap(flat_), f.exec.swap(exec_), f.lists.swap(lists_);
+        dropped_ = 0;
+        return f;
+    }
     /// At the present: compares and starts the next frame's lists
     Result end_frame() {
-        std::vector<Rec> f, e;
-        {
-            std::lock_guard lk(mu_);
-            f.swap(flat_), e.swap(exec_);
-            dropped_ = 0;
-        }
-        return compare(std::move(f), std::move(e));
+        Frame f = take();
+        return compare(std::move(f.flat), std::move(f.exec));
+    }
+    void add_list(const ListExec& l) {
+        std::lock_guard lk(mu_);
+        if (lists_.size() < kMax) lists_.push_back(l);
     }
     uint64_t pending() {
         std::lock_guard lk(mu_);
@@ -160,6 +245,7 @@ private:
     static constexpr size_t kMax = 1u << 19;   // (a frame's draws: a few thousand; a stuck present cannot grow it past this)
     std::mutex mu_;
     std::vector<Rec> flat_, exec_;
+    std::vector<ListExec> lists_;
     uint64_t dropped_ = 0;
 };
 

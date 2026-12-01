@@ -68,3 +68,26 @@ key); its "different" counts are not results.
 * draw()'s lookup is 4.1 to 4.5 us a draw (summed thread time): the global ParLock around it is 25 % (Field) to 36 % (Market) of
   that (one earlier Market run: 75 %); program_for's 63 % of calls under 1 us are 3 % of the time, the 19 % that take 4 us or more
   are about half of it. The dry pass's resolves cost 66 to 85 % of draw()'s own lookup time: resolving by state change does not pay.
+
+## Step 4: RX_VK_DRAW_CAPTURE_LISTS=1, are the lists called into the stream the same as when they last ran? (lever (b), a measurement)
+
+Off by default; it turns the capture on. `nvnCommandBufferCallCommands` copies the called recording into the caller, so the replay's
+stream has no list boundaries. With this switch the host writes an uncounted `NOP_CALL` marker (`nvn_p_call_mark`: the handle and the
+bytes that follow) before each copy, in the same way `HL_UBO_CHECK` leaves its records; the replay ignores `NOP_CALL` as before, and
+the counted sizes the game reads are those of a run without the marker. The replay's walk without recording (not a worker) follows
+each outermost list's extent and its draws' stream numbers; the executed record of each draw gets the Vulkan-visible state without
+the uniform data (in six parts: textures and samplers, vertex inputs, fixed-function and target state, storage buffers, texture
+registrations, uniform sizes) and the bytes of the uniform buffers its program reads (up to 4 KB each, read as the draw reads
+them). At the present each list is known by what it draws (the draws' arguments, programs and targets, in order: the bytes of its
+records carry per-frame addresses and never repeat) and is compared with the last time that sequence ran: first time, unchanged,
+only its uniform data changed, other state changed. A line every 120 frames, for those frames.
+
+Measurements (laptop, build wp3i, Field 3,000 and Market 3,960 frames, every frame EQUAL, saves 0 differences):
+* 81 to 85 % of the draws in a Field scene (about 1,700 of 2,100) and 83 to 96 % in the Market come from called lists.
+* By draw sequence 83 % (Field) of the draws in lists are a sequence not seen before in that window, 15 to 19 % repeat one, and in the
+  Market scene 27 to 47 % are new and the rest repeat.
+* UNCHANGED since the last execution: 0.0 % of the draws in every window of both scenes. Uniform data the only change: 0.0 to 0.6 %.
+  Every repeated list had other state changed, always the textures and samplers and the texture registrations (100 % of them), and
+  in most the storage buffers.
+* So a recorded segment kept for a list that runs again unchanged would serve none of the frame's draws. Lever (b) does not pay on
+  these runs; the changing part is the texture bindings, which the list's own records set.

@@ -52,6 +52,14 @@ def check_source():
     m = m[:m.index("return on;")]
     need('getenv("RX_VK_DRAW_CAPTURE_KEY_MASK")' in m and "e && atoi(e) != 0" in m and m.count("getenv") == 1, "the mask switch: read once, off when unset")
     need("prog_front_mask(*cp)" in dr and "m.amask >> k & 1" in rp, "the mask mode does not use the program's answer stages")
+    # step 4: the marker is written by the host only on its own switch, uncounted, and the replay reads it outside a worker
+    hn = (ROOT / "host/nvn_native.c").read_text(encoding="utf-8")
+    need('getenv("RX_VK_DRAW_CAPTURE_LISTS")' in hn and "if (lists_marked()) call_mark(o, h, n);" in hn, "the host's list marker is not on its switch")
+    cm = hn[hn.index("static void call_mark(nvn_cmd *o, uint64_t h, uint64_t n) {"):]
+    cm = cm[:cm.index("\n}\n")]
+    need("o->cmd_used = cu, o->hw_used = hu, o->last_rec = lr;" in cm and "->extra +=" in cm, "the list marker is counted in the accounting")
+    need("if (!worker && drawcap_lists_on()) {" in rp and "list_walk.enter(p, h.size, a, avail, occ_serial)" in rp, "the replay does not read the list marker")
+    need('getenv("RX_VK_DRAW_CAPTURE_LISTS")' in dr and "e && atoi(e) != 0" in dr, "the lists switch: off when unset")
     need("drawcap_draw_key = cp ? cp->key : 0;" in dr, "draw() does not leave its program key")
     need("if (drawcap_key_on() && rec.enabled) rec.key = drawcap_key_for(s, da.mesh);" in rp, "the flat record has no resolved key")
     need("if (drawcap_key_on()) rec.key = drawcap_draw_key;" in rp, "the executed record has no key")
