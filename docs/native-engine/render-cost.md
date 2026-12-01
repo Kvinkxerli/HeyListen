@@ -61,3 +61,34 @@ hoisting in fragment programs (+6.5 ms).
 | `RX_VK_BIND_PROBE` (cherry-picked from `refactor/chain-gpu`) | log only | |
 
 Each translator arm (`NATIVE_FADD`, `CS_HOIST_MIN`) changes the shader stamp: the 3050 runs `--prepare-shaders` once per arm before timing.
+
+## Added 2 Dec on the pilot's reading of the 3050's resolution runs (chain request 04)
+
+Market 100 % / 67 % / 50 %: 55.5 / 58.2 / 59.7 fps, GPU time 14.25 / 12.15 / 10.82 ms, submit 14.79 / 13.51 / 13.18 ms (Field 56.1 / 66.8 / 69.2 fps, GPU 14.97 /
+12.05 / 11.18, submit 14.35 / 11.96 / 11.48). A quarter of the pixels takes only 3.4-3.8 ms of GPU time away: about 11 ms of the GPU frame does not depend on the
+resolution. So the table above is to be read with the per-pixel rows (1, 3, 11) last: the resolution-independent GPU work is geometry (mesh and task stages, ~2,200
+draws), fixed-size targets and compute (141 dispatches a frame), and the two top lines of the table (the float-add loops) sit in exactly that block. Below 100 % the
+frame is held by the replay's own CPU time (submit 11.5-13.5 ms on an i5-10400F against 5.4-6 on a 7800X3D).
+
+### The replay's CPU cost per draw (the second wall, entirely ours; sources `draw-cost.md`, `replay-cost.md`, `gpu-pass-cost.md` B2, `memory-classes.md`)
+
+Main PC (5070 / 7800X3D), Market, `RX_VK_PROF_FINE`, 2,540 draws, 14.1 ms of recording-thread time a frame (5.6 us a draw): descriptor build 6.75 ms (textures 3.64,
+user uniform buffers 1.39, storage buffers 0.81, banks 0.52), program lookup 1.86, vertex and index binds 0.96, descriptor bind 0.92 (the push call 0.60), pipeline bind
+0.67, push constants 0.35 (the NV checkpoint marker 0.26 of it), hazards and pass 0.34, pipeline lookup 0.30, dynamic state 0.29, vkCmdDraw 0.14. 31 % of the draws are 78 %
+of the time (5 us and over: texture-heavy programs with 2-10 slot misses a draw and a descriptor build at every draw because the per-draw uniform buffers change the bind
+generation). On the 3050 (i5-10400F): draw index 9.63 us a draw x 2,112 = 20.3 ms of 25.8 ms of worker time; the dry pass 3.25-3.5 ms serial; the order thread 9.0 ms
+of a 24.3 ms frame (37 % of the critical path); queue submits 14 a frame, 0.57 ms; the presenter 4.2 ms plus 2.4 ms woken from timers.
+
+| # | What a draw pays | ms a frame (5070) | ms a frame (3050, scaled by 9.63 / 5.6) | Cut | State |
+|---|---|---:|---:|---|---|
+| a | texture slots in the descriptor build (slot misses, view and sampler lookups) | 3.64 | ~6.3 | keep the descriptor set of a draw whose texture slots did not change (a bind-generation that ignores per-draw uniform buffers); DESC1's `HL_DESC_PATCH` gave nothing | closed once, reopen with the uniform-buffer generation split |
+| b | user uniform buffers, storage buffers, banks | 2.72 | ~4.7 | the uniform writer and the bank cache are in (`uniform-writer.md`); the per-draw buffers are the generation breakers of (a) | open |
+| c | program lookup | 1.86 | ~3.2 | a memo is on (`RX_VK_PROG_MEMO`); 1.4 ms left | small |
+| d | vertex and index binds, pipeline bind, descriptor bind | 2.55 | ~4.4 | dynamic-state caching exists; direct emission (`direct-emission.md`) would remove the per-draw path for the scene passes | the refactor's step 2 |
+| e | the NV checkpoint marker on every draw and dispatch | 0.26 | ~0.45 | kept on purpose: the device was lost every run without it | not a cut |
+| f | the dry pass (serial) | 2.2 | 3.25-3.5 | it also writes guest memory (report counters, clears, render conditions); the OCC1 gate keeps the conditions off the CPU | step 2 |
+
+None of these is cut in this block (they are the refactor's own steps, by other streams); they are listed because on the 3050 they and the GPU block are the two
+walls. The first code on that side that a single build can carry is (a): split the bind generation so that a per-draw uniform buffer change does not force a descriptor
+rebuild of the unchanged texture slots. It is not started: it needs the descriptor reuse rules of `RX_VK_DESC_REUSE` read first (`replay-cost.md` DESC1), and a
+picture-neutral proof by `RX_VK_DRAW_CHECK=1`.
