@@ -91,3 +91,18 @@ written in steady play.
   If confirmed, the lever for both targets (120 fps on the 3050, 200 on the 5070, the owner's order of 12:45) is to take the
   GPU's frame out of that loop: the R4 writers run ahead of the frame's remaining GPU work, or their inputs are produced
   earlier; the memory steps stay as CPU relief.
+- 1 Dec 13:10, WHAT BOUNDS EACH MACHINE (the owner's targets: 120 fps on the 3050, over 200 on the 5070; both machines used at once;
+  the 3050's runs go through its own session from now on):
+  - 5070, Market: render resolution 100 % against 33 %: 118.5 against 123 fps (GPU 7.2 against 5.5 ms): the GPU is hardly in the
+    loop. The order thread runs 57 %. The main thread is blocked 72 % on its job groups: the GAME CHAIN (about 8.2 ms) bounds it.
+  - 3050, Market: the first 33 % run gives 61.9 against 57 to 61 at 100 %: not GPU-bound either (two more runs pending, tag gp). Nothing
+    taken off the order thread moved it. Its fps is half the 5070's, which is about the ratio of the two processors' single-thread
+    speed on this code: the game chain is the likely bound there too (counter G3 of the spec was never measured).
+  - The culling job's wait for the R4 result (rbearly's line): 5070: 15 reads waited 0.6 ms for the order thread's recording and 337
+    waited 0.46 ms for the GPU's copy in 120 frames: about 1.4 ms a frame of an 8.2 ms frame. 3050: 68 at 1.66 ms and 200 at
+    0.78 ms: about 2.2 ms a frame of 16.5.
+  So the next work is on the game chain (the job groups' waits, the culling job's wait for R4, the scheduler: spec WP1), measured
+  on both machines; the memory steps stay as CPU relief and as what the overlap of command buffers needs.
+- 1 Dec, render target images on the 5070 (Market, one run each): made new 10,461 (default) -> 3,357 (`RX_VK_DEPTH_BUCKET=128
+  RX_VK_POOL_IDLE=120`) -> 2,197 (`=256`, `=600`; reused 14,653); fps 117.4 / 121.0 / 123.4; VRAM +620 to +730 MB (the pool holds
+  300 to 600 MB). Even fixed shapes (384x384, 1280x720) were made new hundreds of times with the 8-present idle rule.
