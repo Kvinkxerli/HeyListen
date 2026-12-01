@@ -84,6 +84,9 @@ def check_source():
     need(fb.index("prog_front_find(s, types, &front_now) : nullptr;") < fb.index("ParLock lk(d.mesh);"), "the kept answers are not looked for before the lock")
     need("if (front && unlocked && !draw_check_on())" in fb and "if (!unlocked) front = use_front" in fb, "a hit without the lock is not only for the unlocked switch, without the check")
     need("if (cp != front) st_front_wrong++" in fb, "a kept answer is not compared with program_for's")
+    # step 9: compare only: the build is timed and its content hashed after it, nothing is reused
+    need('env_on("RX_VK_DRAW_DESCCMP")' in dr, "the descriptor compare switch is not read")
+    need(dr.count("desc_cmp_note(s, p, why,") == 1 and dr.index("build_descriptors(s, p);   // (textures first used here") < dr.index("desc_cmp_note(s, p, why,"), "the content is not noted after the build")
     need("drawcap_draw_key = cp ? cp->key : 0;" in dr, "draw() does not leave its program key")
     need("if (drawcap_key_on() && rec.enabled) rec.key = drawcap_key_for(s, da.mesh);" in rp, "the flat record has no resolved key")
     need("if (drawcap_key_on()) rec.key = drawcap_draw_key;" in rp, "the executed record has no key")

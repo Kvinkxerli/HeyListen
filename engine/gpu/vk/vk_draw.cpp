@@ -8812,6 +8812,100 @@ uint64_t drawcap_resolve_key(NvnState& s, bool mesh, uint32_t* amask) {
     return cp ? cp->key : 0;
 }
 
+// ---- (HeyListen, refactor WP3 step 9, RX_VK_DRAW_DESCCMP=1; off by default; compare only) the descriptors a draw builds, against the ones
+// an earlier draw built: after each build, a hash of the writes' content (bindings, types, buffers, views, samplers, layouts) is taken and
+// compared with the last draw's, the last 16 and every one seen this frame; and a key made of what the build reads (the program, the stages'
+// bound handles, buffers, storage and the generations) is looked up in what earlier draws of this thread built: the same key must give the
+// same content (the count of those that do not is the count of a reuse by that key that would be WRONG). Why the draw's own gate
+// (the program, bind_gen, the uniform and registration generations) did not reuse the last set is counted as well ----
+bool drawcap_desccmp_on() {
+    static const bool on = env_on("RX_VK_DRAW_DESCCMP");
+    return on;
+}
+struct DescCmpStats {
+    std::atomic<int64_t> draws{0}, reused{0}, built{0}, built_ns{0}, same_last{0}, same_last_ns{0}, same_ring{0}, same_frame{0}, same_frame_ns{0}, writes{0};
+    std::atomic<int64_t> why[8], why_same_last[8];
+    std::atomic<int64_t> key_seen{0}, key_wrong{0}, key_new{0}, key_seen_ns{0};
+} desc_cmp;
+uint64_t desc_content_hash(const DescWriter& w) {
+    using drawcap::hash_bytes;
+    using drawcap::mix;
+    uint64_t h = 1469598103934665603ull;
+    for (const VkWriteDescriptorSet& x : w.writes) {
+        h = mix(h, ((uint64_t)x.dstBinding << 32) | x.descriptorType), h = mix(h, ((uint64_t)x.dstArrayElement << 32) | x.descriptorCount);
+        for (uint32_t i = 0; i < x.descriptorCount; i++) {
+            if (x.pBufferInfo) h = mix(mix(mix(h, (uint64_t)x.pBufferInfo[i].buffer), x.pBufferInfo[i].offset), x.pBufferInfo[i].range);
+            if (x.pImageInfo) h = mix(mix(mix(h, (uint64_t)x.pImageInfo[i].sampler), (uint64_t)x.pImageInfo[i].imageView), (uint64_t)x.pImageInfo[i].imageLayout);
+            if (x.pTexelBufferView) h = mix(h, (uint64_t)x.pTexelBufferView[i]);
+        }
+    }
+    return h;
+}
+uint64_t desc_input_key(const NvnState& s, const Program& p, uint64_t reg_gen, uint64_t ub_gen, uint64_t dgen) {
+    using drawcap::hash_bytes;
+    using drawcap::mix;
+    uint64_t h = mix(mix(mix(mix(1469598103934665603ull, (uint64_t)(uintptr_t)&p), reg_gen), ub_gen), dgen);
+    h = mix(h, sampler_registrations_generation());
+    for (const Stage& st : p.stages) {
+        const int ns = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
+        h = hash_bytes(s.tex[ns], sizeof s.tex[ns], h), h = hash_bytes(s.samp[ns], sizeof s.samp[ns], h), h = hash_bytes(s.img[ns], sizeof s.img[ns], h);
+        h = hash_bytes(s.ubo[ns], sizeof s.ubo[ns], h), h = hash_bytes(s.ssbo[ns], sizeof s.ssbo[ns], h);
+    }
+    return h;
+}
+/// After a build: reason: why the draw's gate did not reuse the last set (1 none valid, 2 other program, 3 bind_gen, 4 uniform updates, 5 destroyed
+/// texture, 6 registrations, 7 fallback, 0 reuse switched off)
+void desc_cmp_note(const NvnState& s, const Program& p, int reason, int64_t ns, uint64_t reg_gen, uint64_t ub_gen, uint64_t dgen) {
+    static thread_local uint64_t last_c = 0, ring[16] = {};
+    static thread_local int ring_n = 0;
+    static thread_local uint64_t frame = ~0ull;
+    static thread_local std::unordered_set<uint64_t> frame_seen;
+    static thread_local std::unordered_map<uint64_t, uint64_t> key_content;
+    const DescWriter& w = dw();
+    const uint64_t cont = desc_content_hash(w);
+    desc_cmp.built++, desc_cmp.built_ns += ns, desc_cmp.writes += (int64_t)w.writes.size(), desc_cmp.why[reason]++;
+    if (frame != texture_frame_no()) frame = texture_frame_no(), frame_seen.clear();
+    const bool same_last = cont == last_c;
+    bool in_ring = false;
+    for (int i = 0; i < 16 && i < ring_n; i++) in_ring |= ring[i] == cont;
+    if (same_last) desc_cmp.same_last++, desc_cmp.same_last_ns += ns, desc_cmp.why_same_last[reason]++;
+    if (in_ring) desc_cmp.same_ring++;
+    if (!frame_seen.insert(cont).second) desc_cmp.same_frame++, desc_cmp.same_frame_ns += ns;
+    last_c = cont, ring[ring_n++ % 16] = cont, ring_n = ring_n > 1000000 ? 16 : ring_n;
+    const uint64_t key = desc_input_key(s, p, reg_gen, ub_gen, dgen);
+    const auto it = key_content.find(key);
+    if (it == key_content.end()) {
+        desc_cmp.key_new++;
+        if (key_content.size() > (1u << 18)) key_content.clear();
+        key_content[key] = cont;
+    } else {
+        desc_cmp.key_seen++, desc_cmp.key_seen_ns += ns;
+        if (it->second != cont) desc_cmp.key_wrong++, it->second = cont;
+    }
+}
+std::string drawcap_desc_report() {
+    char b[1500];
+    const double n = (double)std::max<int64_t>(1, desc_cmp.built.load());
+    snprintf(b, sizeof b,
+             "descriptors: %lld draws, %lld reused by the draw's own gate, %lld built (%.2f us each, %.1f writes); of the built: content the same as the last draw's "
+             "%lld (%.0f %%, %.0f %% of the build time), as one of the last 16 %lld, as one seen this frame %lld (%.0f %% of the time); why the gate did not reuse "
+             "(none valid %lld, other program %lld, bind_gen %lld, uniform updates %lld, destroyed texture %lld, registrations %lld, fallback %lld), of those the same as the last: "
+             "(%lld %lld %lld %lld %lld %lld %lld); a key of what the build reads (program, stages' handles and buffers, generations) was seen before for %lld builds (%.0f %%, %.0f %% "
+             "of the time), new for %lld, and gave another content than before in %lld WRONG",
+             (long long)(desc_cmp.reused.load() + desc_cmp.built.load()), (long long)desc_cmp.reused.load(), (long long)desc_cmp.built.load(),
+             desc_cmp.built_ns.load() / 1e3 / n, desc_cmp.writes.load() / n, (long long)desc_cmp.same_last.load(), 100.0 * desc_cmp.same_last.load() / n,
+             desc_cmp.built_ns.load() ? 100.0 * desc_cmp.same_last_ns.load() / desc_cmp.built_ns.load() : 0.0, (long long)desc_cmp.same_ring.load(),
+             (long long)desc_cmp.same_frame.load(), desc_cmp.built_ns.load() ? 100.0 * desc_cmp.same_frame_ns.load() / desc_cmp.built_ns.load() : 0.0,
+             (long long)desc_cmp.why[1].load(), (long long)desc_cmp.why[2].load(), (long long)desc_cmp.why[3].load(), (long long)desc_cmp.why[4].load(),
+             (long long)desc_cmp.why[5].load(), (long long)desc_cmp.why[6].load(), (long long)desc_cmp.why[7].load(), (long long)desc_cmp.why_same_last[1].load(),
+             (long long)desc_cmp.why_same_last[2].load(), (long long)desc_cmp.why_same_last[3].load(), (long long)desc_cmp.why_same_last[4].load(),
+             (long long)desc_cmp.why_same_last[5].load(), (long long)desc_cmp.why_same_last[6].load(), (long long)desc_cmp.why_same_last[7].load(),
+             (long long)desc_cmp.key_seen.load(), 100.0 * desc_cmp.key_seen.load() / n,
+             desc_cmp.built_ns.load() ? 100.0 * desc_cmp.key_seen_ns.load() / desc_cmp.built_ns.load() : 0.0, (long long)desc_cmp.key_new.load(),
+             (long long)desc_cmp.key_wrong.load());
+    return b;
+}
+
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (drawcap_lists_on()) drawcap_draw_prog = nullptr;   // (WP3 step 4: set below once the program is found)
     FineDraw fine_draw;   // (DRAW1, RX_VK_PROF_FINE: the draw's whole time, by size, section and program)
@@ -9228,7 +9322,14 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         trace_tex_hit = nullptr, trace_tex_mask = 0;
         {
             FINE_SCOPE(FT_BUILD);
+            const bool desccmp = drawcap_desccmp_on();
+            const auto dc0 = desccmp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
+            if (desccmp) {   // (WP3 step 9: why the gate did not reuse the last set, and what the build gave against the earlier ones)
+                const int why = no_reuse ? 0 : !last_desc_valid ? 1 : last_desc_prog != &p ? 2 : last_desc_bind != s.bind_gen ? 3 : last_desc_ub != ub_gen ? 4 :
+                                last_desc_dgen != dgen ? 5 : (slotgen ? false : last_desc_reg != reg_gen) ? 6 : 7;
+                desc_cmp_note(s, p, why, (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dc0).count(), reg_gen, ub_gen, dgen);
+            }
         }
         // (hookshot) A draw whose build held a sampled texture back: it would sample the placeholder, and the descriptor
         // set it built would keep doing so for the presents it is reused over — a storm hold's release drew the market
@@ -9410,6 +9511,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             last_desc_destroy = desc_destroy_seen;
     } else {
         st_desc_reused++;
+        if (drawcap_desccmp_on()) desc_cmp.reused++;
     }
     {
         FINE_SCOPE(FT_PUSHC);

@@ -2652,7 +2652,7 @@ void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_
 bool drawcap_on() {   // (RX_VK_DRAW_CAPTURE_KEY=1, step 2, also turns the capture on)
     static const bool on = [] {
         const char* e = getenv("RX_VK_DRAW_CAPTURE");
-        return (e && atoi(e) != 0) || drawcap_key_on() || drawcap_lists_on() || drawcap_markset_on() || drawcap_front_unlocked_on() || drawcap_lookup_time_on();
+        return (e && atoi(e) != 0) || drawcap_key_on() || drawcap_lists_on() || drawcap_markset_on() || drawcap_front_unlocked_on() || drawcap_lookup_time_on() || drawcap_desccmp_on();
     }();
     return on;
 }
@@ -2855,6 +2855,7 @@ void drawcap_frame_end(int64_t present) {
              (long long)drawcap_miss[1].load(), (long long)drawcap_miss[2].load(), (long long)drawcap_miss[3].load(), (long long)drawcap_miss[4].load(),
              (long long)drawcap_miss[5].load(), (long long)drawcap_miss[6].load(), ts.c_str(), (long long)drawcap_mask_kept.load());
     }
+    if (frames % 120 == 0 && drawcap_desccmp_on()) logf("vk: drawcap: %s", drawcap_desc_report().c_str());
     if (frames % 120 == 0 && (drawcap_markset_on() || drawcap_front_unlocked_on() || drawcap_lookup_time_on())) {
         if (drawcap_markset_on() || drawcap_front_unlocked_on() || drawcap_lookup_time_on())
             logf("vk: drawcap: program lookups of draw(): %lld calls, %.1f ms (%.2f us each), the lock %.1f ms", (long long)drawcap_draw_calls.load(), drawcap_draw_ns.load() / 1e6,

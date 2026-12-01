@@ -188,3 +188,29 @@ of one setting and 2.4 to 2.8 fps between a run's windows. The saving is 0.37 us
 averaged over the run, below 0.1 ms of wall (three recording threads): not a lever at this size. The 59 % of draws the kept answers
 cannot serve change the program from the draw before (52 %) or its textures (38 %): the cost there is reading the answers' handles
 again, which a kept answer cannot skip without knowing the words did not change.
+
+## Step 9: what build_descriptors rebuilds although nothing changed (RX_VK_DRAW_DESCCMP=1, compare only)
+
+Does the lock-free front of step 8 reach a dispatch? No: it is in `draw()` only (`!d.mesh && s.has_prog`); a dispatch looks its program up
+through `program_for` directly, in the dry pass (`dry_mark_written`) and in `dispatch()`. Measured (step 7's run, Field, 111,473
+dispatches): finding the program takes 18.2 us in the dry pass (84 % of the dispatch's part of it), the same with step 8 on or off
+(that path does not use the front); step 7's cache of programs known to write no image answered 85 % of those lookups and the dispatch
+part of the dry pass stayed at 19.1 / 18.4 us an op, so the time is in the dispatches the cache cannot answer, not in the repeated ones.
+
+RX_VK_DRAW_DESCCMP=1 (off by default, compare only, nothing is reused): after each descriptor build the content of the writes (bindings,
+types, buffers, views, samplers, layouts) is hashed and compared with the last draw's, the last 16 and those of the frame; a key of what the
+build reads (the program, the bound texture, sampler and image handles and the buffer and storage bindings of its stages, the registration,
+uniform-update and destroyed-texture generations) is looked up in what earlier draws of the thread built; and why the draw's own gate
+(program, bind_gen, uniform updates, destroyed texture, registrations) did not reuse the last set is counted.
+
+Measured (build wp3u, laptop; a run's draws include the loading at its start, so the times a build are inflated):
+* Field: 1,229,461 draws, 10 % reused by the gate, 1,106,615 built (12.4 writes each). Built with the same content as the last draw's: 1,088
+  (0.1 %); as one of the last 16: 10,815 (1.0 %); as one seen this frame: 40,716 (3.7 %). The key was seen before for 4,419 builds (0.4 %),
+  0 gave another content.
+* Market: 1,417,122 draws, 12 % reused by the gate, 1,245,619 built. Same as the last: 912 (0.1 %); the last 16: 12,567 (1.0 %); this frame: 29,153
+  (2.3 %). The key was seen before for 8,220 builds (0.7 %) and 18 of them gave another content (0.2 %: the key leaves something out, the
+  words the handle programs read from uniform memory or the textures' views made anew): a reuse by it would be wrong there.
+* Why the gate did not reuse: another program than the draw before 27 %, `bind_gen` moved (a rebind of a buffer or a texture) 70 %,
+  uniform updates 1 %. The builds that were the same as the last draw's content are 1,088 of 1,106,615: the draws' sets are different
+  sets, each with its own uniform buffer range and textures. The 88 % that rebuild rebuild something new.
+* So a reuse key would serve under 1 % of the builds, with a few wrong answers: no reuse was added, and the CPU levers of WP3 stop here.
