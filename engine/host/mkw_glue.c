@@ -199,6 +199,7 @@ void hos_commit(uint64_t addr, uint64_t size) {
     /* (HOS_POOL_TRAP, hos_memsplit.c: trapped pages the kernel is given back their access first, and counted; the commit
        below would make them read-write without the trap knowing. Nothing when the trap is off) */
     { void hos_pool_trap_release(uint64_t, uint64_t, const char *); hos_pool_trap_release(lo, hi - lo, "hos_commit"); }
+    { void hos_cold_release(uint64_t, uint64_t); hos_cold_release(lo, hi - lo); }   /* (HOS_COLD_WATCH, hos_coldwatch.c: the kernel must not meet a read-only page) */
     /* (HL_MEM_DROP, hl_drop.c: a decision under way over these pages ends first, and they are not dropped for a while:
        the kernel must not meet a read-only page; a restore made from here is counted as the kernel's) */
     hl_drop_kernel_begin(lo, hi);
@@ -894,6 +895,7 @@ void hos_commit_init(void) {
     const char *after = getenv("HOS_STATS_AFTER");
     if (after && atoi(after) > 0) CreateThread(NULL, 0, stats_after, (void *)(uintptr_t)atoi(after), 0, NULL);
     { void hos_memsplit_init(void); hos_memsplit_init(); }   /* (HOS_MEM_SPLIT, hos_memsplit.c) */
+    { void hos_cold_init(void); hos_cold_init(); }   /* (HOS_COLD_WATCH, hos_coldwatch.c: after the pool trap's handler) */
     { void hos_hostsplit_init(void); hos_hostsplit_init(); }   /* (HOS_HOST_SPLIT, hos_hostsplit.c) */
     { void hl_trace_gates(void); hl_trace_gates(); }         /* (HL_TRACE, hl_trace.c) */
 }

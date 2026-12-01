@@ -1,0 +1,59 @@
+<!-- Copyright (C) 2026 Sacrappy -->
+<!-- Additional terms under GNU GPL v3 section 7(b): see ADDITIONAL-TERMS.md -->
+
+# Memory by class: the renderer's memory layer made native (1 December 2026 -)
+
+The owner's order of 1 December: replace the generic emulation of the console's shared memory (page marks read at every
+submit, captures, VRAM mirrors, write-backs) by handling that knows what each range is. This note is the plan and the
+log of its steps. Worktree `HeyListen-wt\refonte`, branch `refactor/wp3-main`, scratch `E:\OOT\scratch-refonte`.
+
+## What the layer costs today (RTX 3050 / i5-10400F, Market, camera turning, 60 fps, sample `rf-3050-mkt`)
+
+- The order thread is the serial stage: its submit work is 13.5 ms of a 16.6 ms frame. No thread is at 100 %; the four
+  replay workers run 20 % each.
+- Memory work is 35 to 40 % of the renderer threads' running samples: `gpu_buffer_bind` 9.1 %, `copy_hash_page` 6.0 %,
+  the left-out ranges' note 5.3 % (a diagnosis: moved behind the bind memo, step M1), `submit_memory_work` 3.2 %, the
+  collection 3.0 %, `burst_end` 2.2 %, `end_submission` 2.1 %, the mirrors' syncs 3.2 %, `diff_gpu_wrote` 1.5 %.
+- On the order thread alone it is about a third of the running time: about 3.5 ms a frame.
+- The written-page collection (`RX_VK_MEM_DIAG`, run d9-f17): 0.07 ms a submit, 0.063 of it the host's read of the
+  marks of every range the GPU can reach (4.8 GB of pools, 1.2 M mark bytes) to find about 90 pages. About 16 submits
+  a frame: 1.1 ms a frame, and its cost follows the size of the pools, not what was written.
+
+## What is known about the classes (memory-boundary.md section 7, measured 13 November with the pool trap)
+
+| Pool flags | What | Size | Written by the game in 35 s of play |
+|---|---|---|---|
+| `0x024` | static resource data, CPU cached (textures, geometry) | 3.35 GB | under 1 MB (the decoder at load, a memory move) |
+| `0x064` | shader code | 316 MB | none |
+| `0x022` | per-frame data, CPU uncached (uniforms, instances) | 104 MB | 25 MB: the game's write traffic |
+| `0x021`, `0xa1` | no CPU access: the GPU's own | (not in the trap) | cannot be |
+
+So nearly all the writes land in about 100 MB, and nearly all the marks read at each submit are of 3.7 GB that is not
+written in steady play.
+
+## The plan, each step behind a switch, proven by pictures and an A/B on the 3050
+
+1. **M1 (done, on by default)**: the diagnosis note off the per-binding path.
+2. **M2 (built, `RX_VK_COLLECT_GAPS=1`, off)**: the order thread's collection reads only the marks outside the
+   captures' ranges (a captured range's marks were read and written back for nothing). Exact by construction.
+3. **M3: the collection and the captures by class.** The per-frame pools (`0x022`) are read at every submit; a static
+   pool (`0x024`, `0x064`) is read only while it is *hot*. Exactness comes from the processor, not from a guess: a
+   static pool's pages are made read-only once it has been quiet; the first write faults, the handler gives the region
+   back its write access and marks it hot, and a hot region is read at every submit until it has been quiet again. The
+   pieces exist: the pool trap (`host/hos_memsplit.c`), the touch handler (`commit_on_touch`), the cold-page work
+   (`host/hl_mem.c`). To settle before building: host and kernel writes into a protected page (a file read into a game
+   buffer fails on a read-only page instead of faulting: every `HOS_WRITTEN` site and every OS call given a guest
+   buffer must open the region first), the imports that pin pages, Linux (mprotect and the signal handler).
+4. **M4: the GPU's own pools** (`0x021`, `0xa1`, and written ranges nothing reads back): VRAM only: no mirror sync
+   from guest memory, no write-back, no stamp. The readbacks the game does make (the 12 functions that call
+   InvalidateMappedRange, classes R1 to R6) stay explicit, through the readback ring.
+5. **M5: per-frame data uploaded by range**: what a draw binds from a `0x022` pool is copied for that draw (the stream
+   copy that exists for small reads), so those pools need no capture, no mirror and no marks at all.
+6. Then the pieces 8 and 9 of recording-state.md (the pool's sync pair and the capture, per submission) are gone with
+   the mirrors and captures, which is what blocked the overlap of consecutive command buffers.
+
+## Log
+
+- 1 Dec, A/B on the 3050 (Market, fps over the whole run, 3 rounds): `RX_VK_DRY_PROGRAM_CACHE=1` nothing (54.7 against
+  54.2); `RX_VK_DEFER_JOIN=1` worse (55.8 against 53.8, 2 rounds). Both closed.
+- 1 Dec, M1 (`rf1b`): first round 53.8 with the note at every binding, 55.6 without. Two more rounds running.

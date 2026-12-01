@@ -2,7 +2,7 @@
  "schema": 1,
  "generated_by": "engine/scripts/list_switches.py",
  "scope": "C, C++ and headers under engine/ (engine/tests and vendored trees other than a64-kit excluded) and the Python the builder, the lifter and the scripts run: getenv, std::getenv, _wgetenv, the code's own env helpers and table-driven reads, and os.environ.",
- "count": 1666,
+ "count": 1667,
  "switches": [
   {
    "name": "A64_",
@@ -6104,6 +6104,27 @@
    "use": null
   },
   {
+   "name": "HOS_COLD_WATCH",
+   "area": "logging",
+   "group": "Logs and traces",
+   "audience": "diagnostic",
+   "files": [
+    {
+     "path": "host/hos_coldwatch.c",
+     "line": 156
+    }
+   ],
+   "default": "unset",
+   "values": "text (`1` named)",
+   "explanation": "(HeyListen, REFONTE step M3, 1 Dec 2026) HOS_COLD_WATCH=1 (off by default): the static pools' write marks are not read while the processor guarantees nothing was written there. The renderer reads the write marks of the ranges the GPU can reach at every submit (host/rx_backend.c collect_in): about 5 GB of pools in the Market, 1.2 M mark bytes, for the pages written since the last submit. Nearly all the writes land in the per-frame pools (flags 0x022, about 100 MB); the static pools (0x024: decoded textures and geometry, 3.35 GB; 0x064: shader code, 316 MB) took under 1 MB of writes in 35 s of play (docs/native-engine/memory-boundary.md section 7).",
+   "comment": "(HeyListen, REFONTE step M3, 1 Dec 2026) HOS_COLD_WATCH=1 (off by default): the static pools' write marks are not read while the processor guarantees nothing was written there. The renderer reads the write marks of the ranges the GPU can reach at every submit (host/rx_backend.c collect_in): about 5 GB of pools in the Market, 1.2 M mark bytes, for the pages written since the last submit. Nearly all the writes land in the per-frame pools (flags 0x022, about 100 MB); the static pools (0x024: decoded textures and geometry, 3.35 GB; 0x064: shader code, 316 MB) took under 1 MB of writes in 35 s of play (docs/native-engine/memory-boundary.md section 7).",
+   "documented_in": null,
+   "source": "comment at host/hos_coldwatch.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
    "name": "HOS_COND_RECORD",
    "area": "host",
    "group": "System and services",
@@ -7299,7 +7320,7 @@
     },
     {
      "path": "host/rx_backend.c",
-     "line": 302
+     "line": 319
     }
    ],
    "default": "unset",
@@ -8141,7 +8162,7 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 1459
+     "line": 1461
     }
    ],
    "default": "off (unset)",
@@ -8162,7 +8183,7 @@
    "files": [
     {
      "path": "host/hos_memsplit.c",
-     "line": 774
+     "line": 776
     }
    ],
    "default": "unset",
@@ -8563,7 +8584,7 @@
     },
     {
      "path": "host/hos_memsplit.c",
-     "line": 662
+     "line": 664
     }
    ],
    "default": "unset",
@@ -9574,12 +9595,12 @@
    "files": [
     {
      "path": "host/hos_memsplit.c",
-     "line": 608
+     "line": 610
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_memsplit.c:608 (in `trap_init()`) reads it as a text value: `const char *e = getenv(\"HOS_POOL_TRAP\");`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_memsplit.c:610 (in `trap_init()`) reads it as a text value: `const char *e = getenv(\"HOS_POOL_TRAP\");`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -9595,7 +9616,7 @@
    "files": [
     {
      "path": "host/hos_memsplit.c",
-     "line": 585
+     "line": 587
     }
    ],
    "default": "unset",
@@ -9616,7 +9637,7 @@
    "files": [
     {
      "path": "host/hos_memsplit.c",
-     "line": 612
+     "line": 614
     }
    ],
    "default": "unset",
@@ -9637,7 +9658,7 @@
    "files": [
     {
      "path": "host/hos_memsplit.c",
-     "line": 609
+     "line": 611
     }
    ],
    "default": "unset",
@@ -9658,7 +9679,7 @@
    "files": [
     {
      "path": "host/hos_memsplit.c",
-     "line": 447
+     "line": 449
     }
    ],
    "default": "unset",
@@ -9679,12 +9700,12 @@
    "files": [
     {
      "path": "host/hos_memsplit.c",
-     "line": 622
+     "line": 624
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_memsplit.c:622 (in `trap_init()`) reads it as a text value: `const char *r = getenv(\"HOS_POOL_TRAP_RANGE\");`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_memsplit.c:624 (in `trap_init()`) reads it as a text value: `const char *r = getenv(\"HOS_POOL_TRAP_RANGE\");`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -9700,7 +9721,7 @@
    "files": [
     {
      "path": "host/hos_memsplit.c",
-     "line": 585
+     "line": 587
     }
    ],
    "default": "unset",
@@ -9868,11 +9889,11 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 969
+     "line": 971
     },
     {
      "path": "host/mkw_glue.c",
-     "line": 1388
+     "line": 1390
     },
     {
      "path": "host/posix/prof.c",
@@ -10048,11 +10069,11 @@
    "files": [
     {
      "path": "host/rx_backend.c",
-     "line": 626
+     "line": 643
     },
     {
      "path": "host/rx_backend.c",
-     "line": 719
+     "line": 736
     }
    ],
    "default": "off (unset)",
@@ -10224,7 +10245,7 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 1390
+     "line": 1392
     },
     {
      "path": "host/posix/prof.c",
@@ -10249,7 +10270,7 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 1392
+     "line": 1394
     },
     {
      "path": "host/posix/prof.c",
@@ -10274,7 +10295,7 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 999
+     "line": 1001
     },
     {
      "path": "host/posix/prof.c",
@@ -10299,7 +10320,7 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 1377
+     "line": 1379
     }
    ],
    "default": "off (unset)",
@@ -10617,7 +10638,7 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 894
+     "line": 895
     }
    ],
    "default": "unset",
@@ -10743,7 +10764,7 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 290
+     "line": 291
     }
    ],
    "default": "0 (unset)",
@@ -10764,7 +10785,7 @@
    "files": [
     {
      "path": "host/rx_backend.c",
-     "line": 610
+     "line": 627
     }
    ],
    "default": "off (unset)",
@@ -10852,7 +10873,7 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 1386
+     "line": 1388
     },
     {
      "path": "host/posix/prof.c",
@@ -11276,7 +11297,7 @@
    "files": [
     {
      "path": "host/rx_backend.c",
-     "line": 481
+     "line": 498
     }
    ],
    "default": "unset",
@@ -11427,7 +11448,7 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 1394
+     "line": 1396
     },
     {
      "path": "host/posix/prof.c",
@@ -11452,7 +11473,7 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 1186
+     "line": 1188
     }
    ],
    "default": "off (unset)",
@@ -11473,7 +11494,7 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 1244
+     "line": 1246
     }
    ],
    "default": "unset",
@@ -11494,7 +11515,7 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 1241
+     "line": 1243
     }
    ],
    "default": "unset",
@@ -11515,7 +11536,7 @@
    "files": [
     {
      "path": "host/mkw_glue.c",
-     "line": 1396
+     "line": 1398
     }
    ],
    "default": "off (unset)",
@@ -12335,7 +12356,7 @@
     },
     {
      "path": "host/rx_backend.c",
-     "line": 465
+     "line": 482
     }
    ],
    "default": "unset",
@@ -19720,7 +19741,7 @@
     },
     {
      "path": "host/rx_backend.c",
-     "line": 97
+     "line": 102
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -23467,7 +23488,7 @@
     },
     {
      "path": "host/rx_backend.c",
-     "line": 435
+     "line": 452
     }
    ],
    "default": "off (unset)",
