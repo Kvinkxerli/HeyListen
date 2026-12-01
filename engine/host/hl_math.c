@@ -19,6 +19,8 @@
                          guest does), reached through a pointer: HL_ANSWER (run_link)
      clothbox 0x81b38800 a cloth's three particle boxes (the phive timer around the loop called as the guest does), called
                          directly: HL_GATE (run_clothbox)
+     bendlink 0x81c7d2e0 one pass of Havok Cloth's bend link constraints (link's pattern: run_linkset), reached through a
+                         pointer: HL_ANSWER
      relxf   0x817036a0  the placement of one precise transform relative to another (narrow phase), called directly:
                          HL_GATE; its answer is 80 bytes
      sil     0x8182dc20  subIntegrateLastStep (u3's caller), called directly: HL_GATE; the whole function for the solver
@@ -159,13 +161,14 @@ static int relxf_inputs(const Ctx *c, Span *s) {
 }
 
 extern volatile int hl_gate_on_81b38800, hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0;
-enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, UNITS };
+enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, UNITS };
 /* validated: HL_MATH_CHECK=1 over full runs of kokiri-idle, castle-move and hyrule-walk (PC 3050, 2026-11-13) compared
    0.95 M (u2), 27 M (affine), 2.0 M (u1), 1.9 M (sphere) calls with no mismatch (physics-loops.md section 8); u3 over
    the three scenes on the main PC (2026-11-14): 1.01 M calls compared, no mismatch; sil (the whole function, replayed)
    over castle-move, kokiri-idle, hyrule-walk and the Market on the main PC (2026-12-01): 53,714 calls compared, no mismatch; bend and link
    (Havok Cloth) over the same four: 431,246 and 946,047 calls compared, no mismatch;
-   clothbox over the same four (build ph1g): 829,207 calls, no mismatch */
+   clothbox over the same four (build ph1g): 829,207 calls, no mismatch; bendlink (build ph2a, Kokiri with the village
+   save): no mismatch (physics-loops.md 14.5) */
 static Unit units[UNITS] = {
     [U2] = {.name = "u2", .guest = 0x81a040bcULL, .validated = 1, .native = u2_native, .out_at = u2_out,
             .inputs = u2_inputs},
@@ -191,6 +194,8 @@ static Unit units[UNITS] = {
     [LINK] = {.name = "link", .guest = 0x81c86720ULL, .validated = 1},
     /* (Havok Cloth's particle boxes: run_clothbox below) */
     [CLOTHBOX] = {.name = "clothbox", .guest = 0x81b38800ULL, .validated = 1, .gate = &hl_gate_on_81b38800},
+    /* (Havok Cloth's bend link constraints, reached through a pointer: run_bendlink, the link pattern) */
+    [BENDLINK] = {.name = "bendlink", .guest = 0x81c7d2e0ULL, .validated = 1},
 };
 
 /* ---- switches ---- */
@@ -1265,7 +1270,27 @@ static int run_bend(Unit *u, Ctx *c) {
    (the function makes it), the profiler on, an FPCR with a bit but FZ. The check runs the native loop, keeps the touched
    particles, puts them back, runs the translation whole for real, compares the particles' 16 bytes. */
 #define LINK_NAME_IN 0x83dd9798ULL
-static int run_link(Unit *u, Ctx *c) {
+/* The cloth constraint sets laid out as link's (the set's +0x28 the constraints, +0x30 their count; the simulation's +0x20
+   the particles, +0x18 -> +0x40 their data; s0 the stiffness, nothing done unless above zero; the phive timer around
+   the loop): what differs from one to the other */
+typedef struct {
+    uint32_t stride;            /* bytes a constraint (the two particles' 16-bit indices first) */
+    uint64_t name, name_end;    /* the phive timer's name at entry */
+    uint32_t frame, fp;         /* the guest's frame: sp and x29 below the caller's stack pointer */
+    uint64_t ret;               /* the timer entry's return address */
+    int (*pass)(int32_t count, void *particles, const void *data, const void *constraints, float k, const hl_math_exact *ex);
+} LinkKind;
+static int link_pass(int32_t count, void *P, const void *data, const void *cons, float k, const hl_math_exact *ex) {
+    return hl_math_cloth_link(count, P, data, cons, k, ex);
+}
+static int bendlink_pass(int32_t count, void *P, const void *data, const void *cons, float k, const hl_math_exact *ex) {
+    return hl_math_cloth_bendlink(count, P, data, cons, k, GP(G64(BOX_BIAS_PTR)), ex);
+}
+static const LinkKind link_kind = {12, LINK_NAME_IN, LINK_NAME_IN + 0x1b, 0x60, 0x50, 0x81c86880ULL, link_pass};
+/* (0x81c7d2e0, "Bend Link Constraints": 20 bytes a constraint) */
+#define BENDLINK_NAME_IN 0x83d3247aULL
+static const LinkKind bendlink_kind = {20, BENDLINK_NAME_IN, BENDLINK_NAME_IN + 0x17, 0x60, 0x50, 0x81c7d440ULL, bendlink_pass};
+static int run_linkset(Unit *u, Ctx *c, const LinkKind *K) {
     if (bypass) return 0;
     if (started != 1) start();
     if (!u->native_on && !u->check_on) return 0;
@@ -1311,13 +1336,13 @@ static int run_link(Unit *u, Ctx *c) {
             if (!cap) return 0;
         }
         for (size_t e = 0; e < total; e++) {
-            const uint32_t ix = *(const uint16_t *)GP(cons + 12 * (uint64_t)(e / 2) + 2 * (e & 1));
+            const uint32_t ix = *(const uint16_t *)GP(cons + K->stride * (uint64_t)(e / 2) + 2 * (e & 1));
             memcpy(snap + e * 20, &ix, 4);
             memcpy(snap + e * 20 + 4, P + 16 * (size_t)ix, 16);
         }
     }
     const hl_math_exact ex = {.ctx = c, .f32 = sil_f32, .add64 = sil_add64, .fz = (c->fpcr & FPCR_FZ) != 0};
-    if (count > 0 && !hl_math_cloth_link(count, P, GP(data), GP(cons), k, &ex)) {
+    if (count > 0 && !K->pass(count, P, GP(data), GP(cons), k, &ex)) {
         InterlockedIncrement64(&u->declined_inputs);
         count_why(u);
         return 0;
@@ -1347,23 +1372,23 @@ static int run_link(Unit *u, Ctx *c) {
                 hex(a, sizeof a, P + 16 * (size_t)ix, 16);
                 hex(b, sizeof b, mine + e * 16, 16);
                 hex(h, sizeof h, snap + e * 20 + 4, 16);
-                hos_log("hl math: link MISMATCH particle %u (constraint %d of %d), fpcr %#llx: translated %s / native %s / before %s",
-                        ix, (int)(e / 2), count, (unsigned long long)c->fpcr, a, b, h);
+                hos_log("hl math: %s MISMATCH particle %u (constraint %d of %d), fpcr %#llx: translated %s / native %s / before %s",
+                        u->name, ix, (int)(e / 2), count, (unsigned long long)c->fpcr, a, b, h);
             }
             break;
         }
         return 1;
     }
-    /* the phive timer around the loop, as the guest calls it (its frame 0x60 below the caller's stack pointer) */
+    /* the phive timer around the loop, as the guest calls it (from the function's frame) */
     const uint64_t P_ = G64(ctx + 0x3e0);
     if (P_) {
         const uint64_t sp0 = c->x[31], fp0 = c->x[29], lr0 = c->x[30];
-        c->x[31] = sp0 - 0x60;
-        c->x[29] = sp0 - 0x50;
-        c->x[30] = 0x81c86880ULL;
+        c->x[31] = sp0 - K->frame;
+        c->x[29] = sp0 - K->fp;
+        c->x[30] = K->ret;
         c->x[0] = P_;
-        c->x[1] = LINK_NAME_IN;
-        c->x[2] = LINK_NAME_IN + 0x1b;
+        c->x[1] = K->name;
+        c->x[2] = K->name_end;
         a64_icall(c, 0x800430a0ULL);
         c->x[31] = sp0;   /* (the exit is a tail call: from the caller's frame, returning to the caller) */
         c->x[29] = fp0;
@@ -1380,6 +1405,8 @@ static int run_link(Unit *u, Ctx *c) {
     InterlockedIncrement64(&u->answered);
     return 1;
 }
+static int run_link(Unit *u, Ctx *c) { return run_linkset(u, c, &link_kind); }
+static int run_bendlink(Unit *u, Ctx *c) { return run_linkset(u, c, &bendlink_kind); }
 static int link_on(void) {
     start();
     return units[LINK].native_on || units[LINK].check_on || time_on;
@@ -1388,6 +1415,14 @@ static void link_answer(Ctx *A64_NOESC c) {
     if (!timed(&units[LINK], c, run_link)) units[LINK].translated(c);
 }
 HL_ANSWER(0x81c86720ULL, link_answer, link_on, "one pass of a cloth's link constraints")
+static int bendlink_on(void) {
+    start();
+    return units[BENDLINK].native_on || units[BENDLINK].check_on || time_on;
+}
+static void bendlink_answer(Ctx *A64_NOESC c) {
+    if (!timed(&units[BENDLINK], c, run_bendlink)) units[BENDLINK].translated(c);
+}
+HL_ANSWER(0x81c7d2e0ULL, bendlink_answer, bendlink_on, "one pass of a cloth's bend link constraints")
 
 /* ---- clothbox: 0x81b38800, a cloth's three particle boxes (physics-loops.md 14.3) ----
    Called directly. x0 the cloth object: +0x18 the simulation data (+0x40 the particles' data, +0xe8 a word a particle,

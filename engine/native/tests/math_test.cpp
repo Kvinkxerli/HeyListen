@@ -1204,6 +1204,73 @@ void cloth_link() {
     CHECK(hl_math_cloth_link(5, P, data, cons, 0.7f, nullptr) == 0 && std::memcmp(P, Q, sizeof P) == 0);
 }
 
+void cloth_bendlink() {
+    // five particles, five bend links (one repeated; some shorter than the shortest length, some longer than the longest),
+    // against the pass written out plainly; g50 = (0, 0)
+    float P[20], Q[20], S[20];
+    uint8_t data[80] = {}, cons[100] = {};
+    for (int i = 0; i < 5; i++) {
+        P[4 * i] = 0.4f * i;
+        P[4 * i + 1] = (i & 1) ? 0.3f : -0.2f;
+        P[4 * i + 2] = 0.05f * i * i;
+        P[4 * i + 3] = 2.0f;
+        const float w = 0.25f + 0.125f * i;
+        std::memcpy(data + 16 * i + 4, &w, 4);
+    }
+    const uint16_t pairs[5][2] = {{0, 1}, {1, 3}, {2, 3}, {0, 4}, {1, 3}};
+    for (int n = 0; n < 5; n++) {
+        const float r[4] = {0.3f + 0.1f * n, 0.6f, 0.8f, 0.7f};
+        std::memcpy(cons + 20 * n, pairs[n], 4);
+        std::memcpy(cons + 20 * n + 4, r, 16);
+    }
+    auto f = [](const uint8_t* p, size_t off) { float v; std::memcpy(&v, p + off, 4); return v; };
+    auto reference = [&](float* R, const uint8_t* w8) {
+        for (int n = 0; n < 5; n++) {
+            float* a = R + 4 * pairs[n][0];
+            float* b = R + 4 * pairs[n][1];
+            const uint8_t* c = cons + 20 * n;
+            float d[4];
+            for (int l = 0; l < 4; l++) d[l] = b[l] - a[l];
+            const float l2 = (d[0] * d[0] + d[1] * d[1]) + d[2] * d[2];
+            const float r = math::f32(math::rsqrte_bits(math::bits(l2)));
+            const float inv = r * (float)((3.0 - (double)l2 * (double)(r * r)) / 2.0);
+            const float len = l2 * inv;
+            const float lo = math::fmax(0.0f, f(c, 4) - len), hi = math::fmax(0.0f, len - f(c, 8));
+            const float t = (hi * f(c, 16) - lo * f(c, 12)) * 0.7f;
+            const float wa = f(w8, 16 * pairs[n][0] + 4), wb = f(w8, 16 * pairs[n][1] + 4);
+            for (int l = 0; l < 4; l++) a[l] = a[l] + ((d[l] * inv) * t) * wa;
+            for (int l = 0; l < 4; l++) b[l] = b[l] - ((d[l] * inv) * t) * wb;
+        }
+    };
+    std::memcpy(Q, P, sizeof P);
+    std::memcpy(S, P, sizeof P);
+    uint8_t global[0x70] = {};
+    CHECK(hl_math_cloth_bendlink(5, P, data, cons, 0.7f, global, nullptr) == 1);
+    reference(Q, data);
+    CHECK(std::memcmp(P, Q, sizeof P) == 0);
+    // a tiny weight: the blocks give up (a product below the smallest normal), the exact pass gives the plain result
+    {
+        const math::ExactHost host{nullptr, test_f32, test_add64, false};
+        uint8_t tiny[80];
+        std::memcpy(tiny, data, sizeof tiny);
+        const float w = 1e-38f;
+        std::memcpy(tiny + 16 * 2 + 4, &w, 4);
+        std::memcpy(P, S, sizeof P);
+        std::memcpy(Q, S, sizeof Q);
+        math::BendLinkArgs a{5, P, tiny, cons, 0.7f, {0.0f, 0.0f}};
+        CHECK(!math::bendlink_apply(a) && std::memcmp(P, S, sizeof P) == 0);
+        a.slow = &host;
+        CHECK(math::bendlink_apply(a));
+        reference(Q, tiny);
+        CHECK(std::memcmp(P, Q, sizeof P) == 0);
+    }
+    // an infinity: declined, every particle put back
+    std::memcpy(P, S, sizeof P);
+    P[4 * 4] = std::numeric_limits<float>::infinity();
+    std::memcpy(Q, P, sizeof P);
+    CHECK(hl_math_cloth_bendlink(5, P, data, cons, 0.7f, global, nullptr) == 0 && std::memcmp(P, Q, sizeof P) == 0);
+}
+
 void cloth_box() {
     // five particles: weights 0 / non-zero, words 0 / set / sign bit; a quiet NaN in some fourth lanes
     float P[20], Q[20];
@@ -1434,6 +1501,7 @@ int main() {
     motion_stages();
     cloth_bend();
     cloth_link();
+    cloth_bendlink();
     cloth_box();
     vector_blocks();
     motion_fast_matches_the_step();

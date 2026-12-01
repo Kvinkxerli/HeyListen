@@ -147,6 +147,30 @@ bool link_vec(Block& b, const LinkArgs& a) {
     return b.ok();
 }
 
+bool bendlink_vec(Block& b, const BendLinkArgs& a) {
+    float* P = a.particles;
+    const F4 k = splat(a.k), g50 = pair(a.g50[0], a.g50[1]);
+    for (int32_t n = 0; n < a.count; n++) {
+        const uint8_t* rec = a.constraints + 20 * (size_t)n;
+        uint16_t ix[2];
+        std::memcpy(ix, rec, 4);
+        const F4 pb = load4(P + 4 * (size_t)ix[1]), pa = load4(P + 4 * (size_t)ix[0]);
+        const F4 d = b.sub(pb, pa);
+        const F4 sq = b.mul(d, d, kL3);
+        const F4 l2 = b.add(b.add(bcast<0>(sq), bcast<1>(sq), kL1), bcast<2>(sq), kL1);
+        const F4 inv = vinv_sqrt(b, l2);
+        const F4 len = b.mul(l2, inv, kL1);
+        const F4 dn0 = b.mul(d, inv);
+        const F4 lo = b.max(g50, b.sub(splat(field(rec, 4)), len, kL2), kL2);
+        const F4 hi = b.max(g50, b.sub(len, splat(field(rec, 8)), kL2), kL2);
+        const F4 t = b.mul(b.sub(b.mul(hi, splat(field(rec, 16)), kL2), b.mul(lo, splat(field(rec, 12)), kL2), kL2), k, kL2);
+        const F4 dn = b.mul(dn0, t);
+        vstore(P, ix[0], b.add(pa, b.mul(dn, splat(field(a.data, 16 * (size_t)ix[0] + 4)))));
+        vstore(P, ix[1], b.sub(load4(P + 4 * (size_t)ix[1]), b.mul(dn, splat(field(a.data, 16 * (size_t)ix[1] + 4)))));
+    }
+    return b.ok();
+}
+
 bool box_vec(Block& b, const ClothBoxArgs& a, float out[6][4]) {
     const F4 big = load4(a.big), neg = _mm_xor_ps(big, _mm_set1_ps(-0.0f));
     F4 bx[6] = {big, neg, big, neg, big, neg};
@@ -307,6 +331,48 @@ template <class G> bool link_pass(G& g, const LinkArgs& a) {
     return g.ok;
 }
 
+// 0x81c7d2e0's loop: one pass of the bend link constraints (20 bytes each), in order; the excesses below the shortest
+// and above the longest length floored by g50 (by pair lane), weighted, their difference the stiffness's share
+template <class G> bool bendlink_pass(G& g, const BendLinkArgs& a) {
+    float* P = a.particles;
+    auto store = [&](uint32_t i, const V4& x) {
+        undo_log.push_back({i, load(P, i)});
+        std::memcpy(P + 4 * (size_t)i, x.v, 16);
+    };
+    const float k = g.in(a.k);
+    for (int32_t n = 0; n < a.count && g.ok; n++) {
+        const uint8_t* rec = a.constraints + 20 * (size_t)n;
+        uint16_t ix[2];
+        std::memcpy(ix, rec, 4);
+        const uint32_t ia = ix[0], ib = ix[1];
+        const V4 pb = load(P, ib), pa = load(P, ia);
+        float d[4];
+        for (int l = 0; l < 4; l++) d[l] = g.sub(g.in(pb.v[l]), g.in(pa.v[l]));
+        const float l2 = g.add(g.add(g.mul(d[0], d[0]), g.mul(d[1], d[1])), g.mul(d[2], d[2]));
+        const float inv = inv_sqrt(g, l2);
+        const float len = g.mul(l2, inv);
+        float dn[4];
+        for (int l = 0; l < 4; l++) dn[l] = g.mul(d[l], inv);
+        float t[2];
+        for (int j = 0; j < 2; j++) {
+            const float lo = g.max(g.in(a.g50[j]), g.sub(g.in(field(rec, 4)), len));
+            const float hi = g.max(g.in(a.g50[j]), g.sub(len, g.in(field(rec, 8))));
+            t[j] = g.mul(g.sub(g.mul(hi, g.in(field(rec, 16))), g.mul(lo, g.in(field(rec, 12)))), k);
+        }
+        for (int l = 0; l < 4; l++) dn[l] = g.mul(dn[l], t[l & 1]);
+        const float wa = g.in(field(a.data, 16 * (size_t)ia + 4)), wb = g.in(field(a.data, 16 * (size_t)ib + 4));
+        V4 x;
+        for (int l = 0; l < 4; l++) x.v[l] = g.add(pa.v[l], g.mul(dn[l], wa));
+        if (!g.ok) break;
+        store(ia, x);
+        const V4 y = load(P, ib);
+        for (int l = 0; l < 4; l++) x.v[l] = g.sub(g.in(y.v[l]), g.mul(dn[l], wb));
+        if (!g.ok) break;
+        store(ib, x);
+    }
+    return g.ok;
+}
+
 }   // namespace
 
 namespace {
@@ -364,6 +430,11 @@ bool bend_apply(const BendArgs& a) {
 
 bool link_apply(const LinkArgs& a) {
     return run_pass(a.particles, a.slow, [&](Block& b) { return link_vec(b, a); }, [&](auto& g) { return link_pass(g, a); });
+}
+
+bool bendlink_apply(const BendLinkArgs& a) {
+    return run_pass(a.particles, a.slow, [&](Block& b) { return bendlink_vec(b, a); },
+                    [&](auto& g) { return bendlink_pass(g, a); });
 }
 
 }   // namespace hl::math

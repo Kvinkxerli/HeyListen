@@ -328,6 +328,21 @@ extern "C" int hl_math_cloth_link(int32_t count, void* particles, const void* da
     return math::link_apply(a) ? 1 : 0;
 }
 
+extern "C" int hl_math_cloth_bendlink(int32_t count, void* particles, const void* data, const void* constraints, float k,
+                                      const void* global, const hl_math_exact* ex) {
+    const auto* g = static_cast<const bridge::HavokPhysicsGlobals*>(global);
+    math::BendLinkArgs a;
+    a.count = count;
+    a.particles = static_cast<float*>(particles);
+    a.data = static_cast<const uint8_t*>(data);
+    a.constraints = static_cast<const uint8_t*>(constraints);
+    a.k = k;
+    std::memcpy(a.g50, g->f80, 8);
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    a.slow = ex ? &host : nullptr;
+    return math::bendlink_apply(a) ? 1 : 0;
+}
+
 extern "C" int hl_math_last_why(uint64_t values[3]) {
     const int w = (int)math::last_why;
     math::last_why = math::Why::none;

@@ -1192,6 +1192,46 @@ most 216), 36.5 and 33.8 in the two others. So the first native driver needs the
 clear, and is called a few hundred times a step on short particle lists: the per-call overhead of a driver (the guest
 calls, the frame) matters as much as the loops. `0x81b8c000`, `0x81c7d2e0`, `0x81c7bd00` follow; the contact solver (section 10) after them.
 
+### 14.5 Bend link constraints `0x81c7d2e0` (unit `bendlink`, stream PHYS2)
+
+About 220 instructions of loop and set-up (the rest is Havok's monitor records, taken only with its profiler on), reached
+through the constraint set's virtual "apply" only (no direct call in the lifted code: `HL_ANSWER`). The phive timer's
+name is "Bend Link Constraints". The same frame of work as link (14.2): s0 the stiffness k (nothing done unless above
+zero, NaN counted as above), x0 the constraint set (+0x28 the constraints, +0x30 their count), x1 the simulation data
+(+0x20 the particles, +0x18 -> +0x40 the particles' data, the weight at +4), the thread's Havok context and its phive
+timer around the loop (entry from the function's frame, 0x60 below the caller's stack pointer, the exit by a tail call).
+
+A constraint is 20 bytes: the particles' 16-bit indices a, b, the shortest length lo at +4 and the longest hi at +8, their
+weights wlo at +12 and whi at +16. Per constraint, in order: `d = b - a` (four lanes), `L = (dx² + dy²) + dz²`, `i` the
+inverse length as link's (FRSQRTE and one FRSQRTS step, 0 when L is not above the largest subnormal), `len = L i`; by
+pair lane j (the globals' pair g50 at +0x50): `under_j = FMAX(g50_j, lo - len)`, `over_j = FMAX(g50_j, len - hi)`, `t_j =
+((over_j whi) - (under_j wlo)) k`; `n = (d i) t` (t by pair lanes 0, 1, 0, 1); `a += n w_a`, then `b = b - n w_b` (b read
+again after a's move).
+
+Native: `hl::math::bendlink_apply` (`hl/math/Cloth.h`): link's blocks, undo log and exact fallback; the OS layer shares
+link's driver (`run_linkset` in `engine/host/hl_math.c`: a table of what differs, the constraint's size, the timer's name,
+the frame and the return address), with its declines (no Havok context yet, the profiler on, an FPCR with a bit but FZ)
+and its check (the touched particles compared after the translation ran whole).
+
+Results (main PC, build `ph2a`, `HL_MATH_CHECK=1 HL_MATH_UNITS=bendlink`, full runs, the last report of each run). From
+this stream on the Kokiri scene runs with the village-centre save (`kokiri-idle:kokiri-village`): without it the scene
+starts at the forest entrance and ends facing a wall, with few cloths on screen; the first Kokiri run below is that
+older form, kept for the record, and the unit counts with the save:
+
+| scene | bendlink calls (compared) | mismatches |
+|---|---:|---:|
+| castle-move | 152,100 (152,099) | 0 |
+| kokiri-idle (forest entrance, not counted) | 129,828 (129,827) | 0 |
+| kokiri-idle, save kokiri-village | 86,686 (86,685) | 0 |
+| hyrule-walk | 214,835 (214,834) | 0 |
+| Market (market-spin, save market-mid) | 353,835 (353,833) | 0 |
+
+(The calls not compared are those whose stiffness is not above zero, left to the translation as link's.) No call was
+declined. Cost (`HL_MATH_TIME=1`, the Market, one run a side, build `ph2a`): native 10,499 ticks a call (330,001 calls),
+translated 18,216 (335,616 calls): **0.58**. Validation with bendlink native beside every validated unit (tag `p2an`, and
+`p2av` for Kokiri with the save): the scenes ran to the end, no crash, game speed ratio 60.2 / 60.0 / 59.7 (castle-move,
+hyrule-walk, Market), 59.6 in Kokiri. Native by default.
+
 ## 15. What the native units save (measure, stream PHYS1)
 
 Two measures of the Market (save market-mid, scene market-spin, main PC), each one run a side; no fps table.

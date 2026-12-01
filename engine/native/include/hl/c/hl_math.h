@@ -127,6 +127,11 @@ int hl_math_cloth_box(int32_t count, const void *p, const void *q, const void *w
 int hl_math_cloth_link(int32_t count, void *particles, const void *data, const void *constraints, float k,
                        const hl_math_exact *ex);
 
+/* 0x81c7d2e0's loop, one pass of a cloth's bend link constraints (hl/math/Cloth.h), k the stiffness, global the physics
+   module's global object (its pair at +0x50); returns as above */
+int hl_math_cloth_bendlink(int32_t count, void *particles, const void *data, const void *constraints, float k,
+                           const void *global, const hl_math_exact *ex);
+
 /* The calling thread's reason the last declining kernel gave up (hl::math::Why: 0 none; see hl/math/Exact.h), cleared
    by the call; values gets the operation's operands and result (bits). */
 int hl_math_last_why(uint64_t values[3]);

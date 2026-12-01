@@ -43,6 +43,20 @@ struct LinkArgs {
 };
 bool link_apply(const LinkArgs& a);
 
+// 0x81c7d2e0's loop: one pass of the bend link constraints (20 bytes each: the particles' 16-bit indices a, b, the
+// shortest and longest lengths at +4 and +8, their weights at +12 and +16), in order; data and particles as above, k the
+// stiffness, g50 the physics globals' pair at +0x50 (the floor of both excesses). Declines as bend_apply.
+struct BendLinkArgs {
+    int32_t count;
+    float* particles;
+    const uint8_t* data;
+    const uint8_t* constraints;
+    float k;
+    float g50[2];
+    const ExactHost* slow = nullptr;
+};
+bool bendlink_apply(const BendLinkArgs& a);
+
 // 0x81b38800's loop: the boxes of a cloth's particles. p, q: the particles' positions and previous positions (float4);
 // words: a 32-bit word a particle (0: the particle counts for the second and third boxes only with a non-zero weight;
 // the sign bit: it counts for the third box too); data: the weights as above; big: the starting bound; r: the radius the
