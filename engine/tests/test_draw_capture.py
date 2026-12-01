@@ -60,6 +60,11 @@ def check_source():
     need("o->cmd_used = cu, o->hw_used = hu, o->last_rec = lr;" in cm and "->extra +=" in cm, "the list marker is counted in the accounting")
     need("if (!worker && drawcap_lists_on()) {" in rp and "list_walk.enter(p, h.size, a, avail, occ_serial)" in rp, "the replay does not read the list marker")
     need('getenv("RX_VK_DRAW_CAPTURE_LISTS")' in dr and "e && atoi(e) != 0" in dr, "the lists switch: off when unset")
+    # step 5: compare only, own switch, off by default; nothing the rebuild makes is used by the replay
+    need('getenv("RX_VK_DRAW_CAPTURE_DRYREBUILD")' in rp and "e && atoi(e) != 0" in rp[rp.index("bool dryrb_on()"):rp.index("bool dryrb_on()") + 200], "the dry rebuild switch: off when unset")
+    need(rp.count("dryrb_compare(h, stop, ub0, cond0, serial0, total,") == 1 and "if (dryrb_on())" in rp, "the rebuild is not called once, on its switch")
+    cmp_ = rp[rp.index("void dryrb_compare("):rp.index("const uint8_t* replay_handle(")]
+    need("par_points.push_back" not in cmp_ and "ub_updates.push_back" not in cmp_, "the rebuild writes what the dry pass makes")
     need("drawcap_draw_key = cp ? cp->key : 0;" in dr, "draw() does not leave its program key")
     need("if (drawcap_key_on() && rec.enabled) rec.key = drawcap_key_for(s, da.mesh);" in rp, "the flat record has no resolved key")
     need("if (drawcap_key_on()) rec.key = drawcap_draw_key;" in rp, "the executed record has no key")

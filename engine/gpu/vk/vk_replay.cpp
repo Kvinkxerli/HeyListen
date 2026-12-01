@@ -2657,6 +2657,19 @@ bool drawcap_on() {   // (RX_VK_DRAW_CAPTURE_KEY=1, step 2, also turns the captu
     return on;
 }
 drawcap::Store drawcap_store;
+// ---- (HeyListen, refactor WP3 step 5, RX_VK_DRAW_CAPTURE_DRYREBUILD=1; off by default; compare only) what the dry pass makes, made again
+// from the stream's record headers alone and compared: the stream positions of its points, its uniform updates (and their bytes) and
+// the render conditions' places. What it cannot make that way is counted and logged (docs/draw-capture.md) ----
+bool dryrb_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRAW_CAPTURE_DRYREBUILD");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
+std::atomic<int64_t> dryrb_passes{0}, dryrb_stopped{0}, dryrb_ops{0}, dryrb_work{0}, dryrb_points{0}, dryrb_point_bad{0}, dryrb_point_ub_bad{0},
+    dryrb_point_cond_bad{0}, dryrb_ub{0}, dryrb_ub_bad{0}, dryrb_count_bad{0}, dryrb_cond{0}, dryrb_cond_bad{0}, dryrb_scan_ns{0},
+    dryrb_dry_ns{0}, dryrb_copy_ns{0}, dryrb_copies{0}, dryrb_shown{0}, dryrb_cond_unrebuilt{0};
 bool drawcap_is_draw(uint32_t op) { return op == NOP_DRAW || op == NOP_DRAW_IDX || op == NOP_DRAW_INDIRECT || op == NOP_DRAW_MESH; }
 uint64_t drawcap_prog(const NvnState& s) {
     uint64_t h = drawcap::mix(1469598103934665603ull, s.has_prog);
@@ -3541,8 +3554,13 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                     if (seg_early_hook && dry_wanted_only() && !seg_early_hook->wants(dry_work, p + h.size)) {
                         // (not a boundary)
                     } else {
+                        const auto dryrb_c0 = dryrb_on() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};   // (WP3 step 5: the copy's time)
                         par_points.push_back({p + h.size, s, ub_end(), par_conds.size(), dry_work});
                         if (seg_early_hook) seg_early_hook->on_point(par_points.back());   // (TICK-056, RX_VK_SEG_EARLY)
+                        if (dryrb_on()) {   // (WP3 step 5; the copy's time is the push_back's, the hook's own is in it)
+                            dryrb_copy_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dryrb_c0).count(), std::memory_order_relaxed);
+                            dryrb_copies.fetch_add(1, std::memory_order_relaxed);
+                        }
                     }
                 }
                 if (dry_work == presync_kick_at) presync_early_start();   // (TICK-056: a command buffer big enough to be cut, likely)
@@ -4987,6 +5005,112 @@ int64_t count_work(const uint8_t* p) {
         p += h.size;
     }
 }
+/// (step 5) the dry pass's points, uniform updates and condition places, made again from the headers of the stream h..stop (stop: where
+/// the dry pass ended, or null: the stream's end) and compared with what it made; dry_ns: its time
+void dryrb_compare(const uint8_t* h, const uint8_t* stop, size_t ub0, size_t cond0, uint64_t serial0, int64_t total, int64_t dry_ns) {
+    const auto t0 = std::chrono::steady_clock::now();
+    struct U {
+        const uint8_t* bytes;
+        uint64_t dst, n;
+        int64_t at;
+    };
+    std::vector<const uint8_t*> ends;
+    std::vector<U> us;
+    struct C {
+        int64_t at;
+        bool enable;
+        uint8_t on;
+    };
+    std::vector<C> conds;   // (a render condition op, and with occ_mode 6 a render enable op too: each makes one entry)
+    const bool enable_makes = occ_mode() == 6;
+    ends.reserve((size_t)total + 8);
+    int64_t ops = 0, work = 0;
+    for (const uint8_t* p = h;;) {
+        if (stop && p >= stop) break;
+        nvn_op_hdr o;
+        std::memcpy(&o, p, sizeof o);
+        if (o.op == NOP_END || o.size < sizeof o) break;
+        ops++;
+        if (o.op == NOP_UPDATE_UB && o.size - 8 >= sizeof(nvn_p_update_ub)) {
+            const auto u = payload<nvn_p_update_ub>(p + 8, o.size - 8);
+            if (u.size && u.size <= o.size - 8 - sizeof u) us.push_back({p + 8 + sizeof u, u.dst, u.size, work});
+        } else if (o.op == NOP_RENDER_COND) {
+            conds.push_back({work, false, 0});
+        } else if (o.op == NOP_RENDER_ENABLE && enable_makes && o.size - 8 >= sizeof(nvn_p_flag)) {
+            conds.push_back({work, true, (uint8_t)(payload<nvn_p_flag>(p + 8, o.size - 8).value != 0)});
+        }
+        if (o.op == NOP_DRAW || o.op == NOP_DRAW_IDX || o.op == NOP_DRAW_INDIRECT || o.op == NOP_DRAW_MESH || o.op == NOP_DISPATCH ||
+            o.op == NOP_DISPATCH_INDIRECT) {
+            work++;
+            ends.push_back(p + o.size);
+        }
+        p += o.size;
+    }
+    int64_t bad_count = work != total, bad_pt = 0, bad_pt_ub = 0, bad_pt_cond = 0, bad_ub = 0, bad_cond = 0;
+    std::string first;
+    for (const ParPoint& q : par_points) {
+        if (q.work < 1 || q.work > work || q.p != ends[(size_t)q.work - 1]) {
+            bad_pt++;
+            if (first.empty()) first = "point at work " + std::to_string((long long)q.work) + " of " + std::to_string((long long)work) + " is not the header walk's";
+            continue;
+        }
+        int64_t nu = 0, nc = 0;
+        for (const U& u : us) nu += u.at < q.work;
+        for (const C& c : conds) nc += c.at < q.work;
+        if ((int64_t)(q.ub - ub0) != nu) bad_pt_ub++;
+        if ((int64_t)(q.cond - cond0) != nc) bad_pt_cond++;
+    }
+    const size_t made_ub = ub_end() - ub0;
+    if (made_ub != us.size()) {
+        bad_ub += (int64_t)(made_ub > us.size() ? made_ub - us.size() : us.size() - made_ub);
+        if (first.empty()) first = "uniform updates: the dry pass made " + std::to_string((long long)made_ub) + ", the headers show " + std::to_string((long long)us.size());
+    }
+    for (size_t i = 0; i < us.size() && ub0 + i < ub_end(); i++) {
+        const UbUpdate& d = ub_at(ub0 + i);
+        if (d.dst != us[i].dst || d.bytes.size() != us[i].n || std::memcmp(d.bytes.data(), us[i].bytes, (size_t)us[i].n)) {
+            bad_ub++;
+            if (first.empty()) first = "uniform update " + std::to_string((long long)i) + " differs";
+        }
+    }
+    // (the conditions: one entry for each render condition op (and render enable op with occ_mode 6) the dry pass reached: its place in the
+    // stream is rebuilt, and an enable's value, which is its payload; a condition's value is what the dry pass read from the GPU's report
+    // memory at that moment, which the stream does not hold: it is not compared, and counted)
+    const int64_t made = (int64_t)par_conds.size() - (int64_t)cond0;
+    if (made != (int64_t)conds.size()) {
+        bad_cond = made > (int64_t)conds.size() ? made - (int64_t)conds.size() : (int64_t)conds.size() - made;
+        if (first.empty()) first = "render conditions: the dry pass made " + std::to_string((long long)made) + " results, the headers show " + std::to_string((long long)conds.size()) + " ops";
+    }
+    int64_t cond_values = 0;
+    for (size_t i = 0; i < conds.size() && (int64_t)i < made; i++) {
+        const CondRes& d = par_conds[cond0 + i];
+        if (d.at != serial0 + (uint64_t)conds[i].at || (conds[i].enable && (d.on != conds[i].on || d.gate != 0))) {
+            bad_cond++;
+            if (first.empty()) first = "render condition entry " + std::to_string((long long)i) + " differs";
+        }
+        cond_values += !conds[i].enable;
+    }
+    dryrb_cond_unrebuilt += cond_values;
+    dryrb_passes++, dryrb_stopped += stop != nullptr, dryrb_ops += ops, dryrb_work += work, dryrb_points += (int64_t)par_points.size();
+    dryrb_point_bad += bad_pt, dryrb_point_ub_bad += bad_pt_ub, dryrb_point_cond_bad += bad_pt_cond, dryrb_ub += (int64_t)us.size(), dryrb_ub_bad += bad_ub;
+    dryrb_count_bad += bad_count, dryrb_cond += (int64_t)conds.size(), dryrb_cond_bad += bad_cond;
+    dryrb_dry_ns += dry_ns;
+    dryrb_scan_ns += (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    if ((bad_count || bad_pt || bad_pt_ub || bad_pt_cond || bad_ub || bad_cond) && dryrb_shown++ < 12)
+        logf("vk: dry rebuild: DIFFERENT: %lld work (dry pass %lld), points off %lld (updates %lld, conditions %lld), updates off %lld, conditions off %lld%s%s",
+             (long long)work, (long long)total, (long long)bad_pt, (long long)bad_pt_ub, (long long)bad_pt_cond, (long long)bad_ub, (long long)bad_cond,
+             first.empty() ? "" : "; ", first.c_str());
+    if (dryrb_passes % 500 == 0) {
+        const double n = (double)std::max<int64_t>(1, dryrb_passes);
+        logf("vk: dry rebuild: %lld dry passes (%lld stopped early): %.1f ops, %.1f draws and dispatches, %.1f points, %.2f uniform updates, %.2f conditions a pass; "
+             "off by pass: work count %lld, points %lld (of %lld; their update counts %lld, condition counts %lld), updates %lld (of %lld), conditions' places and enables %lld (of %lld; %lld values read from report memory not rebuilt); "
+             "time a pass: the dry pass %.1f us, the header walk %.1f us (%.0f %%), the points' copies %.1f us (%.0f %%, %.2f us each)",
+             (long long)dryrb_passes, (long long)dryrb_stopped, dryrb_ops / n, dryrb_work / n, dryrb_points / n, dryrb_ub / n, dryrb_cond / n,
+             (long long)dryrb_count_bad, (long long)dryrb_point_bad, (long long)dryrb_points, (long long)dryrb_point_ub_bad, (long long)dryrb_point_cond_bad,
+             (long long)dryrb_ub_bad, (long long)dryrb_ub, (long long)dryrb_cond_bad, (long long)dryrb_cond, (long long)dryrb_cond_unrebuilt.load(), dryrb_dry_ns / 1e3 / n, dryrb_scan_ns / 1e3 / n,
+             dryrb_dry_ns ? 100.0 * dryrb_scan_ns / dryrb_dry_ns : 0.0, dryrb_copy_ns / 1e3 / n, dryrb_dry_ns ? 100.0 * dryrb_copy_ns / dryrb_dry_ns : 0.0,
+             dryrb_copies ? dryrb_copy_ns / 1e3 / dryrb_copies : 0.0);
+    }
+}
 const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_stop) {
     const int threads = par_threads();
     NvnState& state = *cur_state;
@@ -5158,6 +5282,8 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
     const uint8_t* const stop = suspend_at ? suspend_at : occ_stop;     // (the segments end there)
     const int64_t total = dry_work;
     pk_total[pk_this] = total;
+    if (dryrb_on())   // (WP3 step 5: compare only; nothing it makes is used)
+        dryrb_compare(h, stop, ub0, cond0, serial0, total, (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_dry0).count());
     static double dry_ms, seg_ms, segs_n;
     static int64_t timed;
     dry_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_dry0).count();

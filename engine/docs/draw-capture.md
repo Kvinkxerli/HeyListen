@@ -91,3 +91,27 @@ Measurements (laptop, build wp3i, Field 3,000 and Market 3,960 frames, every fra
   in most the storage buffers.
 * So a recorded segment kept for a list that runs again unchanged would serve none of the frame's draws. Lever (b) does not pay on
   these runs; the changing part is the texture bindings, which the list's own records set.
+
+## Step 5: RX_VK_DRAW_CAPTURE_DRYREBUILD=1, what the dry pass makes, made again from the record headers (compare only)
+
+Off by default. At the end of each dry pass (a big command buffer's walk before its segments) a walk over the record HEADERS of the
+same stream (no payload decoded except a uniform update's bytes and an enable's flag) makes again: the stream position of every point
+(each 32 draws and dispatches), the uniform updates (destination and bytes) and how many of them lie before each point, and the
+places and numbers of the render conditions (an entry for each condition op, and with occ_mode 6 for each render enable op, whose
+value is its payload), and compares them with what the dry pass made. Nothing it makes is used. The log gives, every 500 dry passes,
+what was off and the time of the dry pass, of the header walk and of the points' copies of the state.
+
+Measurements (laptop, build wp3k, Field 36,000 and Market 44,000 dry passes, every frame EQUAL, saves 0 differences):
+* REBUILT EXACTLY, 0 differences: the draw and dispatch count, all 6,325 (Field) and 9,329 (Market) points' positions, all 14,641
+  and 19,386 uniform updates with their bytes, the update count before each point, the condition entries' places and counts and the
+  enables' values (102,249 and 151,870 entries), the number of conditions before each point. Also in the 35 % of dry passes that stop
+  early.
+* NOT REBUILT from the stream: (1) the state at each point (NvnState, about 27 KB: the texture, sampler and image handles, buffer
+  bindings, vertex inputs, fixed-function state, targets, and the counters bind_gen, tex_gen, rt_serial that the walk makes by
+  applying the ops in order and comparing with the value before); (2) the values of the render conditions (half of the entries,
+  51,236 and 76,192): the dry pass reads the game's report memory at that moment; (3) what the walk does as it goes: the written
+  marks of the targets, the events and reports it applies, the occlusion bookkeeping.
+* Time (a dry pass, 127 to 136 us on average, about 10 draws and 130 ops): the header walk is 3 to 3.5 %, the points' copies of the
+  state 3 to 4 % (13 to 16 us each, 0.1 to 0.2 a pass), so what is rebuildable is about 7 % of the dry pass's time and the rest,
+  about 93 %, is the per-op decode and application the rebuild cannot replace without the state. No mode that uses the rebuild
+  was made: it would save at most the copies' 3 to 4 % and could not skip the walk.
