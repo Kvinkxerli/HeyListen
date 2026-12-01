@@ -233,3 +233,11 @@ Done at once: `RX_VK_COLLECT_GAPS` on by default (440f376de). To do, in order:
   on the main PC (tag `fu`); as a default it must first be cut loose from the capture.
 - **Native physics**: given to an Opus agent (PHYS1, worktree `HeyListen-wt/phys`, branch `refactor/phys-native`, brief
   `scratch-kit/BRIEF-PHYS1.md`) with the owner's word: `sil` whole first, then the contact solver.
+- **`RX_VK_DRAW_FRONT_UNLOCKED`, A/B on the 5070 (Market, tag `fu`, build rf1f)**: not a default. Round 1 (both arms
+  in first person: slot b's options file had it on since 28 Nov, turned off during the run): submit 5.39 ms off against 6.07
+  on. The one clean pair in the normal view: off 111.2 fps, submit 6.15 ms, programs 2.29 ms; on 109.6 fps, submit 6.45,
+  programs 2.56. The time under "programs" does not fall and the submit is no shorter: as built, the switch brings the
+  capture's bookkeeping with it. It stays off; cutting the kept answers loose from the capture is the only way it could pay.
+- **All-thread sample, Market, 5070, build rf1f (`scratch-refonte/rf-s4-mkt.samples.txt`)**: physics is 15.6 % of the game
+  threads' running time, none on the main thread: cloth 65 % of it, narrow phase 18 %, world step 6 %, solver 5.5 %, point
+  queries 3 %, Jacobian build 2 %. PHYS1's order was changed to: `sil`, then the cloth leaves, then the contact solver.
