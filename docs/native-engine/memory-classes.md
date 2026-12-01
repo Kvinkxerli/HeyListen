@@ -241,3 +241,6 @@ Done at once: `RX_VK_COLLECT_GAPS` on by default (440f376de). To do, in order:
 - **All-thread sample, Market, 5070, build rf1f (`scratch-refonte/rf-s4-mkt.samples.txt`)**: physics is 15.6 % of the game
   threads' running time, none on the main thread: cloth 65 % of it, narrow phase 18 %, world step 6 %, solver 5.5 %, point
   queries 3 %, Jacobian build 2 %. PHYS1's order was changed to: `sil`, then the cloth leaves, then the contact solver.
+- **`RX_VK_POOL_IDLE=600` on the 3050 (A/B of 1 Dec, tags `pl` and `plhf`)**: nothing within noise. Market, 3 rounds: 600 gives
+  60.05 fps and 13.54 ms of submit, the default 60.63 and 13.36 (the default's rounds spread 58.2 to 62.0). Hyrule Field, 2
+  rounds: 65.80 fps and 12.11 ms against 65.75 and 12.40. A longer pool idle alone does not pay; it stays at its default.
