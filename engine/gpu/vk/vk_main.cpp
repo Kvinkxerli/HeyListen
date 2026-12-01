@@ -411,7 +411,11 @@ static bool native_fadd_wanted(const char* env, VkDriverId driver, uint32_t devi
     // the exposure's light sums, a milky white haze from the sky on; the native add gave a B580's picture)
     return ((device & 0xFF00u) == 0x7D00u && version >= (101u << 14 | 9175u)) ||   // (Meteor Lake, Arrow Lake)
            ((device & 0xFF00u) == 0xE200u && version >= (101u << 14 | 9154u)) ||   // (Battlemage)
-           ((device & 0xFF00u) == 0xB000u && version >= (101u << 14 | 9150u));     // (Panther Lake)
+           ((device & 0xFF00u) == 0xB000u && version >= (101u << 14 | 9150u)) ||   // (Panther Lake)
+           // (HeyListen #149) Lunar Lake's Xe2 iGPUs (0x64xx; an Arc 140V, 0x64A0, driver 101.9028: with the loop single
+           // submissions took 1.4 s in Kokiri Forest and the driver reset the device in a compute dispatch; with the native
+           // add the same part played at 13.6 ms of GPU time a frame, no reset), from the driver that was run on
+           ((device & 0xFF00u) == 0x6400u && version >= (101u << 14 | 9028u));     // (Lunar Lake)
 }
 
 // (RADEON1, RX_VK_CHECKPOINTS=2 or RX_VK_V043 lines) The device's properties the mesh, subgroup and workgroup rules depend on, once at start-up
