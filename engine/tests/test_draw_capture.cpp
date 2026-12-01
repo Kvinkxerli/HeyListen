@@ -64,6 +64,16 @@ int main() {
         r = mkwvk::drawcap::compare(f, e);
         CHECK("duplicate", !r.equal() && r.extra == 1);
     }
+    // (step 2) the program key is part of the record: a draw whose key the flat side resolved otherwise is a difference
+    {
+        std::vector<Rec> f = frame(), e = frame();
+        for (Rec& r : f) r.key = 0x1000 + r.serial % 5;
+        for (Rec& r : e) r.key = 0x1000 + r.serial % 5;
+        CHECK("same keys", mkwvk::drawcap::compare(f, e).equal());
+        e[7].key ^= 1;
+        const auto r = mkwvk::drawcap::compare(f, e);
+        CHECK("another key", !r.equal() && r.different == 1 && r.first.find("key") != std::string::npos);
+    }
     // disabled draws are counted, not compared
     {
         std::vector<Rec> f = frame(), e = frame();

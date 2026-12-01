@@ -2649,10 +2649,10 @@ void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_
 // existing path executes (gpu/vk/draw_capture.h has what is compared). The flat record of a draw is made where the stream is walked
 // in order without recording (the dry pass, or the serial walk), by decoding the draw's payload here; the executed record is made from
 // the arguments the path hands draw(). Both go to one store; the present compares them. Nothing else reads or changes anything ----
-bool drawcap_on() {
+bool drawcap_on() {   // (RX_VK_DRAW_CAPTURE_KEY=1, step 2, also turns the capture on)
     static const bool on = [] {
         const char* e = getenv("RX_VK_DRAW_CAPTURE");
-        return e && atoi(e) != 0;
+        return (e && atoi(e) != 0) || drawcap_key_on();
     }();
     return on;
 }
@@ -2681,7 +2681,35 @@ drawcap::Rec drawcap_rec(uint32_t op, const DrawArgs& d, const NvnState& s, uint
     return r;
 }
 /// The walk without recording passes a draw: its flat record (its own decode of the payload)
-void drawcap_flat(uint32_t op, const uint8_t* a, uint32_t avail, const NvnState& s, uint64_t serial) {
+std::atomic<int64_t> drawcap_resolves{0}, drawcap_memo_hits{0}, drawcap_resolve_ns{0};
+/// (step 2) the program key at the draw's state: asked of program_for once, then kept while the program, the targets, the textures'
+/// generations, the registrations and the vertex inputs stay (the bind: what draw() would look up again and again)
+uint64_t drawcap_key_for(NvnState& s, bool mesh) {
+    struct Memo {
+        uint64_t prog = 0, pass = 0, reg = 0, key = 0;
+        uint64_t tex_gen[kNvnStages] = {};
+        uint32_t vattr[16] = {};
+        int nvattr = -1;
+        bool mesh = false, on = false;
+    };
+    static thread_local Memo m;
+    const uint64_t prog = drawcap_prog(s), pass = drawcap_pass(s), reg = registrations_generation();
+    if (m.on && m.prog == prog && m.pass == pass && m.reg == reg && m.nvattr == s.nvattr && m.mesh == mesh &&
+        !std::memcmp(m.tex_gen, s.tex_gen, sizeof m.tex_gen) && !std::memcmp(m.vattr, s.vattr, sizeof m.vattr)) {
+        drawcap_memo_hits.fetch_add(1, std::memory_order_relaxed);
+        return m.key;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const uint64_t key = drawcap_resolve_key(s, mesh);
+    drawcap_resolve_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
+                                 std::memory_order_relaxed);
+    drawcap_resolves.fetch_add(1, std::memory_order_relaxed);
+    m.on = true, m.prog = prog, m.pass = pass, m.reg = reg, m.nvattr = s.nvattr, m.mesh = mesh, m.key = key;
+    std::memcpy(m.tex_gen, s.tex_gen, sizeof m.tex_gen);
+    std::memcpy(m.vattr, s.vattr, sizeof m.vattr);
+    return key;
+}
+void drawcap_flat(uint32_t op, const uint8_t* a, uint32_t avail, NvnState& s, uint64_t serial) {
     DrawArgs da;
     switch (op) {
     case NOP_DRAW: {
@@ -2709,11 +2737,15 @@ void drawcap_flat(uint32_t op, const uint8_t* a, uint32_t avail, const NvnState&
         break;
     }
     }
-    drawcap_store.add_flat(drawcap_rec(op, da, s, serial));
+    drawcap::Rec rec = drawcap_rec(op, da, s, serial);
+    if (drawcap_key_on() && rec.enabled) rec.key = drawcap_key_for(s, da.mesh);
+    drawcap_store.add_flat(rec);
 }
 /// The existing path hands a draw to draw(): its executed record
 void drawcap_exec(uint32_t op, const DrawArgs& da, const NvnState& s, uint64_t serial) {
-    drawcap_store.add_exec(drawcap_rec(op, da, s, serial));
+    drawcap::Rec rec = drawcap_rec(op, da, s, serial);
+    if (drawcap_key_on()) rec.key = drawcap_draw_key;   // (what draw() just found)
+    drawcap_store.add_exec(rec);
 }
 /// At a present: the frame's two lists compared, logged
 void drawcap_frame_end(int64_t present) {
@@ -2732,6 +2764,12 @@ void drawcap_frame_end(int64_t present) {
              (unsigned long long)r.disabled, r.equal() ? "EQUAL" : "DIFFERENT (missing ", r.equal() ? "" : std::to_string(r.missing).c_str(),
              r.equal() ? "" : (std::string(", extra ") + std::to_string(r.extra) + ", different " + std::to_string(r.different) +
                                ", passes differing " + std::to_string(r.pass_diff) + "; first " + r.first + ")").c_str());
+    }
+    if (frames % 120 == 0 && drawcap_key_on()) {
+        const double dn = (double)drawcap_draw_ns.load(), rn = (double)drawcap_resolve_ns.load();
+        logf("vk: drawcap: program lookups: draw() %lld calls, %.1f ms (%.2f us each); the dry pass %lld resolves (%.2f us each, %.1f ms) and %lld kept answers: %.1f ms of %.1f ms (%.0f %%)",
+             (long long)drawcap_draw_calls.load(), dn / 1e6, dn / 1e3 / std::max<int64_t>(1, drawcap_draw_calls.load()), (long long)drawcap_resolves.load(),
+             rn / 1e3 / std::max<int64_t>(1, drawcap_resolves.load()), rn / 1e6, (long long)drawcap_memo_hits.load(), rn / 1e6, dn / 1e6, dn > 0 ? 100.0 * rn / dn : 0.0);
     }
     if (frames % 120 == 0)
         logf("vk: drawcap: %lld frames compared, %lld equal, %lld not; %.0f draws and %.1f passes a frame; missing %lld, extra %lld, different %lld, "
@@ -3321,8 +3359,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 da.prim = d.prim, da.first = d.first, da.count = d.count;
                 da.base_instance = d.base_instance, da.instances = d.instances;
                 OccSlot os(worker ? occ_wserial : occ_serial, s.samples_passed == 0);
-                if (drawcap_on()) drawcap_exec(NOP_DRAW, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1)
+                if (drawcap_on()) drawcap_draw_key = 0;   // (WP3 step 2)
                 draw(cmd, s, da);
+                if (drawcap_on()) drawcap_exec(NOP_DRAW, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1: after draw(): its program key, step 2)
             }
             s.samples_passed += 16;
             break;
@@ -3335,8 +3374,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 da.base_vertex = d.base_vertex, da.base_instance = d.base_instance, da.instances = d.instances;
                 da.ibuf = d.ibuf;
                 OccSlot os(worker ? occ_wserial : occ_serial, s.samples_passed == 0);
-                if (drawcap_on()) drawcap_exec(NOP_DRAW_IDX, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1)
+                if (drawcap_on()) drawcap_draw_key = 0;   // (WP3 step 2)
                 draw(cmd, s, da);
+                if (drawcap_on()) drawcap_exec(NOP_DRAW_IDX, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1: after draw(): its program key, step 2)
             }
             s.samples_passed += 16;
             break;
@@ -3349,8 +3389,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
                 da.ibuf = d.ibuf;
                 OccSlot os(worker ? occ_wserial : occ_serial, s.samples_passed == 0);
-                if (drawcap_on()) drawcap_exec(NOP_DRAW_INDIRECT, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1)
+                if (drawcap_on()) drawcap_draw_key = 0;   // (WP3 step 2)
                 draw(cmd, s, da);
+                if (drawcap_on()) drawcap_exec(NOP_DRAW_INDIRECT, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1: after draw(): its program key, step 2)
             }
             s.samples_passed += 16;
             break;
@@ -3371,8 +3412,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
                 da.op = p;   // (RX_VK_MESH_CONV=2: mesh_conv_at_barrier's scan named it by this)
                 OccSlot os(worker ? occ_wserial : occ_serial, s.samples_passed == 0);
-                if (drawcap_on()) drawcap_exec(NOP_DRAW_MESH, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1)
+                if (drawcap_on()) drawcap_draw_key = 0;   // (WP3 step 2)
                 draw(cmd, s, da);
+                if (drawcap_on()) drawcap_exec(NOP_DRAW_MESH, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1: after draw(): its program key, step 2)
             }
             s.samples_passed += 16;
             break;

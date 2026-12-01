@@ -21,6 +21,7 @@ namespace mkwvk::drawcap {
 /// One draw: what the flat array's record will carry at least (the program and the targets by identity for now)
 struct Rec {
     uint64_t serial = 0;   // the replay's stream number of the draw (its own counter: shared by both lists)
+    uint64_t key = 0;      // (step 2) the program key the draw resolves to (0: not resolved)
     uint64_t prog = 0;     // identity of the bound program object (a hash of its stages' code and control addresses and serial)
     uint64_t pass = 0;     // identity of the render-target set (a hash of the color and depth targets)
     uint64_t ibuf = 0, indirect = 0, count_addr = 0;
@@ -37,7 +38,7 @@ inline uint64_t mix(uint64_t h, uint64_t v) {
 /// Everything but the serial and the enabled flag (the serial is the join key, and a disabled draw is not in the sequence)
 inline uint64_t rec_hash(const Rec& r) {
     uint64_t h = 1469598103934665603ull;
-    for (uint64_t v : {r.prog, r.pass, r.ibuf, r.indirect, r.count_addr, (uint64_t)(uint32_t)r.op, (uint64_t)(uint32_t)r.prim,
+    for (uint64_t v : {r.key, r.prog, r.pass, r.ibuf, r.indirect, r.count_addr, (uint64_t)(uint32_t)r.op, (uint64_t)(uint32_t)r.prim,
                        (uint64_t)(uint32_t)r.itype, (uint64_t)(uint32_t)r.count, (uint64_t)(uint32_t)r.first,
                        (uint64_t)(uint32_t)r.base_vertex, (uint64_t)(uint32_t)r.base_instance, (uint64_t)(uint32_t)r.instances,
                        (uint64_t)(uint32_t)r.max, (uint64_t)(uint32_t)r.stride, (uint64_t)(uint32_t)r.groups[0],
@@ -49,8 +50,8 @@ inline uint64_t rec_hash(const Rec& r) {
 inline std::string describe(const Rec& r) {
     char b[320];
     snprintf(b, sizeof b,
-             "#%llu op %d prim %d count %d first %d bv %d bi %d inst %d idx %d ibuf %#llx ind %#llx/%#llx mesh %d prog %016llx pass %016llx",
-             (unsigned long long)r.serial, r.op, r.prim, r.count, r.first, r.base_vertex, r.base_instance, r.instances, (int)r.indexed,
+             "#%llu key %016llx op %d prim %d count %d first %d bv %d bi %d inst %d idx %d ibuf %#llx ind %#llx/%#llx mesh %d prog %016llx pass %016llx",
+             (unsigned long long)r.serial, (unsigned long long)r.key, r.op, r.prim, r.count, r.first, r.base_vertex, r.base_instance, r.instances, (int)r.indexed,
              (unsigned long long)r.ibuf, (unsigned long long)r.indirect, (unsigned long long)r.count_addr, (int)r.mesh,
              (unsigned long long)r.prog, (unsigned long long)r.pass);
     return b;

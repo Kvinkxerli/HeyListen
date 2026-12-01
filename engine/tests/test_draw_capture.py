@@ -37,12 +37,20 @@ def check_source():
     line = rp[rp.rindex("\n", 0, flat) + 1:rp.index("\n", flat)]
     need(line.strip().startswith("if (!worker && drawcap_is_draw(h.op) && drawcap_on())"), "the flat record's guard: " + line)
     need(rp.index("if (worker) occ_wserial++;", flat) - flat < 400, "the flat record is not right before the counters move")
-    # every one of the four draw ops: executed record, then draw(), with the serial the OccSlot has
+    # every one of the four draw ops: the key cleared, draw(), then the executed record (it carries the key draw() found: step 2)
     for op in ("NOP_DRAW", "NOP_DRAW_IDX", "NOP_DRAW_INDIRECT", "NOP_DRAW_MESH"):
         need("if (drawcap_on()) drawcap_exec(%s, da, s, worker ? occ_wserial : occ_serial);" % op in rp, "no executed record for " + op)
     need(len(re.findall(r"drawcap_exec\(NOP_\w+, da, s", rp)) == 4, "four executed records")
-    need(len(re.findall(r"drawcap_exec\(NOP_\w+, da, s, worker \? occ_wserial : occ_serial\);[^\n]*\n\s*draw\(cmd, s, da\);", rp)) == 4,
-         "an executed record is not right before its draw()")
+    need(len(re.findall(r"drawcap_draw_key = 0;[^\n]*\n\s*draw\(cmd, s, da\);\n\s*if \(drawcap_on\(\)\) drawcap_exec\(NOP_\w+, da, s, worker \? occ_wserial : occ_serial\);", rp)) == 4,
+         "an executed record is not right after its draw()")
+    # step 2: its own switch, off by default; the key is the one draw() left, and draw() leaves it from its own lookup
+    dr = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
+    k = dr[dr.index("bool drawcap_key_on()"):]
+    k = k[:k.index("return on;")]
+    need('getenv("RX_VK_DRAW_CAPTURE_KEY")' in k and "e && atoi(e) != 0" in k and k.count("getenv") == 1, "the key switch: read once, off when unset")
+    need("drawcap_draw_key = cp ? cp->key : 0;" in dr, "draw() does not leave its program key")
+    need("if (drawcap_key_on() && rec.enabled) rec.key = drawcap_key_for(s, da.mesh);" in rp, "the flat record has no resolved key")
+    need("if (drawcap_key_on()) rec.key = drawcap_draw_key;" in rp, "the executed record has no key")
     need("if (drawcap_on()) drawcap_frame_end((int64_t)presents);" in rp, "no comparison at the present")
     # the flat decode has the four ops
     fl = rp[rp.index("void drawcap_flat("):rp.index("void drawcap_exec(")]

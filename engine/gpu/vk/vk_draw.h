@@ -2,6 +2,7 @@
 
 // Draws and dispatches (vk_draw.cpp).
 #pragma once
+#include <atomic>
 
 #include <memory>
 #include <vector>
@@ -59,6 +60,12 @@ bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n);
 /// The open render pass ends (before transfers, clears, barriers and the recording's end)
 void end_pass(VkCommandBuffer cmd);
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d);
+/// (WP3 step 2, RX_VK_DRAW_CAPTURE_KEY=1) the program key a draw in this state resolves to, as draw() finds it (0: none, or the draw is left
+/// out before its program is looked for). draw() leaves its own answer in drawcap_draw_key and its lookups' time in drawcap_draw_ns
+bool drawcap_key_on();
+uint64_t drawcap_resolve_key(NvnState& s, bool mesh);
+extern thread_local uint64_t drawcap_draw_key;
+extern std::atomic<int64_t> drawcap_draw_ns, drawcap_draw_calls;
 /// Clears of the bound targets, inside the open pass (NOP_CLEAR_COLOR, NOP_CLEAR_DS)
 void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float rgba[4], uint32_t mask);
 void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool depth_mask, uint32_t stencil,

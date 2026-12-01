@@ -8708,6 +8708,45 @@ void prog_front_keep(const NvnState& s, const uint8_t color_types[8], const Prog
     std::memcpy(f.ct, color_types, sizeof f.ct);
 }
 
+// ---- (HeyListen, refactor WP3 step 2, RX_VK_DRAW_CAPTURE_KEY=1; off by default) the draw's program key found by the dry pass, once per state ----
+bool drawcap_key_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRAW_CAPTURE_KEY");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
+thread_local uint64_t drawcap_draw_key = 0;
+std::atomic<int64_t> drawcap_draw_ns{0}, drawcap_draw_calls{0};
+uint64_t drawcap_resolve_key(NvnState& s, bool mesh) {
+    VkPrimitiveTopology topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    (void)topo;
+    const Targets at = bare_targets(s, targets(s));
+    if (!at.width || !at.height) return 0;
+    uint8_t types[8];
+    for (int i = 0; i < 8; i++) {
+        const VkFormat f = i < at.n ? at.color_format[i] : VK_FORMAT_UNDEFINED;
+        switch (f) {
+        case VK_FORMAT_R8_UINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R16_UINT:
+        case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16B16A16_UINT: case VK_FORMAT_R32_UINT: case VK_FORMAT_R32G32_UINT:
+        case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_A2B10G10R10_UINT_PACK32:
+            types[i] = (uint8_t)Shader::AttributeType::UnsignedInt;
+            break;
+        case VK_FORMAT_R8_SINT: case VK_FORMAT_R8G8_SINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_R16_SINT:
+        case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R32G32_SINT:
+        case VK_FORMAT_R32G32B32A32_SINT:
+            types[i] = (uint8_t)Shader::AttributeType::SignedInt;
+            break;
+        default: types[i] = (uint8_t)Shader::AttributeType::Float; break;
+        }
+    }
+    ParLock lk(mesh);
+    program_load_async_here(true);
+    const Program* cp = program_for(s, mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types);
+    program_load_async_here(false);
+    return cp ? cp->key : 0;
+}
+
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     FineDraw fine_draw;   // (DRAW1, RX_VK_PROF_FINE: the draw's whole time, by size, section and program)
     const int64_t fine_pre_t0 = g_fine ? prof_now() : 0;
@@ -8749,6 +8788,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     const Program* cp;
+    const bool dck = drawcap_key_on();   // (WP3 step 2: this draw's lookup timed, its answer left for the replay's record)
+    const auto dck_t0 = dck ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (g_fine) fine_ns[FT_PRE] += prof_now() - fine_pre_t0;
     {
         PROF_HOT(PROF_PROGRAM);
@@ -8767,6 +8808,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             if (front && cp != front) draw_check_note("program front", front->key);
             if (use_front) prog_front_keep(s, types, cp, front_now);
         }
+    }
+    if (dck) {
+        drawcap_draw_key = cp ? cp->key : 0;
+        drawcap_draw_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dck_t0).count(), std::memory_order_relaxed);
+        drawcap_draw_calls.fetch_add(1, std::memory_order_relaxed);
     }
     if (cp) fine_draw.key = cp->key;
     if (cp) zone_note_program(cp->key);   // (the zone recorder's set lookup: on the program pick's own path, once a key per map)

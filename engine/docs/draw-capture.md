@@ -32,3 +32,20 @@ mismatch (24 at most, the first one described), and a summary every 120 frames.
 ## Cost while on
 
 One mutex and a copy of a 112-byte record per draw on each side, and a sort of the frame's records at the present. Off: none.
+
+## Step 2: RX_VK_DRAW_CAPTURE_KEY=1, the program key in the record
+
+Off by default; it turns the capture on too. The flat record gets the program key that a draw in that state resolves to. The dry pass
+(or the serial walk) asks `program_for` for it, once per state: the answer is kept while the program object, the render targets, the
+texture generations, the registrations and the vertex inputs stay (`drawcap_key_for` in `vk_replay.cpp`, `drawcap_resolve_key` in
+`vk_draw.cpp`, which makes the colour types and takes the same lock as `draw()`). The executed record gets the key `draw()` itself
+found (0 when the draw is left out before its lookup). The key is part of the record's hash, so a frame is EQUAL only if every draw's
+resolved key is the same on both sides.
+
+The log also says what the lookups cost: `draw()`'s calls and time, and the dry pass's resolves, kept answers and time (a relative
+figure: the ratio of the two). The extra cost while on is the dry pass's resolves and two clock reads per draw.
+
+Reading of the first runs (laptop, Field and Market, 2,760 and 4,560 frames): every key equal, so a draw's program is a function of
+the state the dry pass sees. But a kept answer served only 47 % (Field) and 41 % (Market) of the draws, and the dry pass's resolves
+cost as much as the draws' own lookups (Field 100 %, Market 79 % of their time): resolving by state change as defined here does not
+make the lookup cheaper by itself; the state it is keyed on changes too often (the texture generations).
