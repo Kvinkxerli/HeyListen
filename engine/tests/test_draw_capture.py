@@ -65,6 +65,17 @@ def check_source():
     need(rp.count("dryrb_compare(h, stop, ub0, cond0, serial0, total,") == 1 and "if (dryrb_on())" in rp, "the rebuild is not called once, on its switch")
     cmp_ = rp[rp.index("void dryrb_compare("):rp.index("const uint8_t* replay_handle(")]
     need("par_points.push_back" not in cmp_ and "ub_updates.push_back" not in cmp_, "the rebuild writes what the dry pass makes")
+    # step 7: the marks compared on one switch and, on another, a dispatch whose program is known to write no image not looked up
+    need('getenv("RX_VK_DRAW_CAPTURE_MARKSET")' in dr and 'getenv("RX_VK_DRY_MARK_SKIP")' in dr, "the step 7 switches are not read")
+    need(dr.count("e && atoi(e) != 0") >= 4, "the switches are off when unset")
+    need(rp.count("drawcap_dry_epoch++") == 2, "a dry pass does not bump the marks' epoch at each start")
+    dm = dr[dr.index("void dry_mark_written(NvnState& s, bool compute, bool first) {"):]
+    dm = dm[:dm.index("\n}\n")]
+    need("if (drawcap_markset_on()) return dry_mark_written_cmp(s, compute, first);" in dm, "the compare mode is not behind its switch")
+    need("if (skip_on)" in dm and "dry_no_images().count(pkey)" in dm and "prog_writes_images(*p)" in dm, "the skip is not on its switch, by the program object")
+    # the cached answer is made only from a program found ready that writes no image, and the lookup follows for any other
+    need(dm.index("program_for(s, ProgramKind::Compute, types)") > dm.index("dry_no_images().count(pkey)"), "the lookup is not after the cache")
+    need("p->failed) return;\n    if (skip_on && !prog_writes_images(*p))" in dm, "a program not ready is cached")
     need("drawcap_draw_key = cp ? cp->key : 0;" in dr, "draw() does not leave its program key")
     need("if (drawcap_key_on() && rec.enabled) rec.key = drawcap_key_for(s, da.mesh);" in rp, "the flat record has no resolved key")
     need("if (drawcap_key_on()) rec.key = drawcap_draw_key;" in rp, "the executed record has no key")

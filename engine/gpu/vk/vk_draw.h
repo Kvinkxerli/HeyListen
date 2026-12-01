@@ -2,6 +2,7 @@
 
 // Draws and dispatches (vk_draw.cpp).
 #pragma once
+#include <string>
 #include <atomic>
 
 #include <memory>
@@ -67,6 +68,12 @@ uint64_t drawcap_resolve_key(NvnState& s, bool mesh, uint32_t* amask = nullptr);
 bool drawcap_lists_on();   // (WP3 step 4, RX_VK_DRAW_CAPTURE_LISTS=1, turns the capture on)
 /// The draw just made, as the lists' measurement sees it: its state without the uniform data, and the uniform data it reads (draw() must have run)
 void drawcap_observe(const NvnState& s, uint64_t* state, uint64_t* uniform, uint64_t* parts);   // (parts: kStateParts values, draw_capture.h)
+/// (WP3 step 7, RX_VK_DRAW_CAPTURE_MARKSET=1, compare only) the dry pass's marks of the written targets checked against marking once per set
+bool drawcap_markset_on();
+bool drawcap_markskip_on();   // (WP3 step 7, RX_VK_DRY_MARK_SKIP=1: a dispatch whose program is known ready with no written image is not looked up in the dry pass)
+extern uint64_t drawcap_dry_epoch;   // (a dry pass begins: replay_handle bumps it)
+std::string drawcap_markset_report();
+std::string drawcap_markskip_report();
 bool drawcap_key_mask_on();   // (WP3 step 3, RX_VK_DRAW_CAPTURE_KEY_MASK=1, also turns step 2 on)
 extern thread_local uint64_t drawcap_draw_key;
 extern std::atomic<int64_t> drawcap_draw_ns, drawcap_draw_calls;

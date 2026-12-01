@@ -2652,7 +2652,7 @@ void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_
 bool drawcap_on() {   // (RX_VK_DRAW_CAPTURE_KEY=1, step 2, also turns the capture on)
     static const bool on = [] {
         const char* e = getenv("RX_VK_DRAW_CAPTURE");
-        return (e && atoi(e) != 0) || drawcap_key_on() || drawcap_lists_on();
+        return (e && atoi(e) != 0) || drawcap_key_on() || drawcap_lists_on() || drawcap_markset_on();
     }();
     return on;
 }
@@ -2854,6 +2854,10 @@ void drawcap_frame_end(int64_t present) {
              (long long)drawcap_memo_hits.load(), (long long)(drawcap_memo_hits.load() + drawcap_resolves.load()), (long long)drawcap_miss[0].load(),
              (long long)drawcap_miss[1].load(), (long long)drawcap_miss[2].load(), (long long)drawcap_miss[3].load(), (long long)drawcap_miss[4].load(),
              (long long)drawcap_miss[5].load(), (long long)drawcap_miss[6].load(), ts.c_str(), (long long)drawcap_mask_kept.load());
+    }
+    if (frames % 120 == 0 && drawcap_markset_on()) {
+        logf("vk: drawcap: dry-pass marks: %s", drawcap_markset_report().c_str());
+        logf("vk: drawcap: dry-pass marks: %s", drawcap_markskip_report().c_str());
     }
     if (frames % 120 == 0 && drawcap_lists_on()) {
         const drawcap::ListStats& l = drawcap_list_stats;
@@ -4851,6 +4855,7 @@ const uint8_t* replay_handle_early(VkCommandBuffer& cmd, const uint8_t* h, bool 
         }
     }
     rmode = Mode::Dry;
+    drawcap_dry_epoch++;   // (WP3 step 7: a new dry pass: the marks' sets seen are forgotten)
     VkCommandBuffer none = cmd;
     suspend_ok = may_stop;
     jt_mark(13, 0);
@@ -5273,6 +5278,7 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
         if (nplan < 2 || lean_mode >= 2) lean_points = &lean;
     }
     rmode = Mode::Dry;
+    drawcap_dry_epoch++;   // (WP3 step 7: a new dry pass: the marks' sets seen are forgotten)
     VkCommandBuffer none = cmd;
     suspend_ok = may_stop;
     jt_mark(13, 0);

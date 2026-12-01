@@ -134,3 +134,29 @@ twice the unprofiled dry pass of 3.0 to 3.7 ms for a big command buffer in the l
   (`texture_view_of`) and calls `texture_written` under ParLock for each; for a draw it resolves the targets (`targets`) and marks
   them when the targets changed. `texture_written` is not idempotent (it stores `memory_generation()` and the frame, notes the page
   map, the ledger and the write-back list), so repeating or skipping a mark is not byte-identical: no op was changed.
+
+## Step 7: marking the written targets once per set (RX_VK_DRAW_CAPTURE_MARKSET=1, compare only; RX_VK_DRY_MARK_SKIP=1)
+
+RX_VK_DRAW_CAPTURE_MARKSET=1 (off by default) does the dry pass's marks as before and, around each `texture_written`, takes the marked
+state of the texture (the memory generation stamp, the frames written, the dry value, the flags, the page map's size) before and after.
+A set (a draw's targets by its `s.rt`, a dispatch's program and the handles its written images read) seen before in the same dry pass
+is a repeat: the mark that marking each set once would leave out. The ledger's and the dry-seen map's writes are idempotent by
+their code (bits or'ed in; the same value stored); the page map is only added to when empty.
+
+Measurements (laptop, build wp3n, Field 3,120 frames and Market 4,680 frames, every frame EQUAL, saves 0 differences):
+* A draw's targets: 79,604 (Field) and 58,818 (Market) sets marked, 18 % and 17 % of them repeats. Of the repeated marks 98.0 % (22,437
+  of 22,888 textures) and 98.6 % changed nothing; the others differed in ONE stamp, the memory generation (`gpu_gen`: 451 and 223
+  textures), never in the frame stamps, flags or page map. So marking once is byte-identical except that the memory generation of
+  a few percent of the repeats would stay at the first mark's value, older than the repeat's: a CPU write between the two marks
+  would then count as after the GPU's write (`texture_dirty(..., max(upload_gen, gpu_gen), ...)`).
+* The repeats are 22 % (Field) and 23 % to 30 % (Market) of the draws' mark time, which is 24 us a set in Field: about 0.14 ms a
+  frame averaged over all frames of the run (0.62 ms a frame for all the draws' marks): below 0.5 ms, and not byte-identical in 2 %
+  of the repeats. NO MODE that marks once per set was made.
+* A dispatch's images: 111,473 sets, none of the repeated ones has a texture: the images are written by about one dispatch in five,
+  and no image set repeats in a dry pass. The dispatch's time is its program's lookup: of 2,405 ms (Field) finding the
+  program is 84 %, the images' views 14 %, the marks 2 %, at about 18 us a dispatch.
+* The lookup was the thing to skip: RX_VK_DRY_MARK_SKIP=1 (off by default) does not look up a dispatch in the dry pass when the same
+  bound program object (serial and code) was found ready and writing no image before. The compare mode checks that answer against the
+  lookup: Field 123,027 dispatches answered, Market 48,363, 0 wrong. With it on every frame stays EQUAL (Field 3,000, Market 3,480) and
+  the dry pass is not faster: a dispatch's part of the dry pass 19.1 us an op off, 18.4 us on (-4 %, inside the spread), the dry pass
+  130 us against 126 us a pass. The cost is in the dispatches the answer cannot serve (programs not ready yet, or with images).

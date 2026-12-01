@@ -12502,9 +12502,198 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
 // uploaded stale guest memory over it, an upload that runs after the earlier segment's work. Targets change address
 // and size as the camera moves: flashes of a lit scene gone black or white in motion (22 per 1000 frames moving, 45
 // against 2 with serial replay). RX_VK_NO_DRY_MARKS=1: as before
+// ---- (HeyListen, refactor WP3 step 7, RX_VK_DRAW_CAPTURE_MARKSET=1; off by default; compare only) the dry pass's marks of the targets a
+// draw writes and of the storage images a dispatch writes, done as before, with each texture's marked state (the memory generation
+// stamp, the frame stamps, the flags, the page map's size) taken before and after, and each set (a draw's targets, a dispatch's program
+// and images) noted as seen or not in this dry pass: the second and later marks of a set are the ones that marking each set once would
+// leave out. The report says how many there are, what they cost and whether they change anything ----
+uint64_t drawcap_dry_epoch = 1;
+bool drawcap_markset_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRAW_CAPTURE_MARKSET");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
+namespace {
+struct MarkFp {
+    uint32_t gen = 0;
+    uint64_t last_written = 0, first_written = 0, dry_value = 0, page_map = 0;
+    uint8_t flags = 0;
+};
+MarkFp mark_fp(const Texture& t) {
+    MarkFp f;
+    f.gen = t.gpu_gen, f.last_written = t.last_written, f.first_written = t.first_written, f.dry_value = t.dry_value, f.page_map = t.page_map.size();
+    f.flags = (uint8_t)(t.uploaded | t.gpu_written << 1 | t.only_cleared << 2 | t.released << 3 | t.vw_listed << 4);
+    return f;
+}
+struct MarkStats {
+    std::atomic<int64_t> sets[2], repeat_sets[2], marks[2], repeat_marks[2], same[2], d_gen[2], d_last[2], d_first[2], d_dry[2], d_flags[2], d_pm[2];
+    std::atomic<int64_t> ns_total[2], ns_repeat[2], ns_prog, ns_resolve, ns_mark, calls_skipped_same_rt[2];
+} mark_stats;
+struct MarkSeen {
+    uint64_t epoch = 0;
+    std::vector<uint64_t> keys;
+};
+void mark_one(Texture* tex, int why, int kind, bool repeat) {   // (why: 0 a draw's target, 1 its depth, 2 a dispatch's image)
+    const MarkFp b = mark_fp(*tex);
+    if (why == 0) texture_written(tex, "the dry pass (a draw's target, compared)");
+    else if (why == 1) texture_written(tex, "the dry pass (a draw's depth, compared)");
+    else texture_written(tex, "the dry pass (a dispatch's storage image, compared)");
+    const MarkFp a = mark_fp(*tex);
+    mark_stats.marks[kind]++;
+    if (!repeat) return;
+    mark_stats.repeat_marks[kind]++;
+    const bool g = a.gen != b.gen, l = a.last_written != b.last_written, f = a.first_written != b.first_written, dv = a.dry_value != b.dry_value,
+               fl = a.flags != b.flags, pm = a.page_map != b.page_map;
+    if (!(g || l || f || dv || fl || pm)) mark_stats.same[kind]++;
+    mark_stats.d_gen[kind] += g, mark_stats.d_last[kind] += l, mark_stats.d_first[kind] += f, mark_stats.d_dry[kind] += dv, mark_stats.d_flags[kind] += fl,
+        mark_stats.d_pm[kind] += pm;
+}
+uint64_t dry_prog_key(const nvn_prog& p) {   // (the bound program object: what a compute program's pick is keyed by (its serial), and the code it runs)
+    uint64_t h = drawcap::mix(1469598103934665603ull, ((uint64_t)p.nstage << 32) | p.magic);
+    for (int i = 0; i < 6; i++) h = drawcap::mix(drawcap::mix(h, p.sd[i].data), p.sd[i].control);
+    return drawcap::mix(h, p.serial);
+}
+bool prog_writes_images(const Program& p) {
+    for (const Stage& st : p.stages)
+        for (const auto& d : st.info.image_descriptors)
+            if (d.is_written) return true;
+    return false;
+}
+// (the programs known ready and writing no image: a dispatch of one marks nothing, so its lookup in the dry pass is not needed)
+TLS_OBJECT(dry_no_images, std::unordered_map<uint64_t, bool>)
+std::atomic<int64_t> st_skip_calls{0}, st_skip_hits{0}, st_skip_check{0}, st_skip_wrong{0};
+using mark_clock = std::chrono::steady_clock;
+int64_t mark_ns(mark_clock::time_point a, mark_clock::time_point b) { return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count(); }
+}  // namespace
+bool drawcap_markskip_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRY_MARK_SKIP");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
+std::string drawcap_markset_report() {
+    const char* kn[2] = {"a draw's targets", "a dispatch's images"};
+    std::string out;
+    char b[1800];
+    for (int k = 0; k < 2; k++) {
+        const double n = (double)std::max<int64_t>(1, mark_stats.sets[k].load());
+        snprintf(b, sizeof b,
+                 "%s: %lld sets marked (%lld of them seen before in the same dry pass), %lld textures (%lld in the repeated sets); of the repeated "
+                 "marks %lld changed nothing; stamps that differ: memory generation %lld, frame written %lld, first written %lld, dry value %lld, flags %lld, "
+                 "page map %lld; time %.2f us a set (%.2f us a repeated one, %.0f %% of the time)%s",
+                 kn[k], (long long)mark_stats.sets[k].load(), (long long)mark_stats.repeat_sets[k].load(), (long long)mark_stats.marks[k].load(),
+                 (long long)mark_stats.repeat_marks[k].load(), (long long)mark_stats.same[k].load(), (long long)mark_stats.d_gen[k].load(),
+                 (long long)mark_stats.d_last[k].load(), (long long)mark_stats.d_first[k].load(), (long long)mark_stats.d_dry[k].load(),
+                 (long long)mark_stats.d_flags[k].load(), (long long)mark_stats.d_pm[k].load(), mark_stats.ns_total[k].load() / 1e3 / n,
+                 mark_stats.ns_repeat[k].load() / 1e3 / (double)std::max<int64_t>(1, mark_stats.repeat_sets[k].load()),
+                 mark_stats.ns_total[k].load() ? 100.0 * mark_stats.ns_repeat[k].load() / mark_stats.ns_total[k].load() : 0.0, k ? "; " : "; ");
+        out += b;
+    }
+    snprintf(b, sizeof b, "a dispatch's time by part: finding its program %.1f ms, resolving its images' views %.1f ms, marking %.1f ms; a draw's marks skipped as the same targets as the draw before: %lld",
+             mark_stats.ns_prog.load() / 1e6, mark_stats.ns_resolve.load() / 1e6, mark_stats.ns_mark.load() / 1e6,
+             (long long)mark_stats.calls_skipped_same_rt[0].load());
+    out += b;
+    return out;
+}
+/// (the kept answer 'a dispatch's program writes no image', checked against the lookup in the compare mode; its own log line)
+std::string drawcap_markskip_report() {
+    char b[400];
+    snprintf(b, sizeof b, "the kept answer 'a dispatch's program writes no image': %lld dispatches, %lld answered by it, %lld of those checked against the lookup, %lld WRONG",
+             (long long)mark_stats.sets[1].load(), (long long)st_skip_hits.load(), (long long)st_skip_check.load(), (long long)st_skip_wrong.load());
+    return b;
+}
+/// dry_mark_written below, with the marked state of each texture taken, and the sets' repeats counted (every call and every mark as before)
+void dry_mark_written_cmp(NvnState& s, bool compute, bool first) {
+    static thread_local MarkSeen seen;
+    if (seen.epoch != drawcap_dry_epoch) seen.epoch = drawcap_dry_epoch, seen.keys.clear();
+    (void)first;
+    auto was_seen = [&](uint64_t key) {
+        for (uint64_t k : seen.keys)
+            if (k == key) return true;
+        seen.keys.push_back(key);
+        return false;
+    };
+    if (!compute) {
+        static thread_local decltype(s.rt) last;
+        static thread_local uint64_t last_epoch = 0;
+        if (last_epoch == drawcap_dry_epoch && !std::memcmp(&last, &s.rt, sizeof last)) {
+            mark_stats.calls_skipped_same_rt[0]++;
+            return;
+        }
+        last_epoch = drawcap_dry_epoch;
+        std::memcpy((void*)&last, (const void*)&s.rt, sizeof last);
+        const auto t0 = mark_clock::now();
+        const Targets at = targets(s);
+        ParLock lk;
+        const bool repeat = was_seen(drawcap::hash_bytes(&s.rt, sizeof s.rt));
+        mark_stats.sets[0]++, mark_stats.repeat_sets[0] += repeat;
+        for (int i = 0; i < at.n; i++)
+            if (at.color[i]) mark_one(at.color[i], 0, 0, repeat);
+        if (at.depth) mark_one(at.depth, 1, 0, repeat);
+        const int64_t ns = mark_ns(t0, mark_clock::now());
+        mark_stats.ns_total[0] += ns;
+        if (repeat) mark_stats.ns_repeat[0] += ns;
+        return;
+    }
+    const auto t0 = mark_clock::now();
+    const uint8_t types[8]{};
+    const uint64_t pkey = dry_prog_key(s.prog);
+    const auto pred = dry_no_images().find(pkey);   // (what the kept answer would say: checked against the lookup, which is made as before)
+    const Program* p = program_for(s, ProgramKind::Compute, types);
+    const auto t1 = mark_clock::now();
+    mark_stats.ns_prog += mark_ns(t0, t1);
+    if (!p || !p->ready.load(std::memory_order_acquire) || p->failed) return;
+    {
+        const bool writes = prog_writes_images(*p);
+        if (pred != dry_no_images().end()) {
+            st_skip_hits++, st_skip_check++;
+            if (writes) st_skip_wrong++;   // (the kept answer said no image and the program has one)
+        }
+        if (!writes) {
+            if (dry_no_images().size() > 4096) dry_no_images().clear();
+            dry_no_images()[pkey] = true;
+        }
+    }
+    uint64_t key = drawcap::mix(1469598103934665603ull, p->key);   // (the program and the handles its written images read: what the set is)
+    for (const Stage& st : p->stages)
+        for (const auto& d : st.info.image_descriptors) {
+            if (!d.is_written) continue;
+            for (uint32_t k = 0; k < d.count; k++) key = drawcap::mix(key, handle_of(s, st, d, k));
+        }
+    const bool repeat = was_seen(key);
+    mark_stats.sets[1]++, mark_stats.repeat_sets[1] += repeat;
+    const auto t2 = mark_clock::now();
+    for (const Stage& st : p->stages)   // (as dry_mark_written does: each image resolved and marked in turn)
+        for (const auto& d : st.info.image_descriptors) {
+            if (!d.is_written) continue;
+            const VkImageViewType vt = view_type(d.type);
+            for (uint32_t k = 0; k < d.count; k++) {
+                const uint32_t handle = handle_of(s, st, d, k);
+                Texture* tex = nullptr;
+                uint32_t level = 0;
+                const auto v0 = mark_clock::now();
+                const bool got = handle && texture_view_of(handle, vt, ViewUse::Storage, image_format(d.format), &tex, &level) && tex;
+                const auto v1 = mark_clock::now();
+                mark_stats.ns_resolve += mark_ns(v0, v1);
+                if (got) {
+                    ParLock lk;
+                    mark_one(tex, 2, 1, repeat);
+                    mark_stats.ns_mark += mark_ns(v1, mark_clock::now());
+                }
+            }
+        }
+    const auto t3 = mark_clock::now();
+    const int64_t ns = mark_ns(t0, t3);
+    mark_stats.ns_total[1] += ns;
+    if (repeat) mark_stats.ns_repeat[1] += ns;
+}
 void dry_mark_written(NvnState& s, bool compute, bool first) {
     static const bool off = getenv("RX_VK_NO_DRY_MARKS") != nullptr;
     if (off) return;
+    if (drawcap_markset_on()) return dry_mark_written_cmp(s, compute, first);
     if (!compute) {
         static thread_local decltype(s.rt) last;
         if (!first && !std::memcmp(&last, &s.rt, sizeof last)) return;
@@ -12522,8 +12711,23 @@ void dry_mark_written(NvnState& s, bool compute, bool first) {
         return;
     }
     const uint8_t types[8]{};
+    // (WP3 step 7, RX_VK_DRY_MARK_SKIP=1, off by default) a program found ready that writes no image: a dispatch of it marks nothing, and
+    // the same bound program object (its serial and code) is not looked up again here; every other dispatch is looked up and marked as before
+    static const bool skip_on = drawcap_markskip_on();
+    uint64_t pkey = 0;
+    if (skip_on) {
+        pkey = dry_prog_key(s.prog);
+        if (dry_no_images().count(pkey)) {
+            st_skip_hits++;
+            return;
+        }
+    }
     const Program* p = program_for(s, ProgramKind::Compute, types);
     if (!p || !p->ready.load(std::memory_order_acquire) || p->failed) return;
+    if (skip_on && !prog_writes_images(*p)) {
+        if (dry_no_images().size() > 4096) dry_no_images().clear();
+        dry_no_images()[pkey] = true;
+    }
     for (const Stage& st : p->stages)
         for (const auto& d : st.info.image_descriptors) {
             if (!d.is_written) continue;
