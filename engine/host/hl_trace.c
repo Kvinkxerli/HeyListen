@@ -66,19 +66,109 @@ static _Thread_local int through;   /* the next gate entered on this thread lets
 #include "hl_stale_heads.h"
 static HlStaleHeads stale_heads;
 static int stale_on;
-int hos_bare_head_live(uint64_t guest) { return !stale_on || !hl_stale_freed(&stale_heads, guest); }
+
+/* (CRASH1, HL_TRACE=2 HL_TRACE_WB=1) the guard judged against the recorder's exact live blocks: at each question for a bare written
+   entry the recorder says what it knows of the address, and a freed block's start (or a small CPU object over it) is a stale
+   pointer the guard must refuse. Each table's answer is counted by that class (0 no block known, 1 inside a live block, 4 a live big
+   block starts there, 5 a live small block starts there, 6 the start of a freed block, 7 a place inside a freed block). A stale one (class 5 or 6) told live is a miss of that table: a stale write the guard let through. The first of each
+   distinct address missed is described (the recorder's lines for it) */
+enum { BARE_CLASSES = 8, BARE_CACHE = 1024, BARE_TOLD = 32 };
+static struct {
+    atomic_flag lock;
+    int on;
+    struct { uint64_t addr, at_ms; int cls; } cache[BARE_CACHE];   /* (the slow lookups' answers, kept 1 s) */
+    uint64_t told[BARE_TOLD];
+    _Atomic uint64_t asked, told_live[3][BARE_CLASSES], told_stale[3][BARE_CLASSES];   /* [0] the direct-mapped table, [1] the exact one, [2] the NVN buffers' */
+} bare;
+
+static void bare_check(uint64_t guest, const int stale[3]) {
+    int cls = 4;
+    uint64_t live_size = 0;
+    atomic_fetch_add_explicit(&bare.asked, 1, memory_order_relaxed);
+    if (hl_trace_live_start(guest, &live_size)) {
+        cls = live_size < HL_STALE_BIG ? 5 : 4;
+    } else {
+        const uint64_t now = GetTickCount64();
+        const uint32_t k = (uint32_t)((guest >> 4) * 0x9E3779B97F4A7C15ull >> 40) & (BARE_CACHE - 1);
+        while (atomic_flag_test_and_set_explicit(&bare.lock, memory_order_acquire)) {}
+        const int hit = bare.cache[k].addr == guest && now - bare.cache[k].at_ms < 1000;
+        if (hit) cls = bare.cache[k].cls;
+        atomic_flag_clear_explicit(&bare.lock, memory_order_release);
+        if (!hit) {
+            HlTraceRecord live;
+            HlTraceFree fr;
+            const int got = hl_trace_lookup(guest, &live, &fr);   /* (a scan of the tables: once a second for an address) */
+            cls = !(got & 2) ? got : fr.freed.addr == guest ? 6 : (got & 1) ? 1 : 7;   /* (a freed block's own start; inside a live block, whatever was freed there once; else inside a freed one) */
+            while (atomic_flag_test_and_set_explicit(&bare.lock, memory_order_acquire)) {}
+            bare.cache[k].addr = guest, bare.cache[k].at_ms = now, bare.cache[k].cls = cls;
+            atomic_flag_clear_explicit(&bare.lock, memory_order_release);
+        }
+    }
+    if ((cls == 5 || cls == 6 || cls == 7) && (!stale[0] || !stale[1])) {
+        int fresh = 0;
+        while (atomic_flag_test_and_set_explicit(&bare.lock, memory_order_acquire)) {}
+        for (int k = 0; k < BARE_TOLD; k++) {
+            if (bare.told[k] == guest) break;
+            if (!bare.told[k]) {
+                bare.told[k] = guest;
+                fresh = 1;
+                break;
+            }
+        }
+        atomic_flag_clear_explicit(&bare.lock, memory_order_release);
+        if (fresh) {
+            hos_log("hl stale heads: CHECK: a bare written entry points at %#llx, %s; told live by %s:", (unsigned long long)guest,
+                    cls == 5 ? "where a small block (a CPU object) starts now" : cls == 6 ? "the start of a block the game freed" : "a place inside a block the game freed",
+                    !stale[0] && !stale[1] ? "both heap tables" : !stale[0] ? "the direct-mapped table" : "the exact table");
+            hl_trace_describe("bare entry", guest);
+        }
+    }
+    for (int w = 0; w < 3; w++)
+        atomic_fetch_add_explicit(stale[w] ? &bare.told_stale[w][cls] : &bare.told_live[w][cls], 1, memory_order_relaxed);
+}/* (CRASH1) The NVN buffers the game made, by their start in guest memory (the pools' storage is guest memory): nvnBufferInitialize lists a
+   buffer of 4 KB or more live, nvnBufferFinalize marks it freed (host/nvn_native.c). The game finalizes the culling buffer in its destroy
+   path before the heap takes the memory back, so this says what the heaps' gates say without them: a lift whose functions the gates do
+   not match (a Linux builder's, a build with code mods) has no heap table, and these reports of v0.4.4 did not stop there. Always listed;
+   judged with the heap table or, where the gates are missing, in its place (RX_VK_STALE_HEAD_NVN=0: never). In 2.9 million questions of a 15 minute run\n   its answers were the exact heap table's, none against a live buffer; it also covers a freed start that a CPU object of 4 KB or more takes */
+static HlStaleHeads nvn_bufs;
+static int nvn_on;
+void hos_nvn_buffer_made(uint64_t guest, uint64_t size) { hl_stale_alloc(&nvn_bufs, guest, size); }
+void hos_nvn_buffer_gone(uint64_t guest) { hl_stale_free(&nvn_bufs, guest); }
+
+int hos_bare_head_live(uint64_t guest) {
+    if (!stale_on && !nvn_on) return 1;
+    const int all[3] = {hl_stale_freed_old(&stale_heads, guest), hl_stale_freed_exact(&stale_heads, guest),
+                        hl_stale_freed_exact(&nvn_bufs, guest)};
+    if (bare.on) bare_check(guest, all);
+    if (!((stale_on && all[stale_heads.old ? 0 : 1]) || (nvn_on && all[2]))) return 1;
+    atomic_fetch_add_explicit(&stale_heads.unbound, 1, memory_order_relaxed);
+    return 0;
+}
 static DWORD WINAPI stale_counts_every(void *p) {   /* (its counts in the log once a minute, when they changed) */
     (void)p;
-    uint64_t last[4] = {~0ull, 0, 0, 0};
+    uint64_t last[5] = {~0ull, 0, 0, 0, 0};
     for (;;) {
         Sleep(60000);
-        const uint64_t now[4] = {atomic_load(&stale_heads.unbound), atomic_load(&stale_heads.revived), atomic_load(&stale_heads.freed),
-                                 atomic_load(&stale_heads.listed)};
+        const uint64_t now[5] = {atomic_load(&stale_heads.unbound), atomic_load(&stale_heads.revived), atomic_load(&stale_heads.freed),
+                                 atomic_load(&stale_heads.listed), atomic_load(&stale_heads.kept)};
         if (!memcmp(now, last, sizeof now)) continue;
         memcpy(last, now, sizeof now);
         hos_log("hl stale heads: %llu bindings of a bare written storage entry left unbound (its block freed by the game), %llu freed "
-                "starts allocated big again; %llu big heap blocks freed, %llu listed (RX_VK_STALE_HEAD_GUARD)",
-                (unsigned long long)now[0], (unsigned long long)now[1], (unsigned long long)now[2], (unsigned long long)now[3]);
+                "starts allocated big again; %llu big heap blocks freed, %llu listed, %llu not listed in the exact table (%s table; "
+                "RX_VK_STALE_HEAD_GUARD)", (unsigned long long)now[0], (unsigned long long)now[1], (unsigned long long)now[2],
+                (unsigned long long)now[3], (unsigned long long)now[4], stale_heads.old ? "direct-mapped" : "exact");
+        if (bare.on) {
+            static const char *const names[BARE_CLASSES] = {"no block known", "inside a live block", "(unused)", "(unused)",
+                                                            "a live big block starts there", "a live small block starts there", "the start of a freed block", "inside a freed block"};
+            hos_log("hl stale heads: CHECK against the recorder: %llu questions", (unsigned long long)atomic_load(&bare.asked));
+            for (int w = 0; w < 3; w++)
+                for (int k = 0; k < BARE_CLASSES; k++) {
+                    const unsigned long long l = atomic_load(&bare.told_live[w][k]), s = atomic_load(&bare.told_stale[w][k]);
+                    if (l || s)
+                        hos_log("hl stale heads: CHECK %s table, %s: told live %llu, left unbound %llu%s", w == 2 ? "NVN buffers" : w ? "exact" : "direct-mapped",
+                                names[k], l, s, l && (k == 5 || k == 6) ? "  <-- a stale write let through" : l && k == 7 ? "  (not a start: not judged)" : "");
+                }
+        }
     }
     return 0;
 }
@@ -390,8 +480,25 @@ void hl_trace_gates(void) {
     hos_log("hl stale heads: %s", !stale ? "off (RX_VK_STALE_HEAD_GUARD=0): bare storage entries bound as before"
                                   : in ? "on: a bare written storage entry whose pointer starts a heap block the game freed is left unbound"
                                        : "NOT on (the heaps' gates are missing from this lift)");
-    if (!in) return;
+    /* (CRASH1) RX_VK_STALE_HEAD_NVN (default 1; 0: off): the NVN buffers'
+       finalizes judge a bare written entry too (nvnBufferFinalize marks the buffer's start freed), with no heap gates needed */
+    const char *nv = getenv("RX_VK_STALE_HEAD_NVN");
+    nvn_on = stale && (nv && nv[0] ? atoi(nv) != 0 : 1);
+    if (nvn_on) hos_log("hl stale heads: the NVN buffers finalized by the game judge a bare written entry as well%s", in ? " (with the heap table)" : " (no heap gates in this lift)");
+    if (!in) {
+        if (nvn_on) CreateThread(NULL, 0, stale_counts_every, NULL, 0, NULL);
+        return;
+    }
     stale_on = stale;
+    /* (CRASH1) RX_VK_STALE_HEAD_EXACT (default 1; 0: off): the freed big blocks kept in an exact table, a word for each 4 KB page, so that a
+       freed start is never forgotten; 0 judges by v0.4.4's direct-mapped table, which lost a freed start whenever another big block took its slot */
+    const char *ex = getenv("RX_VK_STALE_HEAD_EXACT");
+    stale_heads.old = ex && atoi(ex) == 0;
+    const char *wb = getenv("HL_TRACE_WB");
+    bare.on = stale && (hl_trace_mask & HL_TR_MEM) && wb && atoi(wb) != 0;
+    if (stale)
+        hos_log("hl stale heads: judged by the %s table%s (RX_VK_STALE_HEAD_EXACT=0: the direct-mapped one)", stale_heads.old ? "direct-mapped" : "exact",
+                bare.on ? ", and checked against the recorder's live blocks (HL_TRACE_WB)" : "");
     if (stale) CreateThread(NULL, 0, stale_counts_every, NULL, 0, NULL);
     hl_gate_on_809df950 = hl_gate_on_803b44e0 = hl_gate_on_834921a0 = hl_gate_on_801e8460 = hl_gate_on_80504840 = 1;
     hl_gate_on_8080fd70 = hl_gate_on_834931b0 = hl_gate_on_808101d0 = hl_gate_on_806a22f0 = hl_gate_on_834991f0 = 1;

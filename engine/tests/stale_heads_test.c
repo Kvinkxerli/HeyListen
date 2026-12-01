@@ -1,10 +1,12 @@
 // Copyright (C) 2026 Sacrappy
 
-/* Game-free test of the big heap blocks' table (host/hl_stale_heads.h; tests/test_stale_heads.py builds it): the case of the
+/* Game-free test of the big heap blocks' tables (host/hl_stale_heads.h; tests/test_stale_heads.py builds it): the case of the
    v0.4.3 module-system crash (a 0x8000 culling buffer freed, a 0x90 CPU object allocated over it, the stale pointer judged), a
-   buffer allocated again at the same start, small blocks, collisions. Exits non-zero on a failure. */
+   buffer allocated again at the same start, small blocks, and the collision that made the direct-mapped table (v0.4.4's) tell a
+   freed start live: the exact table keeps it freed. Exits non-zero on a failure. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "hl_stale_heads.h"
 
 static int failures;
@@ -12,7 +14,9 @@ static int failures;
 
 static HlStaleHeads t;
 
-int main(void) {
+/* the case of the crash, for the table in use (old: the direct-mapped one) */
+static void crash_case(int old) {
+    t.old = old;
     const uint64_t buf = 0x117e70a000;
     CHECK(!hl_stale_freed(&t, buf), "an unknown start is live");
     hl_stale_alloc(&t, buf, 0x8000);
@@ -23,9 +27,8 @@ int main(void) {
     CHECK(hl_stale_freed(&t, buf), "a small block over it leaves it freed");
     hl_stale_alloc(&t, buf, 0x90);
     CHECK(hl_stale_freed(&t, buf), "a small block at the same start leaves it freed");
-    CHECK(t.unbound == 3, "three bindings refused: %llu", (unsigned long long)t.unbound);
     hl_stale_alloc(&t, buf, 0x8000);
-    CHECK(!hl_stale_freed(&t, buf) && t.revived == 1, "a buffer allocated again at the start revives it");
+    CHECK(!hl_stale_freed(&t, buf), "a buffer allocated again at the start revives it");
     /* a small block freed: nothing listed; an unaligned pointer: never judged */
     hl_stale_alloc(&t, 0x2000, 0x100);
     hl_stale_free(&t, 0x2000);
@@ -35,16 +38,60 @@ int main(void) {
     hl_stale_alloc(&t, 0x5000000, 0x10000);
     hl_stale_free(&t, 0x5000000);
     CHECK(hl_stale_freed(&t, 0x5000000) && !hl_stale_freed(&t, 0x5000100), "only the start");
-    /* another block taking the slot: the freed start is then told live (as before the guard), never another's state */
-    uint64_t other = 0;
-    for (uint64_t a = 0x5000010; a < 0x5000010 + (1ull << 30) && !other; a += 16)
-        if (hl_stale_index(a) == hl_stale_index(0x5000000)) other = a;
-    CHECK(other, "a colliding start");
-    hl_stale_alloc(&t, other, 0x1000);
-    CHECK(!hl_stale_freed(&t, 0x5000000) && !hl_stale_freed(&t, other), "the slot taken");
     hl_stale_free(&t, 0x5000000);
-    CHECK(!hl_stale_freed(&t, other), "a free of the old start does not touch the new one");
-    CHECK(t.freed == 2 && t.listed == 2, "counts: %llu freed, %llu listed", (unsigned long long)t.freed, (unsigned long long)t.listed);
+    hl_stale_free(&t, buf);
+}
+
+int main(void) {
+    crash_case(1);
+    CHECK(t.unbound == 4, "four bindings refused: %llu", (unsigned long long)t.unbound);
+    CHECK(t.revived == 1, "one revived: %llu", (unsigned long long)t.revived);
+    memset(&t, 0, sizeof t);
+    crash_case(0);
+    CHECK(t.unbound == 4, "four bindings refused: %llu", (unsigned long long)t.unbound);
+
+    /* the direct-mapped table: another block taking the slot makes the freed start live (as before the guard); the exact one: it stays freed */
+    memset(&t, 0, sizeof t);
+    const uint64_t a = 0x5000000;
+    uint64_t other = 0;
+    for (uint64_t x = a + 0x10; x < a + 0x10 + (1ull << 30) && !other; x += 16)
+        if (hl_stale_index(x) == hl_stale_index(a)) other = x;
+    CHECK(other, "a colliding start");
+    hl_stale_alloc(&t, a, 0x10000);
+    hl_stale_free(&t, a);
+    hl_stale_alloc(&t, other, 0x1000);
+    CHECK(hl_stale_freed_exact(&t, a), "the exact table keeps the freed start after another block took the slot");
+    CHECK(!hl_stale_freed_old(&t, a), "the direct-mapped table lost it (the miss CRASH1 found)");
+    CHECK(!hl_stale_freed_exact(&t, other) && !hl_stale_freed_old(&t, other), "the other block is live");
+    hl_stale_free(&t, other);
+    CHECK(hl_stale_freed_exact(&t, other), "the other block freed");
+    CHECK(hl_stale_freed_exact(&t, a), "the first stays freed");
+
+    /* a block freed while another block took its slot: the old table never hears of the free; the exact one does */
+    memset(&t, 0, sizeof t);
+    hl_stale_alloc(&t, a, 0x10000);
+    hl_stale_alloc(&t, other, 0x1000);   /* (takes a's slot) */
+    hl_stale_free(&t, a);
+    CHECK(hl_stale_freed_exact(&t, a) && !hl_stale_freed_old(&t, a), "a free whose slot another took: exact only");
+
+    /* two big blocks cannot both start in one page unless the first was freed: a freed start is kept, a live one is replaced */
+    memset(&t, 0, sizeof t);
+    hl_stale_alloc(&t, 0x30000000, 0x10000);
+    hl_stale_free(&t, 0x30000000);
+    hl_stale_alloc(&t, 0x30000800, 0x1000);   /* (in the freed block's page, at another start) */
+    CHECK(hl_stale_freed_exact(&t, 0x30000000) && !hl_stale_freed_exact(&t, 0x30000800) && t.kept == 1, "the freed start in the page is kept");
+    hl_stale_free(&t, 0x30000800);
+    CHECK(hl_stale_freed_exact(&t, 0x30000000), "still freed");
+    hl_stale_alloc(&t, 0x30000000, 0x10000);
+    CHECK(!hl_stale_freed_exact(&t, 0x30000000), "allocated again: live");
+    hl_stale_alloc(&t, 0x30000800, 0x1000);   /* (a live start replaced: the first was freed unseen) */
+    CHECK(!hl_stale_freed_exact(&t, 0x30000000) && !hl_stale_freed_exact(&t, 0x30000800), "a live entry replaced");
+
+    /* beyond the window: never judged */
+    CHECK(!hl_stale_freed_exact(&t, 0x1000000000000ull), "an address beyond the window");
+    hl_stale_alloc(&t, 0x1000000000000ull, 0x2000);
+    hl_stale_free(&t, 0x1000000000000ull);
+    CHECK(!hl_stale_freed_exact(&t, 0x1000000000000ull), "an address beyond the window is not listed");
     if (failures) {
         printf("stale_heads_test: %d failures\n", failures);
         return 1;

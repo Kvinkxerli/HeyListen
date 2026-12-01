@@ -97,6 +97,11 @@ typedef struct {
 void hl_trace_wb_counts(HlTraceWbCounts *out);
 /* (HL_TRACE_WB_POISON) the poison again over the ranges hit in the last HL_TRACE_WB_POISON_MS whose block still lives */
 void hl_trace_wb_poison_tick(void);
+/* (CRASH1) 1 when a live block starts exactly at `block` (one probe of the live table; the heap's own record), its size in *size */
+int hl_trace_live_start(uint64_t block, uint64_t *size);
+/* (CRASH1) the lines of the report for one address (its live or freed block, who allocated and freed it, the back end's records),
+   under the name `what` */
+void hl_trace_describe(const char *what, uint64_t addr);
 /* Each live block (under its stripe's lock: fn must not allocate through the recorder). */
 void hl_trace_live_each(void (*fn)(const HlTraceRecord *, void *), void *user);
 /* (counters for the log) */

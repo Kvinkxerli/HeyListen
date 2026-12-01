@@ -285,6 +285,20 @@ int hl_trace_lookup(uint64_t addr, HlTraceRecord *live, HlTraceFree *fr) {
     return got;
 }
 
+int hl_trace_live_start(uint64_t block, uint64_t *size) {
+    if (!block || !hl_trace_mask) return 0;
+    const uint32_t h = hash(block);
+    Stripe *s = &stripes[h & (STRIPES - 1)];
+    const uint32_t m = stripe_slots - 1;
+    lock(s);
+    uint32_t i = (h >> 8) & m;
+    while (s->slot[i].addr && s->slot[i].addr != block) i = (i + 1) & m;
+    const int live = s->slot[i].addr == block;
+    if (live && size) *size = s->slot[i].size;
+    unlock(s);
+    return live;
+}
+
 void hl_trace_live_each(void (*fn)(const HlTraceRecord *, void *), void *user) {
     if (!hl_trace_mask) return;
     for (int k = 0; k < STRIPES; k++) {
@@ -561,6 +575,10 @@ static void print_block(const char *what, uint64_t addr, uint64_t now) {
     const uint64_t lo = (got & 1) ? live.addr : fr.freed.addr;
     const uint64_t size = (got & 1) ? live.size : fr.freed.size;
     print_gpu(lo, lo + (size ? size : 1), now);
+}
+
+void hl_trace_describe(const char *what, uint64_t addr) {
+    if (hl_trace_mask) print_block(what, addr, hl_trace_now());
 }
 
 static const char *kind_name(uint32_t kind) {

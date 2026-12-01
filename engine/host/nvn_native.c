@@ -489,6 +489,8 @@ NV(nvnMemoryPoolMapVirtual) {
 }
 
 /* ---- buffers (a range of a pool) ---- */
+void hos_nvn_buffer_made(uint64_t guest, uint64_t size);   /* (host/hl_trace.c) */
+void hos_nvn_buffer_gone(uint64_t guest);
 NV(nvnBufferBuilderSetDevice) { ((nvn_buffer_builder *)P(0))->dev = P(1); }
 NV(nvnBufferBuilderSetDefaults) {
     nvn_buffer_builder *b = (nvn_buffer_builder *)P(0);
@@ -512,9 +514,17 @@ NV(nvnBufferInitialize) {
     o->pool = b->pool;
     o->off = b->off;
     o->size = b->size;
+    if (bp->gpu) hos_nvn_buffer_made(bp->gpu + (uint64_t)b->off, b->size);   /* (CRASH1, host/hl_trace.c: the buffers listed by their start) */
     RET(1);
 }
-NV(nvnBufferFinalize) { memset(P(0), 0, sizeof(nvn_buffer)); }
+NV(nvnBufferFinalize) {
+    nvn_buffer *o = (nvn_buffer *)P(0);
+    if (o->magic == NVN_MAGIC('B', 'U', 'F', 0) && o->pool) {
+        const nvn_pool *bp = POOL(o->pool);
+        if (bp && bp->magic == NVN_MAGIC('P', 'O', 'O', 'L') && bp->gpu) hos_nvn_buffer_gone(bp->gpu + (uint64_t)o->off);
+    }
+    memset(o, 0, sizeof(nvn_buffer));
+}
 /* (hookshot, issue 287) A buffer with no memory pool, mapped: the game filled 0x3d0 bytes at what it got back, 0, and crashed
    on a scene change (Hyrule Castle / Castle Town / Hyrule Field, Kakariko day to night; thread OptimizeChangeBanc, right after
    "flags of no memory pool"). Zeroed scratch memory in the game's address space instead, as large as the biggest asked for

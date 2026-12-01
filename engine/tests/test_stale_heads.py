@@ -45,6 +45,20 @@ def main():
         fails.append("vk_draw.cpp: a stale bare written entry asked about and left unbound")
     elif draw.index("if (bare && d.is_written && host->bare_head_live)") > draw.index("const bool plausible = !stale"):
         fails.append("vk_draw.cpp: the question comes before the binding")
+    nvn = (ROOT / "host/nvn_native.c").read_text(encoding="utf-8")
+    init = nvn[nvn.index("NV(nvnBufferInitialize) {"):nvn.index("NV(nvnBufferFinalize) {")]
+    fin = nvn[nvn.index("NV(nvnBufferFinalize) {"):]
+    fin = fin[:fin.index("\n}\n")]
+    if "hos_nvn_buffer_made(bp->gpu + (uint64_t)b->off, b->size);" not in init:
+        fails.append("nvn_native.c: a buffer made is listed by its start")
+    if "hos_nvn_buffer_gone(bp->gpu + (uint64_t)o->off);" not in fin or fin.index("hos_nvn_buffer_gone") > fin.index("memset(o, 0"):
+        fails.append("nvn_native.c: a buffer finalized is told before its object is cleared")
+    live = trace[trace.index("int hos_bare_head_live(uint64_t guest) {"):]
+    live = live[:live.index("\n}\n")]
+    if "(nvn_on && all[2])" not in live or "hl_stale_freed_exact(&nvn_bufs, guest)" not in live:
+        fails.append("hl_trace.c hos_bare_head_live: the NVN buffers' table judges too")
+    if 'getenv("RX_VK_STALE_HEAD_NVN")' not in gates or "nvn_on = stale && (nv && nv[0] ? atoi(nv) != 0 : 1);" not in gates:
+        fails.append("hl_trace.c hl_trace_gates: the NVN table judges (default on, with the heap table or where its gates are missing), RX_VK_STALE_HEAD_NVN=0 turns it off")
     for f in fails:
         print("FAIL:", f)
     with tempfile.TemporaryDirectory(prefix="hookshot-stale-") as temp:
