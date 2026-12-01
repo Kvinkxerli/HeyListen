@@ -1201,6 +1201,32 @@ most 216), 36.5 and 33.8 in the two others. So the first native driver needs the
 clear, and is called a few hundred times a step on short particle lists: the per-call overhead of a driver (the guest
 calls, the frame) matters as much as the loops. `0x81b8c000`, `0x81c7d2e0`, `0x81c7bd00` follow; the contact solver (section 10) after them.
 
+Step (a), the loops each call runs (stream PHYS2, build `ph2f`, `HL_MATH_PROBE_CLOTH=1`, the four corrected scenes, full
+runs). A new lift hook kind (`HL_PROBE_HOOK` in `nx2/hl_gates.py`: a call after the head of each listed loop label,
+hash-checked as every lift hook) puts `hl_math_probe_hit` after the 40 loop heads of the function (the outermost
+back-edge target of each run of loops in the image's instructions); the probe counts, per mode, the calls that entered
+each head and its iterations. Every flag was clear in every call. The last report of each run:
+
+| scene | calls (mode 0 / 1) | `0x81b8c000` calls | mode 0: heads entered | mode 1: heads entered (calls / iterations) |
+|---|---:|---:|---|---|
+| Kakariko | 530,525 / 151,404 | 412,366 | `a508` (all), `caa8`, `cc54` (412,367 each, once a call) | `a508`, `ac38` (all, once); `ace4` 6,316,839 it.; `b5c0` 151,404 / 6,316,812; `c380` 83,759 / 1,005,108; `c99c` 151,403 |
+| Kokiri village | 523,449 / 162,561 | 425,487 | the same three (`caa8`, `cc54`: 425,490) | `ace4` 6,254,728; `b5c0` 162,561 / 6,254,728; `c380` 100,633 / 1,207,596 |
+| Hyrule Field | 610,591 / 163,302 | 475,048 | the same (475,048) | `ace4` 6,257,392; `b5c0` 163,302 / 6,257,392; `c380` 100,438 / 1,205,256 |
+| Market | 1,438,165 / 231,721 | 1,025,446 | the same (1,025,453) | `ace4` 8,382,656; `b5c0` 231,721 / 8,382,656; `c380` 88,231 / 1,058,772 |
+
+(Heads by their address's low 16 bits, 0x81b5....) What it says:
+- **Mode 0 (75 to 86 % of the calls) runs none of the per-shape families.** It runs the set-up, the candidate scan
+  (`0x81b5a508`, entered once a call: its inner loops have their own heads inside the run) and, in about 70 % of its
+  calls, the two short loops at `0x81b5caa8` and `0x81b5cc54` once each, around its call of `0x81b8c000` (every call of
+  `0x81b8c000` in the game is from a mode 0 call: their counts match). A mode 0 driver is therefore the set-up, the scan,
+  the allocations and frees, and `0x81b8c000` called as the guest calls it: no collision arithmetic at all.
+- **Mode 1 runs one family of the first half and one of the second**: `0x81b5b5c0` (the fourth of the first twelve;
+  one iteration a particle: 37 to 42 a call) in every mode 1 call, after `0x81b5ac38` / `0x81b5ace4` (one iteration a
+  particle as well: a per-particle set-up), and `0x81b5c380` (the tenth; 12 iterations a call when entered) in 50 to
+  62 % of them, then `0x81b5c99c` once. The other 22 family loops and the w5 == 2 family never ran.
+So step (b) is: the driver with mode 0 whole (it has no family) and mode 1 with the families `b5c0` and `c380`, every
+other path declined before the first write; the arithmetic to make native is in those two loops and `ace4`.
+
 ### 14.5 Bend link constraints `0x81c7d2e0` (unit `bendlink`, stream PHYS2)
 
 About 220 instructions of loop and set-up (the rest is Havok's monitor records, taken only with its profiler on), reached

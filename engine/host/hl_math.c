@@ -1765,6 +1765,40 @@ static void bone_answer(Ctx *A64_NOESC c) {
 }
 HL_ANSWER(0x81ce6500ULL, bone_answer, bone_on, "a cloth's mesh bone deform: frames from triangles of particles")
 
+/* ---- HL_MATH_PROBE_CLOTH=1: the loops of 0x81b5a3c0 that run (a measurement, physics-loops.md 14.4) ----
+   A lift hook puts a call after the head of each of the function's loops (the outermost back-edge target of each run of
+   loops in the image's instructions, in address order): per mode (w5: 0, 1, other), the calls that entered a loop and its
+   iterations. Logged with the probe's other counters. */
+#define PROBE_HEADS 40
+static const uint32_t probe_head[PROBE_HEADS] = {0x81b5a468, 0x81b5a508, 0x81b5a824, 0x81b5a8c8, 0x81b5a968, 0x81b5aa44, 0x81b5ac38, 0x81b5ace4, 0x81b5ade0, 0x81b5b080, 0x81b5b320, 0x81b5b5c0, 0x81b5b86c, 0x81b5bb40, 0x81b5bdec, 0x81b5bfc0, 0x81b5c1a0, 0x81b5c380, 0x81b5c560, 0x81b5c76c, 0x81b5c99c, 0x81b5caa8, 0x81b5cc54, 0x81b5ce40, 0x81b5cee4, 0x81b5cfec, 0x81b5d2b4, 0x81b5d590, 0x81b5d868, 0x81b5db40, 0x81b5de44, 0x81b5e10c, 0x81b5e2f8, 0x81b5e4e0, 0x81b5e6dc, 0x81b5e8dc, 0x81b5eb0c, 0x81b5ed68, 0x81b5ee84, 0x81b5ef20};
+static volatile LONG64 ph_calls[3][PROBE_HEADS], ph_iters[3][PROBE_HEADS], ph_next;
+static _Thread_local LONG64 ph_call, ph_seen[PROBE_HEADS];
+static _Thread_local int ph_mode;
+void hl_math_probe_hit(Ctx *A64_NOESC c, unsigned i) {
+    (void)c;
+    if (!probe_cloth || i >= PROBE_HEADS) return;
+    InterlockedIncrement64(&ph_iters[ph_mode][i]);
+    if (ph_seen[i] != ph_call) {
+        ph_seen[i] = ph_call;
+        InterlockedIncrement64(&ph_calls[ph_mode][i]);
+    }
+}
+static void probe_heads_report(void) {
+    for (int m = 0; m < 3; m++) {
+        char line[2400];
+        int n = snprintf(line, sizeof line, "hl math probe cloth: mode %d, loop head: calls entering / iterations:", m);
+        int any = 0;
+        for (int i = 0; i < PROBE_HEADS && n < (int)sizeof line - 48; i++)
+            if (ph_calls[m][i]) {
+                any = 1;
+                n += snprintf(line + n, sizeof line - n, " %x %lld/%lld", probe_head[i], (long long)ph_calls[m][i],
+                              (long long)ph_iters[m][i]);
+            }
+        if (any) hos_log("%s", line);
+    }
+}
+HL_PROBE_HOOK(81b5a3c0, "f96f0ef08f86608d", "81b5a468 81b5a508 81b5a824 81b5a8c8 81b5a968 81b5aa44 81b5ac38 81b5ace4 81b5ade0 81b5b080 81b5b320 81b5b5c0 81b5b86c 81b5bb40 81b5bdec 81b5bfc0 81b5c1a0 81b5c380 81b5c560 81b5c76c 81b5c99c 81b5caa8 81b5cc54 81b5ce40 81b5cee4 81b5cfec 81b5d2b4 81b5d590 81b5d868 81b5db40 81b5de44 81b5e10c 81b5e2f8 81b5e4e0 81b5e6dc 81b5e8dc 81b5eb0c 81b5ed68 81b5ee84 81b5ef20");
+
 /* ---- HL_MATH_PROBE_CLOTH=1: what Havok Cloth's collide and solve (0x81b5a3c0) is called with (a measurement) ----
    Gates on 0x81b5a3c0 and on 0x81b8c000 that only count and let the translation run: calls a second of each; the mode
    (w5) and the three flags (bit 0 of w1, w3, w4) by call; the particle count the candidate scan walks (the simulation
@@ -1784,6 +1818,7 @@ static void probe_report(void) {
         if (pc_combo[k]) n += snprintf(line + n, sizeof line - n, " (%d,%d,%d,%d) %lld", k >> 3, k >> 2 & 1, k >> 1 & 1, k & 1,
                                        (long long)pc_combo[k]);
     hos_log("%s", line);
+    probe_heads_report();
 }
 static int run_probe_cloth(Ctx *c) {
     static int supported = -1;
@@ -1793,6 +1828,8 @@ static int run_probe_cloth(Ctx *c) {
     if (!pc_first_ns) InterlockedCompareExchange64(&pc_first_ns, hos_now_ns(), 0);
     InterlockedIncrement64(&pc_calls);
     const uint32_t mode = (uint32_t)c->x[5];
+    ph_call = InterlockedIncrement64(&ph_next);
+    ph_mode = mode < 2 ? (int)mode : 2;
     const int key = ((mode < 7 ? (int)mode : 7) << 3) | (int)((c->x[1] & 1) << 2 | (c->x[3] & 1) << 1 | (c->x[4] & 1));
     InterlockedIncrement64(&pc_combo[key]);
     const int64_t n = (int32_t)G32(G64(c->x[2] + 0x18) + 0x48);
