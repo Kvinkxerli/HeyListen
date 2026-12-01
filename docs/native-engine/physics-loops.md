@@ -544,17 +544,17 @@ about 100 s in):
 
 | scene | u2 compared | affine compared (declined) | u1 compared | sphere compared (declined) | mismatches |
 |---|---:|---:|---:|---:|---:|
-| castle-move | 295,625 | 8,713,228 (263,681) | 708,345 | 622,563 (24,931) | 0 |
-| kokiri-idle | 318,018 | 8,740,444 (293,034) | 639,105 | 595,751 (23,317) | 0 |
-| hyrule-walk | 338,678 | 9,549,889 (314,698) | 702,411 | 645,939 (25,238) | 0 |
+| castle-move (Kokiri entrance) | 295,625 | 8,713,228 (263,681) | 708,345 | 622,563 (24,931) | 0 |
+| kokiri-idle (Kokiri entrance) | 318,018 | 8,740,444 (293,034) | 639,105 | 595,751 (23,317) | 0 |
+| hyrule-walk (Kokiri entrance) | 338,678 | 9,549,889 (314,698) | 702,411 | 645,939 (25,238) | 0 |
 
 The same check on the main PC (build of `324e7ce`, with every unit native by default otherwise), full runs:
 
 | scene | u2 compared | affine compared (declined) | u1 compared | sphere compared (declined) | mismatches |
 |---|---:|---:|---:|---:|---:|
-| kokiri-idle | 744,408 | 24,046,249 (788,081) | 1,779,489 | 1,644,222 (62,858) | 0 |
-| castle-move | 723,673 | 21,360,215 (668,154) | 1,696,723 | 1,522,972 (60,819) | 0 |
-| hyrule-walk | 711,221 | 21,395,643 (666,650) | 1,681,693 | 1,513,747 (58,136) | 0 |
+| kokiri-idle (Kokiri entrance) | 744,408 | 24,046,249 (788,081) | 1,779,489 | 1,644,222 (62,858) | 0 |
+| castle-move (Kokiri entrance) | 723,673 | 21,360,215 (668,154) | 1,696,723 | 1,522,972 (60,819) | 0 |
+| hyrule-walk (Kokiri entrance) | 711,221 | 21,395,643 (666,650) | 1,681,693 | 1,513,747 (58,136) | 0 |
 
 No call was declined for its FPCR. u1 and u2 decline nothing (u1: 348 calls in one native run); about 3% of affine and 4% of sphere calls are declined by
 the value rules (which value was not looked into: they run translated, as before). FPSR: in about 19 u1 calls a run the
@@ -602,17 +602,17 @@ Check, main PC, build of `2f924ae` (`HL_MATH_CHECK=1`, every unit checked), full
 
 | scene | u3 compared (declined) | u2 | affine (declined) | u1 | sphere (declined) | mismatches |
 |---|---:|---:|---:|---:|---:|---:|
-| castle-move | 246,611 (9,994) | 401,414 | 12,484,265 (0) | 976,964 | 912,770 (13) | 0 |
-| kokiri-idle | 404,355 (33,863) | 761,782 | 23,947,254 (2) | 1,634,748 | 1,647,810 (25) | 0 |
-| hyrule-walk | 360,135 (15,742) | 648,559 | 21,404,529 (0) | 1,525,367 | 1,524,230 (13) | 0 |
+| castle-move (Kokiri entrance) | 246,611 (9,994) | 401,414 | 12,484,265 (0) | 976,964 | 912,770 (13) | 0 |
+| kokiri-idle (Kokiri entrance) | 404,355 (33,863) | 761,782 | 23,947,254 (2) | 1,634,748 | 1,647,810 (25) | 0 |
+| hyrule-walk (Kokiri entrance) | 360,135 (15,742) | 648,559 | 21,404,529 (0) | 1,525,367 | 1,524,230 (13) | 0 |
 
 The same check on the PC 3050 (build of `8b2bf47`, u3 native by default otherwise), full runs:
 
 | scene | u3 compared (declined) | u2 | affine (declined) | u1 | sphere (declined) | mismatches |
 |---|---:|---:|---:|---:|---:|---:|
-| castle-move | 147,621 (8,035) | 215,680 | 7,297,090 (0) | 507,015 | 513,282 (13) | 0 |
-| kokiri-idle | 138,276 (6,121) | 219,947 | 7,958,830 (0) | 530,411 | 545,122 (13) | 0 |
-| hyrule-walk | 167,551 (15,558) | 279,215 | 9,036,233 (0) | 606,182 | 619,576 (13) | 0 |
+| castle-move (Kokiri entrance) | 147,621 (8,035) | 215,680 | 7,297,090 (0) | 507,015 | 513,282 (13) | 0 |
+| kokiri-idle (Kokiri entrance) | 138,276 (6,121) | 219,947 | 7,958,830 (0) | 530,411 | 545,122 (13) | 0 |
+| hyrule-walk (Kokiri entrance) | 167,551 (15,558) | 279,215 | 9,036,233 (0) | 606,182 | 619,576 (13) | 0 |
 
 u3's declines by reason on the main PC (castle-move / kokiri-idle / hyrule-walk): shape 8,673 / 32,957 / 14,728, cast 338 / 250 /
 317, values 983 / 656 / 697; none for FPCR (every u3 call ran with FZ set and nothing else). An earlier check build
@@ -836,9 +836,9 @@ Results, main PC, build `ph1c` (`HL_MATH_CHECK=1 HL_MATH_UNITS=sil,bend`), full 
 
 | scene | calls | x7 path (left to the translation) | calls compared | motions | exact path (stage one / two) | with the modifier | cell records | mismatches |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| castle-move | 13,173 | 144 | 13,029 | 116,641 | 26 / 712 | 30,902 | 169 | 0 |
-| kokiri-idle | 14,504 | 144 | 14,360 | 106,970 | 5 / 0 | 50,249 | 157 | 0 |
-| hyrule-walk | 14,085 | 144 | 13,941 | 211,867 | 16 / 7 | 58,083 | 171 | 0 |
+| castle-move (Kokiri entrance) | 13,173 | 144 | 13,029 | 116,641 | 26 / 712 | 30,902 | 169 | 0 |
+| kokiri-idle (Kokiri entrance) | 14,504 | 144 | 14,360 | 106,970 | 5 / 0 | 50,249 | 157 | 0 |
+| hyrule-walk (Kokiri entrance) | 14,085 | 144 | 13,941 | 211,867 | 16 / 7 | 58,083 | 171 | 0 |
 | Market (market-spin, save market-mid) | 14,927 | 2,543 | 12,384 | 699,087 | 83 / 613 | 65,148 | 601 | 0 |
 
 An earlier castle-move run of the same check (build `ph1b`) compared 15,315 calls with no mismatch. No call was declined
@@ -1040,6 +1040,15 @@ size rule twice.
 
 ## 14. Havok Cloth (stream PHYS1)
 
+**The scenes, corrected (stream PHYS2, 1 Dec).** A scene name is only an input script: run without a save it starts
+from the slot's own save, the Kokiri Forest entrance. Every check and measure of sections 9.7, 14 and 15 before this
+note that names castle-move, hyrule-walk or kokiri-idle without a save ran there (the game log's "map:" line says
+KokiriForest_Child), the scripted moves walking Link into a wall: those runs are "Kokiri three times plus the Market",
+valid as checks but less varied than their tables said, and their rows are labelled "(Kokiri entrance)". From here on
+the four scenes are `castle-move:kakariko-village`, `kokiri-idle:kokiri-village`, `hyrule-walk:hyrule-field` and
+`market-spin:market-mid`, each run's "map:" line confirmed (Kakariko, KokiriForest, HyruleField, Market); the units
+native before the correction were checked again on them (14.9).
+
 The pilot's sample of the Market (build rf1f, 20 s, all threads) puts cloth at 65 % of the physics time, so the cloth
 leaves come before the contact solver: `0x81c7f880` 8.9 % of physics, `0x81c86720` 7.5 %, `0x81b5a3c0` 7.3 %,
 `0x81b38800` 6.3 %, `0x81b8c000` 4.4 %, `0x81c7d2e0` 4.2 %, `0x81c7bd00` 2.7 %. Their arithmetic is plain binary32 with
@@ -1103,9 +1112,9 @@ Results (main PC, build `ph1d`, `HL_MATH_CHECK=1 HL_MATH_UNITS=bend,link`, full 
 
 | scene | bend calls compared | link calls (compared) | mismatches |
 |---|---:|---:|---:|
-| castle-move | 58,397 | 128,923 (128,921) | 0 |
-| kokiri-idle | 90,470 | 202,305 (202,303) | 0 |
-| hyrule-walk | 125,057 | 268,795 (268,794) | 0 |
+| castle-move (Kokiri entrance) | 58,397 | 128,923 (128,921) | 0 |
+| kokiri-idle (Kokiri entrance) | 90,470 | 202,305 (202,303) | 0 |
+| hyrule-walk (Kokiri entrance) | 125,057 | 268,795 (268,794) | 0 |
 | Market (market-spin, save market-mid) | 157,322 | 346,031 (346,029) | 0 |
 
 (The link calls not compared are those whose stiffness is not above zero: the function returns at once and the
@@ -1143,9 +1152,9 @@ Results (main PC, build `ph1g`, `HL_MATH_CHECK=1 HL_MATH_UNITS=bend,link,clothbo
 
 | scene | clothbox compared | bend compared | link calls (compared) | mismatches |
 |---|---:|---:|---:|---:|
-| castle-move | 121,250 | 72,329 | 159,621 (159,618) | 0 |
-| kokiri-idle | 139,963 | 83,910 | 187,530 (187,527) | 0 |
-| hyrule-walk | 217,850 | 130,609 | 280,609 (280,607) | 0 |
+| castle-move (Kokiri entrance) | 121,250 | 72,329 | 159,621 (159,618) | 0 |
+| kokiri-idle (Kokiri entrance) | 139,963 | 83,910 | 187,530 (187,527) | 0 |
+| hyrule-walk (Kokiri entrance) | 217,850 | 130,609 | 280,609 (280,607) | 0 |
 | Market | 350,144 | 187,188 | 411,182 (411,181) | 0 |
 
 (bend and link checked again with the NaN-carrying fast path: no mismatch, no decline.) Validation with clothbox native beside every validated unit (build `ph1g`, tag `ph-v4`): the
@@ -1220,17 +1229,17 @@ older form, kept for the record, and the unit counts with the save:
 
 | scene | bendlink calls (compared) | mismatches |
 |---|---:|---:|
-| castle-move | 152,100 (152,099) | 0 |
+| castle-move (Kokiri entrance) | 152,100 (152,099) | 0 |
 | kokiri-idle (forest entrance, not counted) | 129,828 (129,827) | 0 |
 | kokiri-idle, save kokiri-village | 86,686 (86,685) | 0 |
-| hyrule-walk | 214,835 (214,834) | 0 |
+| hyrule-walk (Kokiri entrance) | 214,835 (214,834) | 0 |
 | Market (market-spin, save market-mid) | 353,835 (353,833) | 0 |
 
 (The calls not compared are those whose stiffness is not above zero, left to the translation as link's.) No call was
 declined. Cost (`HL_MATH_TIME=1`, the Market, one run a side, build `ph2a`): native 10,499 ticks a call (330,001 calls),
 translated 18,216 (335,616 calls): **0.58**. Validation with bendlink native beside every validated unit (tag `p2an`, and
-`p2av` for Kokiri with the save): the scenes ran to the end, no crash, game speed ratio 60.2 / 60.0 / 59.7 (castle-move,
-hyrule-walk, Market), 59.6 in Kokiri. Native by default.
+`p2av` for Kokiri with the save): the scenes ran to the end, no crash, game speed ratio 60.2 / 60.0 / 59.7 (castle-move and
+hyrule-walk at the Kokiri entrance, the Market), 59.6 in Kokiri. Native by default.
 
 ### 14.6 Local range constraints `0x81c7bd00` (unit `range`, stream PHYS2)
 
@@ -1258,19 +1267,47 @@ village-centre save):
 
 | scene | range calls (compared) | mismatches |
 |---|---:|---:|
-| castle-move | 171,280 (171,279) | 0 |
+| castle-move (Kokiri entrance) | 171,280 (171,279) | 0 |
 | kokiri-idle, save kokiri-village | 156,421 (156,420) | 0 |
-| hyrule-walk | 229,717 (229,716) | 0 |
+| hyrule-walk (Kokiri entrance) | 229,717 (229,716) | 0 |
 | Market (market-spin, save market-mid) | 241,867 (241,864) | 0 |
 
 (The calls not compared have no constraint in either array: the translation returns at once.) No call was declined.
 Cost (`HL_MATH_TIME=1`, the Market, one run a side): native 8,112 ticks a call (257,536 calls), translated 19,678
-(283,197 calls): **0.41**. Validation with range native beside every validated unit and bendlink (tag `p2cn`, the four
-scenes): no crash, game speed ratio 60.1 / 60.1 / 60.2 / 60.0. Native by default.
+(283,197 calls): **0.41**. Validation with range native beside every validated unit and bendlink (tag `p2cn`,
+castle-move and hyrule-walk at the Kokiri entrance, Kokiri and the Market with their saves): no crash, game speed ratio 60.1 / 60.1 / 60.2 / 60.0. Native by default.
 
 A note on the gate: the lifted text of `f_81c7bd00` in this build's lift hashes `f1d6033f419bd56d`, not what the frozen
 copy `gamemap/gen-snapshot` gives (`5f3942528236acda`); the first build (`ph2b`) was left ungated by
 `hl_gates.py` and the gate went in with the hash of the build's own lift (`ph2c`).
+
+### 14.7 Stretch link constraints `0x81c88940` (unit `stretch`, stream PHYS2)
+
+Link's frame of work again (14.2: the same arguments, stiffness test, Havok context, phive timer named "Stretch Link
+Constraints", entry from the function's frame 0x60 below the caller's stack pointer with x29 0x40 below it, the exit by a
+tail call), reached through a pointer only (`HL_ANSWER`). It does not read the particles' data (x1 +0x18).
+
+A constraint is 12 bytes: the particles' 16-bit indices a, b, the rest length at +4, a weight w at +8. Per constraint, in
+order: `d = b - a`, `L = (dx² + dy²) + dz²`, `i` the inverse length as link's, `len = L i`, `t = (w FMIN(rest - len, +0))
+k`, then `b = b + (d i) t` (b as read at the constraint's start). Only b moves, toward a, and only while the link is
+longer than its rest length (a constraint that never pushes).
+
+Native: `hl::math::stretch_apply`, link's blocks, undo log and exact fallback; the OS layer is link's driver
+(`run_linkset`, its table entry `stretch_kind`) with its declines and its check.
+
+Results (main PC, build `ph2d`, `HL_MATH_CHECK=1 HL_MATH_UNITS=stretch`, the four corrected scenes, full runs, the last
+report, each run's map confirmed):
+
+| scene | stretch calls (compared) | mismatches |
+|---|---:|---:|
+| castle-move, save kakariko-village (KakarikoVillage) | 173,619 (173,618) | 0 |
+| kokiri-idle, save kokiri-village (KokiriForest) | 150,819 (150,818) | 0 |
+| hyrule-walk, save hyrule-field (HyruleField) | 160,321 (160,320) | 0 |
+| Market (market-spin, save market-mid) | 338,208 (338,207) | 0 |
+
+No call was declined. Cost (`HL_MATH_TIME=1`, the Market, one run a side): native 5,565 ticks a call, translated 9,104:
+**0.61**. Validation with stretch native beside every validated unit, bendlink and range (tag `p2dn`, the four scenes):
+no crash, game speed ratio 60.2 / 60.2 / 60.2 / 59.6. Native by default.
 
 ## 15. What the native units save (measure, stream PHYS1)
 
@@ -1339,9 +1376,9 @@ Check (main PC, build `ph1h`, `HL_MATH_CHECK=1 HL_MATH_UNITS=sil,bend,link,cloth
 
 | scene | sil calls compared (motions on the block path) | bend compared | link compared | clothbox compared | mismatches |
 |---|---:|---:|---:|---:|---:|
-| castle-move | 7,727 (50,087 of 66,609) | 52,028 | 114,868 | 87,377 | 0 |
-| kokiri-idle | 14,084 (57,025 of 106,953) | 85,052 | 190,013 | 141,868 | 0 |
-| hyrule-walk | 13,463 (148,765 of 205,351) | 128,106 | 275,283 | 213,743 | 0 |
+| castle-move (Kokiri entrance) | 7,727 (50,087 of 66,609) | 52,028 | 114,868 | 87,377 | 0 |
+| kokiri-idle (Kokiri entrance) | 14,084 (57,025 of 106,953) | 85,052 | 190,013 | 141,868 | 0 |
+| hyrule-walk (Kokiri entrance) | 13,463 (148,765 of 205,351) | 128,106 | 275,283 | 213,743 | 0 |
 | Market | 12,266 (617,871 of 682,967) | 178,001 | 391,071 | 333,172 | 0 |
 
 Ticks a call (`HL_MATH_TIME=1`, build `ph1h`, the Market, one run a side), beside the scalar kernels' of `ph1g`:

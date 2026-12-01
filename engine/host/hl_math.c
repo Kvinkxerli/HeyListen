@@ -23,6 +23,8 @@
                          pointer: HL_ANSWER
      range   0x81c7bd00  one pass of Havok Cloth's local range constraints, particles moved in place, called directly:
                          HL_GATE (run_range)
+     stretch 0x81c88940  one pass of Havok Cloth's stretch link constraints (link's pattern), reached through a pointer:
+                         HL_ANSWER
      relxf   0x817036a0  the placement of one precise transform relative to another (narrow phase), called directly:
                          HL_GATE; its answer is 80 bytes
      sil     0x8182dc20  subIntegrateLastStep (u3's caller), called directly: HL_GATE; the whole function for the solver
@@ -163,14 +165,15 @@ static int relxf_inputs(const Ctx *c, Span *s) {
 }
 
 extern volatile int hl_gate_on_81c7bd00, hl_gate_on_81b38800, hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0;
-enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, UNITS };
+enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, STRETCH, UNITS };
 /* validated: HL_MATH_CHECK=1 over full runs of kokiri-idle, castle-move and hyrule-walk (PC 3050, 2026-11-13) compared
    0.95 M (u2), 27 M (affine), 2.0 M (u1), 1.9 M (sphere) calls with no mismatch (physics-loops.md section 8); u3 over
    the three scenes on the main PC (2026-11-14): 1.01 M calls compared, no mismatch; sil (the whole function, replayed)
    over castle-move, kokiri-idle, hyrule-walk and the Market on the main PC (2026-12-01): 53,714 calls compared, no mismatch; bend and link
    (Havok Cloth) over the same four: 431,246 and 946,047 calls compared, no mismatch;
    clothbox over the same four (build ph1g): 829,207 calls, no mismatch; bendlink (build ph2a, Kokiri with the village
-   save): no mismatch (physics-loops.md 14.5); range (build ph2c): no mismatch (14.6) */
+   save): no mismatch (physics-loops.md 14.5); range (build ph2c): no mismatch (14.6); stretch (build ph2d, the four corrected scenes): no mismatch
+   (14.7) */
 static Unit units[UNITS] = {
     [U2] = {.name = "u2", .guest = 0x81a040bcULL, .validated = 1, .native = u2_native, .out_at = u2_out,
             .inputs = u2_inputs},
@@ -200,6 +203,8 @@ static Unit units[UNITS] = {
     [BENDLINK] = {.name = "bendlink", .guest = 0x81c7d2e0ULL, .validated = 1},
     /* (Havok Cloth's local range constraints: in place, run_range) */
     [RANGE] = {.name = "range", .guest = 0x81c7bd00ULL, .validated = 1, .gate = &hl_gate_on_81c7bd00},
+    /* (Havok Cloth's stretch link constraints, reached through a pointer: run_stretch, the link pattern) */
+    [STRETCH] = {.name = "stretch", .guest = 0x81c88940ULL, .validated = 1},
 };
 
 /* ---- switches ---- */
@@ -1294,6 +1299,13 @@ static const LinkKind link_kind = {12, LINK_NAME_IN, LINK_NAME_IN + 0x1b, 0x60, 
 /* (0x81c7d2e0, "Bend Link Constraints": 20 bytes a constraint) */
 #define BENDLINK_NAME_IN 0x83d3247aULL
 static const LinkKind bendlink_kind = {20, BENDLINK_NAME_IN, BENDLINK_NAME_IN + 0x17, 0x60, 0x50, 0x81c7d440ULL, bendlink_pass};
+/* (0x81c88940, "Stretch Link Constraints": 12 bytes a constraint, no particle data: x1 +0x18 is not read) */
+#define STRETCH_NAME_IN 0x83d0bd7aULL
+static int stretch_pass(int32_t count, void *P, const void *data, const void *cons, float k, const hl_math_exact *ex) {
+    (void)data;
+    return hl_math_cloth_stretch(count, P, cons, k, ex);
+}
+static const LinkKind stretch_kind = {12, STRETCH_NAME_IN, STRETCH_NAME_IN + 0x1a, 0x60, 0x40, 0x81c88a98ULL, stretch_pass};
 static int run_linkset(Unit *u, Ctx *c, const LinkKind *K) {
     if (bypass) return 0;
     if (started != 1) start();
@@ -1326,7 +1338,8 @@ static int run_linkset(Unit *u, Ctx *c, const LinkKind *K) {
     }
     const uint64_t set = c->x[0], sim = c->x[1];
     const int32_t count = (int32_t)G32(set + 0x30);
-    const uint64_t cons = G64(set + 0x28), particles = G64(sim + 0x20), data = G64(G64(sim + 0x18) + 0x40);
+    const uint64_t cons = G64(set + 0x28), particles = G64(sim + 0x20);
+    const uint64_t data = K == &stretch_kind ? 0 : G64(G64(sim + 0x18) + 0x40);
     uint8_t *P = (uint8_t *)GP(particles);
     static _Thread_local uint8_t *snap, *mine;
     static _Thread_local size_t cap;
@@ -1411,6 +1424,7 @@ static int run_linkset(Unit *u, Ctx *c, const LinkKind *K) {
 }
 static int run_link(Unit *u, Ctx *c) { return run_linkset(u, c, &link_kind); }
 static int run_bendlink(Unit *u, Ctx *c) { return run_linkset(u, c, &bendlink_kind); }
+static int run_stretch(Unit *u, Ctx *c) { return run_linkset(u, c, &stretch_kind); }
 static int link_on(void) {
     start();
     return units[LINK].native_on || units[LINK].check_on || time_on;
@@ -1427,6 +1441,14 @@ static void bendlink_answer(Ctx *A64_NOESC c) {
     if (!timed(&units[BENDLINK], c, run_bendlink)) units[BENDLINK].translated(c);
 }
 HL_ANSWER(0x81c7d2e0ULL, bendlink_answer, bendlink_on, "one pass of a cloth's bend link constraints")
+static int stretch_on(void) {
+    start();
+    return units[STRETCH].native_on || units[STRETCH].check_on || time_on;
+}
+static void stretch_answer(Ctx *A64_NOESC c) {
+    if (!timed(&units[STRETCH], c, run_stretch)) units[STRETCH].translated(c);
+}
+HL_ANSWER(0x81c88940ULL, stretch_answer, stretch_on, "one pass of a cloth's stretch link constraints")
 
 /* ---- clothbox: 0x81b38800, a cloth's three particle boxes (physics-loops.md 14.3) ----
    Called directly. x0 the cloth object: +0x18 the simulation data (+0x40 the particles' data, +0xe8 a word a particle,

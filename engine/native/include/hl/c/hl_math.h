@@ -150,6 +150,9 @@ typedef struct {
 } hl_math_range;
 int hl_math_cloth_range(const hl_math_range *r, const hl_math_exact *ex);
 
+/* 0x81c88940's loop, one pass of a cloth's stretch link constraints (hl/math/Cloth.h), k the stiffness; returns as above */
+int hl_math_cloth_stretch(int32_t count, void *particles, const void *constraints, float k, const hl_math_exact *ex);
+
 /* The calling thread's reason the last declining kernel gave up (hl::math::Why: 0 none; see hl/math/Exact.h), cleared
    by the call; values gets the operation's operands and result (bits). */
 int hl_math_last_why(uint64_t values[3]);

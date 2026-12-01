@@ -1345,6 +1345,43 @@ void cloth_range() {
     }
 }
 
+void cloth_stretch() {
+    // five particles, five stretch links (one repeated, some slack), against the pass written out plainly
+    float P[20], Q[20];
+    uint8_t cons[60] = {};
+    for (int i = 0; i < 5; i++) {
+        P[4 * i] = 0.4f * i;
+        P[4 * i + 1] = (i & 1) ? 0.3f : -0.2f;
+        P[4 * i + 2] = 0.05f * i * i;
+        P[4 * i + 3] = std::numeric_limits<float>::quiet_NaN();
+    }
+    const uint16_t pairs[5][2] = {{0, 1}, {1, 2}, {2, 3}, {0, 4}, {1, 2}};
+    for (int n = 0; n < 5; n++) {
+        const float r[2] = {0.2f + 0.15f * n, 0.9f};
+        std::memcpy(cons + 12 * n, pairs[n], 4);
+        std::memcpy(cons + 12 * n + 4, r, 8);
+    }
+    std::memcpy(Q, P, sizeof P);
+    CHECK(hl_math_cloth_stretch(5, P, cons, 0.7f, nullptr) == 1);
+    auto f = [](const uint8_t* p, size_t off) { float v; std::memcpy(&v, p + off, 4); return v; };
+    for (int n = 0; n < 5; n++) {
+        const float* a = Q + 4 * pairs[n][0];
+        float* b = Q + 4 * pairs[n][1];
+        float d[3];
+        for (int l = 0; l < 3; l++) d[l] = b[l] - a[l];
+        const float l2 = (d[0] * d[0] + d[1] * d[1]) + d[2] * d[2];
+        const float r = math::f32(math::rsqrte_bits(math::bits(l2)));
+        const float inv = r * (float)((3.0 - (double)l2 * (double)(r * r)) / 2.0);
+        const float t = (f(cons, 12 * n + 8) * math::fmin(f(cons, 12 * n + 4) - l2 * inv, 0.0f)) * 0.7f;
+        for (int l = 0; l < 3; l++) b[l] = b[l] + (d[l] * inv) * t;
+    }
+    for (int i = 0; i < 5; i++) CHECK(std::memcmp(P + 4 * i, Q + 4 * i, 12) == 0 && P[4 * i + 3] != P[4 * i + 3]);
+    // an infinity: declined, every particle put back
+    P[4 * 2] = std::numeric_limits<float>::infinity();
+    std::memcpy(Q, P, sizeof P);
+    CHECK(hl_math_cloth_stretch(5, P, cons, 0.7f, nullptr) == 0 && std::memcmp(P, Q, sizeof P) == 0);
+}
+
 void cloth_box() {
     // five particles: weights 0 / non-zero, words 0 / set / sign bit; a quiet NaN in some fourth lanes
     float P[20], Q[20];
@@ -1576,6 +1613,7 @@ int main() {
     cloth_bend();
     cloth_link();
     cloth_bendlink();
+    cloth_stretch();
     cloth_range();
     cloth_box();
     vector_blocks();

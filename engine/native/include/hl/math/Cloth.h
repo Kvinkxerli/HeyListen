@@ -81,6 +81,18 @@ struct RangeArgs {
 };
 bool range_apply(const RangeArgs& a);
 
+// 0x81c88940's loop: one pass of the stretch link constraints (12 bytes each: the particles' 16-bit indices a, b, the rest
+// length at +4, a weight at +8), in order: only b moves, toward a, and only when the link is longer than its rest length;
+// particles as above, k the stiffness. Declines as bend_apply.
+struct StretchArgs {
+    int32_t count;
+    float* particles;
+    const uint8_t* constraints;
+    float k;
+    const ExactHost* slow = nullptr;
+};
+bool stretch_apply(const StretchArgs& a);
+
 // 0x81b38800's loop: the boxes of a cloth's particles. p, q: the particles' positions and previous positions (float4);
 // words: a 32-bit word a particle (0: the particle counts for the second and third boxes only with a non-zero weight;
 // the sign bit: it counts for the third box too); data: the weights as above; big: the starting bound; r: the radius the

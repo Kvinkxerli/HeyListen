@@ -204,6 +204,27 @@ bool range_vec(Block& b, const RangeArgs& a) {
     return b.ok();
 }
 
+bool stretch_vec(Block& b, const StretchArgs& a) {
+    float* P = a.particles;
+    const F4 k = splat(a.k), zero = _mm_setzero_ps();
+    for (int32_t n = 0; n < a.count; n++) {
+        const uint8_t* rec = a.constraints + 12 * (size_t)n;
+        uint16_t ix[2];
+        std::memcpy(ix, rec, 4);
+        const F4 pb = load4(P + 4 * (size_t)ix[1]), pa = load4(P + 4 * (size_t)ix[0]);
+        const F4 d = b.sub(pb, pa);
+        const F4 sq = b.mul(d, d, kL3);
+        const F4 l2 = b.add(b.add(bcast<0>(sq), bcast<1>(sq), kL1), bcast<2>(sq), kL1);
+        const F4 inv = vinv_sqrt(b, l2);
+        const F4 len = b.mul(l2, inv, kL1);
+        const F4 t0 = b.min(b.sub(splat(field(rec, 4)), len, kL1), zero, kL1);
+        const F4 dn0 = b.mul(d, inv);
+        const F4 t = bcast<0>(b.mul(b.mul(splat(field(rec, 8)), t0, kL1), k, kL1));
+        vstore(P, ix[1], b.add(pb, b.mul(dn0, t)));
+    }
+    return b.ok();
+}
+
 bool box_vec(Block& b, const ClothBoxArgs& a, float out[6][4]) {
     const F4 big = load4(a.big), neg = _mm_xor_ps(big, _mm_set1_ps(-0.0f));
     F4 bx[6] = {big, neg, big, neg, big, neg};
@@ -444,6 +465,32 @@ template <class G> bool range_pass(G& g, const RangeArgs& a) {
     return g.ok;
 }
 
+// 0x81c88940's loop: one pass of the stretch link constraints (12 bytes each), in order; only the second particle moves,
+// and only when the link is longer than its rest length
+template <class G> bool stretch_pass(G& g, const StretchArgs& a) {
+    float* P = a.particles;
+    const float k = g.in(a.k);
+    for (int32_t n = 0; n < a.count && g.ok; n++) {
+        const uint8_t* rec = a.constraints + 12 * (size_t)n;
+        uint16_t ix[2];
+        std::memcpy(ix, rec, 4);
+        const uint32_t ia = ix[0], ib = ix[1];
+        const V4 pb = load(P, ib), pa = load(P, ia);
+        float d[4];
+        for (int l = 0; l < 4; l++) d[l] = g.sub(g.in(pb.v[l]), g.in(pa.v[l]));
+        const float l2 = g.add(g.add(g.mul(d[0], d[0]), g.mul(d[1], d[1])), g.mul(d[2], d[2]));
+        const float inv = inv_sqrt(g, l2);
+        const float len = g.mul(l2, inv);
+        const float t = g.mul(g.mul(g.in(field(rec, 8)), g.min(g.sub(g.in(field(rec, 4)), len), 0.0f)), k);
+        V4 x;
+        for (int l = 0; l < 4; l++) x.v[l] = g.add(pb.v[l], g.mul(g.mul(d[l], inv), t));
+        if (!g.ok) break;
+        undo_log.push_back({ib, pb});
+        std::memcpy(P + 4 * (size_t)ib, x.v, 16);
+    }
+    return g.ok;
+}
+
 }   // namespace
 
 namespace {
@@ -510,6 +557,11 @@ bool bendlink_apply(const BendLinkArgs& a) {
 
 bool range_apply(const RangeArgs& a) {
     return run_pass(a.particles, a.slow, [&](Block& b) { return range_vec(b, a); }, [&](auto& g) { return range_pass(g, a); });
+}
+
+bool stretch_apply(const StretchArgs& a) {
+    return run_pass(a.particles, a.slow, [&](Block& b) { return stretch_vec(b, a); },
+                    [&](auto& g) { return stretch_pass(g, a); });
 }
 
 }   // namespace hl::math

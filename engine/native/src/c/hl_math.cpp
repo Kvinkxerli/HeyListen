@@ -364,6 +364,18 @@ extern "C" int hl_math_cloth_range(const hl_math_range* r, const hl_math_exact* 
     return math::range_apply(a) ? 1 : 0;
 }
 
+extern "C" int hl_math_cloth_stretch(int32_t count, void* particles, const void* constraints, float k,
+                                     const hl_math_exact* ex) {
+    math::StretchArgs a;
+    a.count = count;
+    a.particles = static_cast<float*>(particles);
+    a.constraints = static_cast<const uint8_t*>(constraints);
+    a.k = k;
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    a.slow = ex ? &host : nullptr;
+    return math::stretch_apply(a) ? 1 : 0;
+}
+
 extern "C" int hl_math_last_why(uint64_t values[3]) {
     const int w = (int)math::last_why;
     math::last_why = math::Why::none;
