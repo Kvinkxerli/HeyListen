@@ -17,10 +17,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
+#include <string>
 #include <thread>
 
 namespace mkwvk {
 extern int64_t presents_now;
+void logf(const char* fmt, ...);
 
 namespace {
 
@@ -57,10 +60,29 @@ int unwind(HANDLE h, DWORD64* out) {
     return n;
 }
 
-void dump(const char* path) {
+
+std::string frame_text(DWORD64 pc) {
+    HMODULE m = nullptr;
+    char mod[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)pc, &m) && m) {
+        char full[MAX_PATH];
+        if (GetModuleFileNameA(m, full, sizeof full)) {
+            const char* b = full;
+            for (const char* q = full; *q; q++)
+                if (*q == '\\' || *q == '/') b = q + 1;
+            snprintf(mod, sizeof mod, "%s", b);
+        }
+    }
+    char out[MAX_PATH + 32];
+    snprintf(out, sizeof out, "%s+%#llx", mod, (unsigned long long)(m ? pc - (DWORD64)m : pc));
+    return out;
+}
+
+std::mutex stacks_mu;   // (the table is shared by the hang watch and the order thread watch)
+int collect() {
     const DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap == INVALID_HANDLE_VALUE) return;
+    if (snap == INVALID_HANDLE_VALUE) return 0;
     int count = 0;
     THREADENTRY32 te{sizeof te};
     for (BOOL ok = Thread32First(snap, &te); ok && count < kMaxThreads; ok = Thread32Next(snap, &te)) {
@@ -77,6 +99,12 @@ void dump(const char* path) {
         count++;
     }
     CloseHandle(snap);
+    return count;
+}
+
+void dump(const char* path) {
+    std::lock_guard lk(stacks_mu);
+    const int count = collect();
     // (all running again: now the names, the modules and the file)
     using GetDesc = HRESULT(WINAPI*)(HANDLE, PWSTR*);
     const GetDesc get_desc = (GetDesc)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetThreadDescription");
@@ -119,6 +147,34 @@ void dump(const char* path) {
 
 }  // namespace
 
+/// (HANG3) every thread's stack into the log, one line a thread (module+offset, innermost first; hookshot.map turns them into
+/// functions): the order thread's stall watch calls it when the order thread stays in one job (vk_replay.cpp, ot_watch), so a report's
+/// log alone names the wait a thread is in, whatever it is (a driver call, a lock, a join)
+void hang_stacks_to_log(const char* why) {
+    std::lock_guard lk(stacks_mu);
+    const int count = collect();
+    using GetDesc = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+    const GetDesc get_desc = (GetDesc)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetThreadDescription");
+    logf("vk: stall stacks (%s): %d threads, %lld presents", why, count, (long long)presents_now);
+    for (int i = 0; i < count; i++) {
+        const ThreadStack& s = stacks[i];
+        if (s.frames <= 0) continue;
+        char name[128] = "";
+        if (get_desc)
+            if (HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, s.id)) {
+                PWSTR w = nullptr;
+                if (SUCCEEDED(get_desc(h, &w)) && w) {
+                    WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof name, nullptr, nullptr);
+                    LocalFree(w);
+                }
+                CloseHandle(h);
+            }
+        std::string line;
+        for (int k = 0; k < s.frames && k < 16; k++) line += " " + frame_text(s.pc[k]);
+        logf("vk: stall stack: thread %lu \"%s\":%s", (unsigned long)s.id, name, line.c_str());
+    }
+}
+
 /// (vk_replay.cpp, at the first present) starts the watchdog when RX_VK_HANG_DUMP names a file
 void hang_watch_start() {
     static std::atomic<bool> started{false};
@@ -143,5 +199,6 @@ void hang_watch_start() {
 #else
 namespace mkwvk {
 void hang_watch_start() {}   // (linux: no hang dump)
+void hang_stacks_to_log(const char*) {}
 }  // namespace mkwvk
 #endif

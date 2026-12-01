@@ -294,6 +294,7 @@ struct OccSlot {   // (the draw's serial for draw()'s query; mode 6: a query onl
     ~OccSlot() { occ_draw_slot = -1, occ_gate_draw = -1; }
 };
 void hang_watch_start();   // (EvilOOT, vk_hangdump.cpp: RX_VK_HANG_DUMP)
+void hang_stacks_to_log(const char* why);   // (HANG3, vk_hangdump.cpp: every thread's stack into the log)
 struct CondNote { int64_t present; uint64_t addr, x, y; int mode; bool on; };   // (the last render conditions, for a dark frame)
 CondNote cond_ring[1 << 15];
 uint32_t cond_ring_at = 0;
@@ -7843,6 +7844,15 @@ int64_t t_n = 0, t_lates = 0, t_hold_sum = 0, t_hold_hist[81], t_wake_hist[101],
 int64_t t_slewed = 0, t_shortest = INT64_MAX, t_full = 0, t_blocked = 0, t_block_ns = 0;
 int64_t t_ring[64];
 int t_ring_n = 0, t_ring_at = 0;
+// (HANG3) where the pacer thread is, for the order thread's stall watch: 1 idle (waits for a frame), 2 sleeping or spinning to its slot,
+// 3 waiting for dev.present_mu, 4 inside vkQueuePresentKHR (dev.present_mu held), and since when; and since when the hand-over (the
+// order thread's present job) waits for room in the queue (0: not)
+std::atomic<int> t_phase{0};
+std::atomic<int64_t> t_phase_since{0}, t_push_wait_since{0};
+void set_phase(int p) {
+    t_phase_since.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    t_phase.store(p, std::memory_order_release);
+}
 /// the high-resolution timer to 1.5 ms before `want`, then a spin to it
 void spin_until_ns(int64_t want) {
     if (want - now_ns() > 1500000) sleep_until_ns(want - 1500000);
@@ -7872,9 +7882,11 @@ void thread_main() {
         PJob j;
         {
             std::unique_lock lk(t_mu);
+            set_phase(1);
             t_cv.wait(lk, [] { return !t_q.empty(); });
             j = t_q.front();
         }
+        set_phase(2);
         // (mode 4: the slot was given at the hand-over and the wake is to the slot itself; mode 3: this thread's own line)
         present_pace_rule::Hold h;
         if (j.pass) h = {};   // (the line stopped: as it comes)
@@ -7887,8 +7899,10 @@ void thread_main() {
         if (h.late) t_lates++;
         VkResult r = VK_SUCCESS;
         int64_t shown = 0;
+        set_phase(3);
         {
             std::lock_guard qk(dev.present_mu);
+            set_phase(4);
             if (j.sc == dev.swapchain && dev.swapchain) {
                 VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
                 pi.waitSemaphoreCount = 1;
@@ -7985,7 +7999,9 @@ VkResult pace_thread_push(VkSwapchainKHR sc, uint32_t index) {
         if (!t_q.empty()) t_full++;   // (a frame still waiting: the pacer holding long, saturation)
         if (present_pace_rule::must_wait_for_room((int)t_q.size())) {   // (the game two frames ahead: it waits for room, a period at most)
             const int64_t t0 = now_ns();
+            t_push_wait_since.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
             t_cv.wait(lk, [] { return !present_pace_rule::must_wait_for_room((int)t_q.size()); });
+            t_push_wait_since.store(0, std::memory_order_relaxed);
             t_blocked++, t_block_ns += now_ns() - t0;
         }
         const int64_t now = now_ns(), period = period_now();
@@ -8031,6 +8047,27 @@ void pace_thread_drain() {
     if (mode() < 3) return;
     std::unique_lock lk(t_mu);
     t_cv.wait(lk, [] { return t_q.empty(); });
+}
+
+/// (HANG3) the pacer thread's state for the order thread's stall watch: its phase and how long, the frames waiting in its queue, and
+/// whether a hand-over waits for room (HL_PRESENT_PACE=3, 4)
+std::string pace_state_text() {
+    using namespace pace;
+    static const char* const kPhase[] = {"not started", "idle", "waiting for its slot", "waiting for the queue's lock (dev.present_mu)",
+                                         "inside vkQueuePresentKHR (dev.present_mu held)"};
+    const int ph = t_phase.load(std::memory_order_acquire);
+    const int64_t now = std::chrono::steady_clock::now().time_since_epoch().count();
+    char b[300];
+    size_t qn = 0;
+    {
+        std::unique_lock lk(t_mu, std::try_to_lock);
+        qn = lk.owns_lock() ? t_q.size() : (size_t)-1;
+    }
+    const int64_t pw = t_push_wait_since.load(std::memory_order_relaxed);
+    snprintf(b, sizeof b, "pacer mode %d: %s %.1f s, %lld frames queued, hand-over %s", mode(), kPhase[ph >= 0 && ph <= 4 ? ph : 0],
+             ph ? (now - t_phase_since.load(std::memory_order_relaxed)) / 1e9 : 0.0, (long long)(qn == (size_t)-1 ? -1 : (long long)qn),
+             pw ? "waiting for room" : "not waiting");
+    return b;
 }
 
 uint64_t present_value = 0;   // (the present job's value, handed out as it came; 0: the next one)
@@ -9902,7 +9939,7 @@ void ot_watch() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk order watch");
     uint64_t last_done = 0;
     int64_t last_move = ot_now(), last_log = 0;
-    int logged = 0;
+    int logged = 0, stack_dumps = 0;
     for (;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         const uint64_t done = ot_seq_done.load(std::memory_order_acquire);
@@ -9918,6 +9955,10 @@ void ot_watch() {
         const bool no_present = lp && now - lp > 5000000000ll;   // (the game handed no present over for 5 s: stuck before the renderer, or in it)
         if (done != last_done || done >= pushed) last_done = done, last_move = now;
         const bool stalled = now - last_move >= 3000000000ll;
+        if (stalled && timeline_order::stall_stacks_due(now - last_move, stack_dumps)) {   // (HANG3: every thread's stack, twice at most)
+            stack_dumps++;
+            hang_stacks_to_log(stack_dumps == 1 ? "the order thread's done mark stopped 3 s" : "still stopped after 30 s");
+        }
         if ((!stalled && !no_present) || now - last_log < 10000000000ll || logged >= 40) continue;
         last_log = now, logged++;
         std::string where;
@@ -9943,6 +9984,9 @@ void ot_watch() {
         }
         logf("vk: order thread watch: wait net: %lld slices ended unserved, %lld catches; value waiters:%s", (long long)st_net_slices.load(), (long long)st_net_catches.load(),
              waiters_s.empty() ? " none" : waiters_s.c_str());
+        logf("vk: order thread watch (HANG3): %s; dev.present_mu try-lock %s; present job's held value %llu", pace_state_text().c_str(),
+             [] { std::unique_lock l(dev.present_mu, std::try_to_lock); return l.owns_lock() ? "free" : "held by another thread"; }(),
+             (unsigned long long)ot_held_present.load());
         logf("vk: order thread watch: %s; done mark still %.1f s: job %llu not done (%llu handed over, %zu queued; on job kind %d value %llu, -2: a held present), "
              "presents handed over and not shown %d, threads waiting for it %d, its done value %llu, holding %d, stopped queues %d; where:%s",
              no_present ? "no present handed over for 5 s or more" : "its done mark stopped", (now - last_move) / 1e9, (unsigned long long)(done + 1), (unsigned long long)pushed, queued, ot_cur_kind.load(),

@@ -47,4 +47,11 @@ inline bool wait_net_catches(const NetState& n, uint64_t v) {
     return n.done_max >= v;
 }
 
+/// (HANG3) The order thread's stall watch writes every thread's stack into the log (hang_stacks_to_log) twice at most in a run: when the
+/// stall has lasted 3 s (the watch's first line) and once more when it has lasted 30 s, so a stall that recovers (4 s in the report's
+/// first one) and one that does not both leave their stacks, with no flood
+inline bool stall_stacks_due(int64_t stalled_ns, int dumps_done) {
+    return (dumps_done == 0 && stalled_ns >= 3000000000ll) || (dumps_done == 1 && stalled_ns >= 30000000000ll);
+}
+
 }   // namespace timeline_order

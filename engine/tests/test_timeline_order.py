@@ -136,6 +136,14 @@ def main():
     need("const bool behind_held = held && c->late_value >= held && c->late_value > vk_timeline_signal_sent();" in tk
          and "if (behind_held) done = false;" in tk and "!behind_held;" in tk,
          "a take waits for a late value behind a held present (no wait can reach it before the present)")
+    # (HANG3) the order thread's stall watch writes every thread's stack and the pacer's state into the log
+    w = function(rp, "void ot_watch() {")
+    need("timeline_order::stall_stacks_due(now - last_move, stack_dumps)" in w and "hang_stacks_to_log(" in w,
+         "the stall watch does not write the threads' stacks")
+    need("pace_state_text()" in w and "dev.present_mu try-lock" in w, "the stall watch does not say the pacer's state and the queue lock")
+    tm = function(rp, "void thread_main() {")
+    need(tm.index("set_phase(3);") < tm.index("std::lock_guard qk(dev.present_mu);") < tm.index("set_phase(4);") < tm.index("vkQueuePresentKHR"),
+         "the pacer's phases are not set around its lock and its present")
     print("PASS the wiring")
 
 
