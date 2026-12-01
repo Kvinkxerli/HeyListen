@@ -10,7 +10,7 @@ python -I engine/scripts/list_switches.py
 
 and commit both files. A test (`engine/tests/test_switches_documented.py`) fails when a switch read in the source is missing here or the data file is out of date.
 
-1651 switches: 56 players may be told to use, 410 diagnostic, 1185 developer-only; 1431 have a real explanation and 220 are marked `undocumented`.
+1652 switches: 56 players may be told to use, 410 diagnostic, 1186 developer-only; 1432 have a real explanation and 220 are marked `undocumented`.
 
 ## How to set a switch
 
@@ -70,7 +70,7 @@ The entries below say what each one does, its values and default, and when it is
 | [Audio](#audio) | 15 | 5 | 10 | 0 |
 | [Input and controllers](#input-and-controllers) | 14 | 1 | 13 | 0 |
 | [Native engine (`HL_*`)](#native-engine-hl_) | 156 | 1 | 44 | 111 |
-| [Host and OS (`HOS_*` and the system's variables)](#host-and-os-hos_-and-the-systems-variables) | 143 | 10 | 0 | 133 |
+| [Host and OS (`HOS_*` and the system's variables)](#host-and-os-hos_-and-the-systems-variables) | 144 | 10 | 0 | 134 |
 | [Telemetry and crash reports](#telemetry-and-crash-reports) | 12 | 0 | 12 | 0 |
 | [Diagnostics and logging](#diagnostics-and-logging) | 317 | 0 | 317 | 0 |
 | [Build and lift time (`A64_*`, `RX_*` and `HOOKSHOT_*` the builder reads)](#build-and-lift-time-a64_-rx_-and-hookshot_-the-builder-reads) | 100 | 0 | 0 | 100 |
@@ -543,7 +543,7 @@ Over the options file: the output resolution (0 2048x1152, 1 2560x1440, 2 3840x2
 
 **When a player would use it:** An ultrawide monitor: `HOS_ASPECT=2.3889` gives the wider 21:9 picture for one run.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hos_main.c:2346`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hos_main.c:2354`.
 
 #### `HOS_DPI_UNAWARE` - player
 
@@ -563,7 +563,7 @@ undocumented: host/display.c:113 (in `dpi_aware_thread()`) reads it as an on/off
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hos_main.c:2370`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hos_main.c:2378`.
 
 #### `HOS_FS_OVERLAY` - developer
 
@@ -573,7 +573,7 @@ HOS_FS_OVERLAY=<folder> (a test): a file of the game's data found there is read 
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/nn_fs.c:369`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/nn_fs.c:390`.
 
 #### `HOS_FULLSCREEN` - developer
 
@@ -10933,7 +10933,7 @@ HL_WRAP_TEST=1 (off by default): the function-wrap proof. Wraps f_800219e0, a ge
 
 ## Host and OS (`HOS_*` and the system's variables)
 
-143 switches of the Horizon OS layer, the window and the system.
+144 switches of the Horizon OS layer, the window and the system.
 
 ### Frame rate and timing
 
@@ -11753,7 +11753,17 @@ HOS_FS_DELAY_MS=<ms>[,<after s>] (experiment): slower reads.
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/nn_fs.c:404`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/nn_fs.c:427`.
+
+#### `HOS_FS_HIDE` - developer
+
+A file of System/ the game asked for and the files do not hold is now told in the log (the first 16): the game's own boot opens none that is missing. HOS_FS_HIDE=<text> (a test): a read open of a game file whose path holds the text finds nothing, as if the folder lacked it. HOS_FS_HIDE=System/AddressTable takes the address table out.
+
+**Values:** text (`1` named). **Default:** unset.
+
+**When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
+
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/nn_fs.c:345`.
 
 #### `HOS_GAME_INTERVAL` - developer
 
@@ -11943,7 +11953,7 @@ HOS_NO_HANDOFF=1: the old way (any thread may take a mutex a signal's waiter is 
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/nn_fs.c:354`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/nn_fs.c:375`.
 
 #### `HOS_NO_MUTEX_IX` - developer
 
@@ -12193,7 +12203,7 @@ A region the game frees (`FreeAddressRegion`) keeps its mapped pages in the used
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hos_main.c:2183`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hos_main.c:2191`.
 
 #### `HOS_SCAN_DT` - developer
 
@@ -12213,7 +12223,7 @@ HOS_SCAN_DT=<file prefix> (diagnostic): writes every float in guest memory betwe
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hos_main.c:2369`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hos_main.c:2377`.
 
 #### `HOS_TEXT_SPEED` - player
 
@@ -12537,7 +12547,7 @@ Files --------------------------------------------------------------------------
 
 **When a player would use it:** For a bug report or a measurement: set it only when a maintainer asks, and keep the log, dump or numbers it writes.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/nn_fs.c:432`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/nn_fs.c:455`.
 
 #### `HOS_JOB_ORDER_LOG` - diagnostic
 
@@ -12611,13 +12621,13 @@ HOS_MUTEX_TRACE=<ms> (diagnostic): waits longer than that are logged with the th
 
 #### `HOS_NEW_NULL_LOG` - diagnostic
 
-A heap of the sead class here has +0x20 its name, +0x28 its memory, +0x30 its size, +0x38 its parent, vtable +0x80 its free size (hl_heap_retry.c). HOS_NEW_NULL_LOG=0: nothing told.
+(CRASH2, #55) Each module heap that was made, once, in the log: its name and size, and what its parent has left. The "Title and intro" crashes of v0.4.1 to v0.4.4 end in a module whose heap was not made, or a resource load that found no room, and the report's log said nothing of the sizes the game had at the start; with these lines a report shows the budget (the first 40 heaps of a boot, about twenty in all). HOS_NEW_NULL_LOG=0: nothing told.
 
 **Values:** on or off (0, false, off, no and empty are off); the description names `0`. **Default:** off (unset).
 
 **When a player would use it:** For a bug report or a measurement: set it only when a maintainer asks, and keep the log, dump or numbers it writes.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_alloc_null.c:95` and 1 more place.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_alloc_null.c:95` and 2 more places.
 
 #### `HOS_NVN_CHMASK_LOG` - diagnostic
 
@@ -12837,7 +12847,7 @@ Every Horizon call logged, as `--trace` does.
 
 **When a player would use it:** For a bug report or a measurement: set it only when a maintainer asks, and keep the log, dump or numbers it writes.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hos_main.c:2300`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hos_main.c:2308`.
 
 #### `HOS_VCORE_LOG` - diagnostic
 
@@ -15493,7 +15503,7 @@ undocumented: host/nvn_native.c:1220 (in `held_init()`) reads it as an on/off sw
 
 **When a player would use it:** For a bug report or a measurement: set it only when a maintainer asks, and keep the log, dump or numbers it writes.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hos_main.c:2093`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hos_main.c:2101`.
 
 #### `RX_CHECK_ATTRS` - diagnostic
 

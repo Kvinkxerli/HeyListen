@@ -142,6 +142,25 @@ static void mheap_tell(Ctx *c, const char *what) {
     }
     hos_log("%s", line);
 }
+/* (CRASH2, #55) Each module heap that was made, once, in the log: its name and size, and what its parent has left. The "Title
+   and intro" crashes of v0.4.1 to v0.4.4 end in a module whose heap was not made, or a resource load that found no room, and the
+   report's log said nothing of the sizes the game had at the start; with these lines a report shows the budget (the first 40 heaps
+   of a boot, about twenty in all). HOS_NEW_NULL_LOG=0: nothing told */
+static void mheap_made(Ctx *c) {
+    static volatile long told;
+    static int off = -1;
+    if (off < 0) off = getenv("HOS_NEW_NULL_LOG") && atoi(getenv("HOS_NEW_NULL_LOG")) == 0;
+    if (off || __atomic_fetch_add(&told, 1, __ATOMIC_RELAXED) >= 40) return;
+    const uint64_t heap = c->x[0];
+    char nm[48];
+    guest_string(c, mh.name, nm, sizeof nm);
+    const uint64_t left = free_size(c, mh.parent);
+    char fr[32];
+    if (left == ~0ULL) snprintf(fr, sizeof fr, "?");
+    else snprintf(fr, sizeof fr, "%llu", (unsigned long long)(left >> 10));
+    c->x[0] = heap;   /* (free_size keeps the registers; the heap is what the game goes on with) */
+    hos_log("boot: module heap \"%s\": %llu KB made; its parent has %s KB left", nm, (unsigned long long)(mh.size >> 10), fr);
+}
 /* before the module's size is tested: x0 the size the heap definition gives it (0: the module has no heap of its own, as most), the name
    at sp + 8, the parent in x23 */
 void hl_oot_mheap_pre(Ctx *c) {
@@ -152,4 +171,5 @@ void hl_oot_mheap_pre(Ctx *c) {
 /* after the call that makes it: x0 the heap, 0 when the parent had no room */
 void hl_oot_mheap_post(Ctx *c) {
     if (!c->x[0] && mh.size) mheap_tell(c, "the parent had no room for the size asked");
+    else if (c->x[0] && mh.size) mheap_made(c);
 }

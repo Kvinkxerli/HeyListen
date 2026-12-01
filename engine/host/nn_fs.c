@@ -330,6 +330,27 @@ static int fs_trace(void) {
     if (on < 0) on = getenv("HOS_FS_TRACE") != NULL;
     return on;
 }
+/* (HeyListen, CRASH2, #55: the "Title and intro" crashes of v0.4.1 to v0.4.4 on RX 580, RTX 3050 / 4060 Ti / 5070, RX 9070...)
+   The game's boot reads its configuration from the System/ folder of its files (the module heap sizes, the address table, the
+   region and language masks, the rom config). A folder from another version of the game, or an incomplete one, leaves the game
+   with no sizes or the wrong ones, and the boot goes on until a module finds no heap, or a resource load finds no room: a crash a
+   few seconds later whose log says nothing of the files. A run with the address table replaced by 300 random bytes, or the heap
+   sizes (HOS_ROMFS_CHECK's file), ends in the same guest crashes as those reports. A file of System/ the game asked for and the
+   files do not hold is now told in the log (the first 16): the game's own boot opens none that is missing.
+   HOS_FS_HIDE=<text> (a test): a read open of a game file whose path holds the text finds nothing, as if the folder lacked it.
+   HOS_FS_HIDE=System/AddressTable takes the address table out. */
+static int fs_hidden(const char *g, int want_write) {
+    static const char *hide;
+    static int read;
+    if (!read) { hide = getenv("HOS_FS_HIDE"); if (hide && !*hide) hide = NULL; read = 1; }
+    return hide && !want_write && strstr(g, hide) != NULL;
+}
+static void fs_told_missing(const char *g, int want_write) {
+    static volatile int told;
+    if (want_write || !strstr(g, ":/System/") || __atomic_add_fetch(&told, 1, __ATOMIC_RELAXED) > 16) return;
+    hos_log("fs: the game asked for %s and the game's files do not hold it: a game folder from another version of the game, or "
+            "an incomplete one, crashes the boot a few seconds on", g);
+}
 /* OpenFile(FileHandle*, char const* path, int mode): mode bit 0 read, bit 1 write, bit 2 append */
 HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     char path[HOS_FS_PATH];
@@ -378,12 +399,14 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
         }
     }
     const int64_t fs0 = hos_now_ns();
-    HANDLE h = CreateFileA(path, GENERIC_READ | (want_write ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE,
+    HANDLE h = fs_hidden(g, want_write) ? INVALID_HANDLE_VALUE
+             : CreateFileA(path, GENERIC_READ | (want_write ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE,
                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     hos_wn_add(HOS_WN_FILE, hos_now_ns() - fs0);
     if (away) hos_vcore_back();
     if (h == INVALID_HANDLE_VALUE) {
         if (hos_trace || fs_trace()) hos_log("fs: OpenFile(%s): not found", g);
+        else fs_told_missing(g, want_write);
         RET(R_PATH_NOT_FOUND);
         return;
     }

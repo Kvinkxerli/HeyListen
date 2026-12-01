@@ -6,7 +6,8 @@ The game sizes the heap of each module from System/HeapSize/Product.Nin_Ounce_NV
 module has no heap and the game wrote through a null pointer ("exception 0xc0000005 (write 0x100000000000, guest 0)" in the
 guest's memset, since v0.4.1, on several PCs). romfs_boot_file_present and romfs_notice are cut into a fixture with
 GetFileAttributesA, hos_log and MessageBoxA as spies: the file there (compressed or plain) lets the game start, absent or empty
-it does not (a log line and one message), HOS_ROMFS_CHECK=0 and HOS_HEADLESS keep their meaning. The source is checked for the
+it does not (a log line and one message; nor does one that is not a game file: CRASH2 measured random bytes in the file's
+name crashing the boot at the same place as no file), HOS_ROMFS_CHECK=0 and HOS_HEADLESS keep their meaning. The source is checked for the
 call at boot.
 
     python -I -B tests/test_romfs_boot_notice.py [--cc gcc]
@@ -115,9 +116,15 @@ def main():
         heap.mkdir(parents=True)
         zs.write_bytes(b"")
         run("empty file", str(romfs), 0, 0, 1)
+        zs.write_bytes(bytes(range(7, 200)))
+        run("garbage in the .zs name", str(romfs), 0, 0, 1)
+        zs.write_bytes(b"(\xb5/")
+        run("cut before the magic's end", str(romfs), 0, 0, 1)
         zs.write_bytes(b"(\xb5/\xfd")
         run("compressed file there", str(romfs), 0, 1, 0)
         zs.unlink()
+        plain.write_bytes(b"\x00\x01\x02\x03")
+        run("garbage in the plain name", str(romfs), 0, 0, 1)
         plain.write_bytes(b"YB")
         run("plain file there", str(romfs), 0, 1, 0)
     print("PASS: a romfs folder without the heap-size file is refused with a message; HOS_ROMFS_CHECK=0 and HOS_HEADLESS keep their meaning")

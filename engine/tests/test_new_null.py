@@ -122,13 +122,13 @@ int main(int argc, char **argv) {
     hl_oot_mheap_post(&c);
     CHECK(logs == 1 && strstr(last, "\"Graphics\", the parent had no room for the size asked (950272 KB), parent heap 0x80010100 \"Modules\"") &&
           strstr(last, "its parent heap 0x80010200 \"Root\""));
-    c.x[0] = 0x80090000ull;   /* (a heap that was made: nothing told) */
+    c.x[0] = 0x80090000ull;   /* (a heap that was made: one line of the boot's budget, its name, size and what the parent has left) */
     hl_oot_mheap_post(&c);
-    CHECK(logs == 1);
+    CHECK(logs == 2 && strstr(last, "boot: module heap \"Graphics\": 950272 KB made; its parent has") && c.x[0] == 0x80090000ull);
     c.x[0] = 0;   /* (no size for the module: it has no heap of its own, as most: not told) */
     hl_oot_mheap_pre(&c);
     hl_oot_mheap_post(&c);
-    CHECK(logs == 1);
+    CHECK(logs == 2);
     puts("PASS: a null from the allocator: the heap, its parents, the size, the caller; the first twelve, then every 256th");
     return 0;
 }

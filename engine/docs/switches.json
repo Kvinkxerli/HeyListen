@@ -2,7 +2,7 @@
  "schema": 1,
  "generated_by": "engine/scripts/list_switches.py",
  "scope": "C, C++ and headers under engine/ (engine/tests and vendored trees other than a64-kit excluded) and the Python the builder, the lifter and the scripts run: getenv, std::getenv, _wgetenv, the code's own env helpers and table-driven reads, and os.environ.",
- "count": 1651,
+ "count": 1652,
  "switches": [
   {
    "name": "A64_",
@@ -5687,7 +5687,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2346
+     "line": 2354
     }
    ],
    "default": "unset",
@@ -6350,7 +6350,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 2175
+     "line": 2183
     }
    ],
    "default": "off (unset)",
@@ -6455,7 +6455,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2370
+     "line": 2378
     }
    ],
    "default": "unset",
@@ -6861,13 +6861,34 @@
    "files": [
     {
      "path": "host/nn_fs.c",
-     "line": 404
+     "line": 427
     }
    ],
    "default": "unset",
    "values": "text",
    "explanation": "HOS_FS_DELAY_MS=<ms>[,<after s>] (experiment): slower reads.",
    "comment": "HOS_FS_DELAY_MS=<ms>[,<after s>] (experiment): slower reads.",
+   "documented_in": null,
+   "source": "comment at host/nn_fs.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HOS_FS_HIDE",
+   "area": "host",
+   "group": "System and services",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/nn_fs.c",
+     "line": 345
+    }
+   ],
+   "default": "unset",
+   "values": "text (`1` named)",
+   "explanation": "A file of System/ the game asked for and the files do not hold is now told in the log (the first 16): the game's own boot opens none that is missing. HOS_FS_HIDE=<text> (a test): a read open of a game file whose path holds the text finds nothing, as if the folder lacked it. HOS_FS_HIDE=System/AddressTable takes the address table out.",
+   "comment": "A file of System/ the game asked for and the files do not hold is now told in the log (the first 16): the game's own boot opens none that is missing. HOS_FS_HIDE=<text> (a test): a read open of a game file whose path holds the text finds nothing, as if the folder lacked it. HOS_FS_HIDE=System/AddressTable takes the address table out.",
    "documented_in": null,
    "source": "comment at host/nn_fs.c",
    "documented": true,
@@ -6882,7 +6903,7 @@
    "files": [
     {
      "path": "host/nn_fs.c",
-     "line": 369
+     "line": 390
     }
    ],
    "default": "unset",
@@ -6924,7 +6945,7 @@
    "files": [
     {
      "path": "host/nn_fs.c",
-     "line": 432
+     "line": 455
     }
    ],
    "default": "off (unset)",
@@ -7229,11 +7250,11 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 2097
+     "line": 2105
     },
     {
      "path": "host/hos_main.c",
-     "line": 2130
+     "line": 2138
     },
     {
      "path": "host/mkw_glue.c",
@@ -8493,12 +8514,16 @@
     {
      "path": "host/hl_alloc_null.c",
      "line": 130
+    },
+    {
+     "path": "host/hl_alloc_null.c",
+     "line": 152
     }
    ],
    "default": "off (unset)",
    "values": "on or off (0, false, off, no and empty are off); the description names `0`",
-   "explanation": "A heap of the sead class here has +0x20 its name, +0x28 its memory, +0x30 its size, +0x38 its parent, vtable +0x80 its free size (hl_heap_retry.c). HOS_NEW_NULL_LOG=0: nothing told.",
-   "comment": "A heap of the sead class here has +0x20 its name, +0x28 its memory, +0x30 its size, +0x38 its parent, vtable +0x80 its free size (hl_heap_retry.c). HOS_NEW_NULL_LOG=0: nothing told.",
+   "explanation": "(CRASH2, #55) Each module heap that was made, once, in the log: its name and size, and what its parent has left. The \"Title and intro\" crashes of v0.4.1 to v0.4.4 end in a module whose heap was not made, or a resource load that found no room, and the report's log said nothing of the sizes the game had at the start; with these lines a report shows the budget (the first 40 heaps of a boot, about twenty in all). HOS_NEW_NULL_LOG=0: nothing told.",
+   "comment": "(CRASH2, #55) Each module heap that was made, once, in the log: its name and size, and what its parent has left. The \"Title and intro\" crashes of v0.4.1 to v0.4.4 end in a module whose heap was not made, or a resource load that found no room, and the report's log said nothing of the sizes the game had at the start; with these lines a report shows the budget (the first 40 heaps of a boot, about twenty in all). HOS_NEW_NULL_LOG=0: nothing told.",
    "documented_in": null,
    "source": "comment at host/hl_alloc_null.c",
    "documented": true,
@@ -8559,7 +8584,7 @@
    "files": [
     {
      "path": "host/nn_fs.c",
-     "line": 354
+     "line": 375
     }
    ],
    "default": "unset",
@@ -9264,7 +9289,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 2167
+     "line": 2175
     }
    ],
    "default": "unset",
@@ -10048,7 +10073,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2183
+     "line": 2191
     }
    ],
    "default": "unset",
@@ -10115,7 +10140,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2093
+     "line": 2101
     }
    ],
    "default": "unset",
@@ -10295,7 +10320,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2369
+     "line": 2377
     }
    ],
    "default": "off (unset)",
@@ -10894,7 +10919,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2300
+     "line": 2308
     }
    ],
    "default": "off (unset)",

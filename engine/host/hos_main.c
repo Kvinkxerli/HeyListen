@@ -2079,11 +2079,19 @@ static int romfs_file_ok(const char *romfs, const char *rel_with_ext) {
     snprintf(p, sizeof p, "%s" SEP_S "%s", romfs, rel_with_ext);
     const DWORD at = GetFileAttributesA(p);
     if (at == INVALID_FILE_ATTRIBUTES || (at & FILE_ATTRIBUTE_DIRECTORY)) return 0;
-    FILE *f = fopen(p, "rb");   /* (not empty, and readable) */
+    FILE *f = fopen(p, "rb");   /* (not empty, readable, and the kind of file it is named: CRASH2, #55) */
     if (!f) return 0;
-    const int one = fgetc(f) != EOF;
+    unsigned char b[4] = {0};
+    const size_t n = fread(b, 1, sizeof b, f);
     fclose(f);
-    return one;
+    /* (the game's "Title and intro" crashes since v0.4.1: a heap-size file of the right name that is not a game file, 300
+       random bytes in a run here, crashes the boot at the same place as no file. A ".zs" file is a zstd frame (its magic
+       28 B5 2F FD, or a skippable frame's 2A 4D 18 5x), the plain one a byml (BY or YB)) */
+    const size_t len = strlen(rel_with_ext);
+    if (len >= 3 && !strcmp(rel_with_ext + len - 3, ".zs"))
+        return n == 4 && ((b[0] == 0x28 && b[1] == 0xB5 && b[2] == 0x2F && b[3] == 0xFD) ||
+                          ((b[0] & 0xF0) == 0x50 && b[1] == 0x2A && b[2] == 0x4D && b[3] == 0x18));
+    return n >= 2 && ((b[0] == 'B' && b[1] == 'Y') || (b[0] == 'Y' && b[1] == 'B'));
 }
 /* 1: the boot file is in the folder (the compressed one the game asks for, or the plain one it falls back to) */
 static int romfs_boot_file_present(const char *romfs) {
@@ -2092,12 +2100,12 @@ static int romfs_boot_file_present(const char *romfs) {
 static int romfs_notice(const char *romfs, int quiet) {   /* 1: the game can start */
     const char *off = getenv("HOS_ROMFS_CHECK");
     if (!romfs || (off && atoi(off) == 0) || romfs_boot_file_present(romfs)) return 1;
-    hos_log("boot: the game's files are incomplete: %s lacks the game's heap sizes (" HOS_ROMFS_SHOWN ".zs): "
+    hos_log("boot: the game's files are incomplete or damaged: %s lacks the game's heap sizes, or holds a file that is not them (" HOS_ROMFS_SHOWN ".zs): "
             "the game would crash right after its window opens (HOS_ROMFS_CHECK=0: start anyway)", romfs);
     if (quiet || getenv("HOS_HEADLESS")) return 0;
     char text[MAX_PATH + 700];
     snprintf(text, sizeof text,
-             "The game's files in this folder are incomplete:\n\n%s\n\nThe file " HOS_ROMFS_SHOWN ".zs is missing or empty, "
+             "The game's files in this folder are incomplete:\n\n%s\n\nThe file " HOS_ROMFS_SHOWN ".zs is missing, empty or damaged, "
              "and without it the game stops with a crash when its window opens.\n\nPrepare the game's files again with "
              "HeyListen Builder (the full game, with its update), then start the game.", romfs);
 #ifndef _WIN32
