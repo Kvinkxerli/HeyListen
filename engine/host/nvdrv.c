@@ -260,6 +260,40 @@ int hos_gpu_guest_ranges(uint64_t (*out)[2], int max) {
     UNLOCK();
     return n;
 }
+/* (HeyListen, REFONTE, 1 Dec 2026) The same mappings and native pools, sorted, with only the ranges that touch or overlap made one
+   (hos_gpu_guest_ranges makes one of ranges less than 16 MB apart, for GetWriteWatch's sake: with the soft write watch that is heap
+   memory between the pools scanned for nothing). For the renderer's collection of the pages outside its captures' ranges
+   (gpu/vk/vk_memory.cpp memory_collect_written, RX_VK_COLLECT_GAPS). Returns the count, or -1 when there are more than max */
+int hos_gpu_guest_ranges_exact(uint64_t (*out)[2], int max) {
+    static uint64_t (*all)[2];
+    static int capall;
+    LOCK();
+    const int nall = nmaps + ntracked;
+    if (capall < nall) {
+        capall = nall + 64;
+        all = (uint64_t (*)[2])realloc(all, (size_t)capall * sizeof *all);
+    }
+    for (int i = 0; i < nmaps; i++) {
+        all[i][0] = maps[i].guest & ~0xFFFULL;
+        all[i][1] = (maps[i].guest + maps[i].size + 0xFFF) & ~0xFFFULL;
+    }
+    for (int i = 0; i < ntracked; i++) all[nmaps + i][0] = tracked[i].lo & ~0xFFFULL, all[nmaps + i][1] = (tracked[i].hi + 0xFFF) & ~0xFFFULL;
+    qsort(all, (size_t)nall, sizeof *all, cmp_range);
+    int n = 0, over = 0;
+    for (int i = 0; i < nall; i++) {
+        if (n && all[i][0] <= out[n - 1][1]) {
+            if (all[i][1] > out[n - 1][1]) out[n - 1][1] = all[i][1];
+        } else if (n < max) {
+            out[n][0] = all[i][0], out[n][1] = all[i][1];
+            n++;
+        } else {
+            over = 1;
+            break;
+        }
+    }
+    UNLOCK();
+    return over ? -1 : n;
+}
 
 /* GPU VA -> guest address. Returns 0 if unmapped. */
 uint8_t *hos_gpu_ptr(uint64_t va, uint64_t *avail);

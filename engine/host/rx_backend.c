@@ -76,6 +76,7 @@ void hos_mark_written(const void *p, size_t n);
 static void host_log(const char *line) { hos_log("%s", line); }
 #if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
 int hos_gpu_guest_ranges(uint64_t (*out)[2], int max);
+int hos_gpu_guest_ranges_exact(uint64_t (*out)[2], int max);   /* (host/nvdrv.c, REFONTE) */
 /* The soft write watch's marks (rt/a64.h A64_MARK, hos_mark_written) over the GPU-visible ranges, read and cleared:
    the Vulkan back end's own collection (gpu/render's rx_collect_written works only with the WebGPU renderer started).
    One consumer: with Vulkan the WebGPU renderer never runs. */
@@ -323,7 +324,7 @@ static MkwVkHost vk_host = {   /* (not const: trace_gpu set when HL_TRACE is on)
     host_watch_guest_writes, hos_pad_raw, hos_binding, hos_bind, host_aspect_ratio, host_take_key_press,
     hos_mouse_pointer, hos_mic_count, hos_mic_name, hos_mic_select, hos_sdl_gyro_status, hos_log_flush, hos_prompts_face,
     host_romfs_dir, NULL, hos_perf_info, host_out_of_memory, host_no_usable_gpu, hos_profile_pc, hos_profile_build_id, hos_profile_threads, hos_oot_player_seen,
-    hos_out_count, hos_out_name, hos_out_id, hos_out_select, hos_bare_head_live, hos_gpu_wrote,
+    hos_out_count, hos_out_name, hos_out_id, hos_out_select, hos_bare_head_live, hos_gpu_wrote, hos_gpu_guest_ranges_exact,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

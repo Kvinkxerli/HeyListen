@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 24
+#define MKWVK_API_VERSION 25
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA };
 /* (hookshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
    or off, the horizontal's and the vertical's sensitivity in percent, each turned around, and the deadzone (0 to 2) */
@@ -189,6 +189,10 @@ typedef struct MkwVkHost {
        and MKWVK_TRACE_LAZY), always, with the submission's timeline value: the crash record's last GPU write-back by page
        (host/hos_wb_stamp.h). Cheap: no GPU query is made for it */
     void (*gpu_wrote)(uint64_t guest, uint64_t size, uint64_t value);
+    /* (version 25, REFONTE) the guest ranges the GPU can reach (its mappings and the native pools), page-aligned, sorted, only
+       touching ones made one: the count, or -1 when there are more than max. For the collection of the written pages outside
+       the captures' ranges (RX_VK_COLLECT_GAPS). May be NULL (a host without it: the whole collection, as before) */
+    int (*gpu_ranges_exact)(uint64_t (*out)[2], int max);
 } MkwVkHost;
 enum {
     MKWVK_TRACE_WRITEBACK = 1,     /* a mirror's GPU writes copied into guest memory (in a submission) */
