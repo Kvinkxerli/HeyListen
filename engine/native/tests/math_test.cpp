@@ -1382,6 +1382,81 @@ void cloth_stretch() {
     CHECK(hl_math_cloth_stretch(5, P, cons, 0.7f, nullptr) == 0 && std::memcmp(P, Q, sizeof P) == 0);
 }
 
+void cloth_bone() {
+    // two triangles of five particles, two entries writing two frames, against the frames written out plainly
+    float P[20];
+    for (int i = 0; i < 5; i++) {
+        P[4 * i] = 0.3f * i + 0.1f;
+        P[4 * i + 1] = (i & 1) ? 0.5f : -0.4f;
+        P[4 * i + 2] = 0.07f * i * i - 0.2f;
+        P[4 * i + 3] = std::numeric_limits<float>::quiet_NaN();
+    }
+    uint8_t tri[16] = {};
+    const uint16_t t[6] = {0, 1, 2, 4, 3, 1};
+    std::memcpy(tri + 2, t, 12);   // (triangles at byte offsets 2 and 8)
+    const uint32_t entries[2] = {(2u << 16) | 64u, (8u << 16) | 0u};
+    float rec[32];
+    for (int k = 0; k < 32; k++) rec[k] = 0.1f * (float)((k * 7) % 11) - 0.45f;
+    uint8_t global[0x170] = {};
+    const float third[4] = {1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f}, one = 1.0f;
+    std::memcpy(global + 0x160, third, 16);
+    std::memcpy(global + 0x60, &one, 4);
+    uint8_t out[128];
+    std::memset(out, 0xcd, sizeof out);
+    hl_math_bone b = {2, entries, rec, P, tri, out, global};
+    CHECK(hl_math_bone_deform(&b, nullptr) == 1);
+    auto inv = [](float l2) {
+        if (!(l2 > math::f32(0x007fffffu))) return 0.0f;
+        const float r = math::f32(math::rsqrte_bits(math::bits(l2)));
+        return r * (float)((3.0 - (double)l2 * (double)(r * r)) / 2.0);
+    };
+    for (int e = 0; e < 2; e++) {
+        const uint16_t* ix = t + 3 * e;
+        const float* p0 = P + 4 * ix[0];
+        const float* p1 = P + 4 * ix[1];
+        const float* p2 = P + 4 * ix[2];
+        float c[3], a[3], bb[3], n[3], U[3], V[3], X[3], Y[3], pos[3];
+        for (int l = 0; l < 3; l++) {
+            c[l] = ((p0[l] + p1[l]) + p2[l]) * third[l];
+            a[l] = p0[l] - c[l];
+            bb[l] = p1[l] - c[l];
+        }
+        auto cross = [](const float* x, const float* y, float* o) {
+            float r[3];
+            for (int l = 0; l < 3; l++) r[l] = x[l] * y[(l + 1) % 3] - y[l] * x[(l + 1) % 3];
+            o[0] = r[1], o[1] = r[2], o[2] = r[0];
+        };
+        cross(a, bb, n);
+        const float* R = rec + 16 * e;
+        auto apply = [&](const float* r, float* o) {
+            for (int l = 0; l < 3; l++) o[l] = c[l] * r[3] + ((a[l] * r[0] + bb[l] * r[1]) + n[l] * r[2]);
+        };
+        apply(R, U);
+        apply(R + 8, V);
+        cross(V, U, X);
+        cross(X, V, Y);
+        apply(R + 12, pos);
+        const float iV = inv((V[0] * V[0] + V[1] * V[1]) + V[2] * V[2]);
+        const float iX = inv(X[2] * X[2] + (X[0] * X[0] + X[1] * X[1]));
+        const float iY = inv(Y[2] * Y[2] + (Y[0] * Y[0] + Y[1] * Y[1]));
+        float col[16] = {};
+        for (int l = 0; l < 3; l++) {
+            col[l] = Y[l] * iY;
+            col[4 + l] = X[l] * iX;
+            col[8 + l] = V[l] * iV;
+            col[12 + l] = pos[l];
+        }
+        col[15] = one;
+        CHECK(std::memcmp(out + (entries[e] & 0xffffu), col, 64) == 0);
+    }
+    // an infinity in a record: declined, the frames put back
+    std::memset(out, 0xcd, sizeof out);
+    rec[28] = std::numeric_limits<float>::infinity();
+    uint8_t before[128];
+    std::memcpy(before, out, sizeof out);
+    CHECK(hl_math_bone_deform(&b, nullptr) == 0 && std::memcmp(out, before, sizeof out) == 0);
+}
+
 void cloth_box() {
     // five particles: weights 0 / non-zero, words 0 / set / sign bit; a quiet NaN in some fourth lanes
     float P[20], Q[20];
@@ -1613,6 +1688,7 @@ int main() {
     cloth_bend();
     cloth_link();
     cloth_bendlink();
+    cloth_bone();
     cloth_stretch();
     cloth_range();
     cloth_box();

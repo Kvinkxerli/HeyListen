@@ -1309,6 +1309,60 @@ No call was declined. Cost (`HL_MATH_TIME=1`, the Market, one run a side): nativ
 **0.61**. Validation with stretch native beside every validated unit, bendlink and range (tag `p2dn`, the four scenes):
 no crash, game speed ratio 60.2 / 60.2 / 60.2 / 59.6. Native by default.
 
+### 14.8 Mesh bone deform `0x81ce6500` (unit `bonedeform`, stream PHYS2)
+
+About 230 instructions of loop and set-up (the rest Havok's monitor records), reached through a pointer only
+(`HL_ANSWER`); the phive timer's name is "Mesh Bone Deform" (entry from the function's frame, 0x50 below the caller's
+stack pointer with x29 0x40 below it; the exit by a tail call). Unlike the link family it tests Havok's profiler switch
+first and has no stiffness. x0 the deformer (+0x50 its 32-bit entries, +0x58 their count, +0x60 a 64-byte record an
+entry), x1 the mesh (+0x18 the particles, +0x30 the triangles' index bytes, +0x38 a word), x2 the output (+0x18 the
+frames). When the mesh's word is 0 the function returns right after the timer's entry, without its exit (kept as is).
+
+Per entry e, in order: the triangle's three 16-bit particle indices at the index bytes + (e >> 16), particles p0, p1, p2;
+`c = ((p0 + p1) + p2) third` (the globals' float4 at +0x160), `a = p0 - c`, `b = p1 - c`, `n = a × b`, each cross product
+as the guest takes it (`raw_l = x_l y_(l+1) - y_l x_(l+1)` by lane, lanes rotated so that lane l holds raw_(l+1), the
+fourth lane 0); with a, b, n given a fourth lane 0 and c the globals' float at +0x60 ("one"): for a record column R,
+`R(a, b, n, c) = c R.w + ((a R.x + b R.y) + n R.z)`; `U` from the record's column 0, `V` from column 2, `X = V × U`, `Y =
+X × V` (its first products taken `V_(l+1) X_l`), the inverse lengths of V (`(x² + y²) + z²`), X and Y (`z² + (x² + y²)`) by
+FRSQRTE and one step (0 when not above the largest subnormal); the frame stored at the output + (e & 0xffff): `Y iY`,
+`X iX`, `V iV` each with fourth lane +0, then column 3 applied, fourth lane "one".
+
+Native: `hl::math::bone_deform` (`hl/math/Cloth.h`): four-lane blocks (lanes 0 to 2 tested; the fourth lanes are
+constants), frames written in order with an undo log, the exact pass when a block gives up; `run_bone` in
+`engine/host/hl_math.c` calls the timer as the guest does; declined before anything: the profiler on, no Havok context
+on the thread yet, an FPCR with a bit but FZ. The check computes the frames natively, puts the outputs back, runs the
+translation for real and compares each frame's 64 bytes.
+
+**Not reached in the four scenes.** Build `ph2e`, `HL_MATH_CHECK=1 HL_MATH_UNITS=bonedeform` (tag `p2ec`) and the cost
+run with it native (`HL_MATH_TIME=1`, tag `p2en`), Kakariko, Kokiri village, Hyrule Field and the Market (maps
+confirmed): **no call at all** (the unit's counters never appeared; every other unit's did). The image holds no literal
+pointer to 0x81ce6500 (bend link's and stretch's sit in a table at 0x848f8538 and 0x848f8858), and an all-thread sample
+of the Market on build rf1f shows no sample in it either; the 1.1 % quoted for it in the brief is not borne out by these
+runs. So the unit is written and unit-tested (`math_test` `cloth_bone`: the frames against the same arithmetic written
+out plainly, and a decline that puts the frames back) but **not checked in the game and off by default** (`validated =
+0`; `HL_MATH_UNITS=bonedeform` switches it on). The next step for it is a scene that reaches it (a mesh-deformed cloth:
+to find), then the check.
+
+### 14.9 The native units checked again on the corrected scenes (stream PHYS2)
+
+One check run of every native unit of this document's sections 9, 14 at once (build `ph2d`, `HL_MATH_CHECK=1
+HL_MATH_UNITS=sil,bend,link,clothbox,bendlink,range,stretch`, tag `p2r`), on the four corrected scenes, full runs, each
+run's map confirmed; calls (compared), the last report of each run:
+
+| unit | Kakariko (castle-move) | Kokiri village (kokiri-idle) | Hyrule Field (hyrule-walk) | Market (market-spin) | mismatches |
+|---|---:|---:|---:|---:|---:|
+| sil | 4,504 (4,376) | 9,706 (9,554) | 13,365 (13,222) | 9,707 (8,331) | 0 |
+| bend | 29,822 (29,822) | 58,824 (58,824) | 91,740 (91,740) | 129,859 (129,859) | 0 |
+| link | 80,840 (80,840) | 132,360 (132,359) | 190,545 (190,545) | 282,612 (282,612) | 0 |
+| clothbox | 63,344 (63,344) | 97,401 (97,401) | 144,605 (144,605) | 240,983 (240,983) | 0 |
+| bendlink | 53,716 (53,716) | 87,470 (87,470) | 131,262 (131,262) | 238,712 (238,712) | 0 |
+| range | 63,161 (63,160) | 97,022 (97,020) | 144,437 (144,436) | 234,283 (234,282) | 0 |
+| stretch | 63,160 (63,160) | 97,016 (97,016) | 144,436 (144,436) | 240,592 (240,591) | 0 |
+
+(sil's calls not compared are the stream-range calls, x7 not zero, left to the translation as in 9.6; the cloth units'
+are calls with nothing to do.) No mismatch, no decline, no crash. u3 runs inside sil (native in both of sil's runs) and
+was not listed separately.
+
 ## 15. What the native units save (measure, stream PHYS1)
 
 Two measures of the Market (save market-mid, scene market-spin, main PC), each one run a side; no fps table.

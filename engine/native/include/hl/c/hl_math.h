@@ -153,6 +153,21 @@ int hl_math_cloth_range(const hl_math_range *r, const hl_math_exact *ex);
 /* 0x81c88940's loop, one pass of a cloth's stretch link constraints (hl/math/Cloth.h), k the stiffness; returns as above */
 int hl_math_cloth_stretch(int32_t count, void *particles, const void *constraints, float k, const hl_math_exact *ex);
 
+/* 0x81ce6500's loop, a cloth's mesh bone deform (hl/math/Cloth.h BoneDeformArgs): the deformer's entries (count) and
+   64-byte records, the mesh's particles and triangles' index bytes, the output frames (written: 64 bytes at out + an
+   entry's low half), global the physics module's global object (its float4 at +0x160, its float at +0x60); returns as
+   hl_math_cloth_bend */
+typedef struct {
+    int32_t count;
+    const void *entries;
+    const void *records;
+    const void *particles;
+    const void *tri;
+    void *out;
+    const void *global;
+} hl_math_bone;
+int hl_math_bone_deform(const hl_math_bone *b, const hl_math_exact *ex);
+
 /* The calling thread's reason the last declining kernel gave up (hl::math::Why: 0 none; see hl/math/Exact.h), cleared
    by the call; values gets the operation's operands and result (bits). */
 int hl_math_last_why(uint64_t values[3]);

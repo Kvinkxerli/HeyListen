@@ -93,6 +93,26 @@ struct StretchArgs {
 };
 bool stretch_apply(const StretchArgs& a);
 
+// 0x81ce6500's loop ("Mesh Bone Deform"): for each entry, a frame from a triangle of particles, stored as four columns
+// (64 bytes, at out + the entry's low 16 bits): entry (32 bits) = output offset (low half), offset of the triangle's
+// three 16-bit particle indices from tri (high half). With the triangle's centroid c = ((p0 + p1) + p2) third and its
+// edges a = p0 - c, b = p1 - c, n = a x b, and the entry's 64-byte record R (columns R0 .. R3, R1 unused): U = R0 applied
+// to (a, b, n, c), V = R2 applied, X = V x U, Y = X x V; stored Y, X, V normalised (the cloth's inverse length, 0 for a
+// length not above the largest subnormal) with fourth lanes 0, then R3 applied with fourth lane one (the globals' +0x60).
+// third: the globals' float4 at +0x160. Outputs written in order (an undo log puts them back on a decline).
+struct BoneDeformArgs {
+    int32_t count;
+    const uint32_t* entries;
+    const uint8_t* records;
+    const float* particles;
+    const uint8_t* tri;
+    uint8_t* out;
+    float third[4];
+    float one;
+    const ExactHost* slow = nullptr;
+};
+bool bone_deform(const BoneDeformArgs& a);
+
 // 0x81b38800's loop: the boxes of a cloth's particles. p, q: the particles' positions and previous positions (float4);
 // words: a 32-bit word a particle (0: the particle counts for the second and third boxes only with a non-zero weight;
 // the sign bit: it counts for the third box too); data: the weights as above; big: the starting bound; r: the radius the

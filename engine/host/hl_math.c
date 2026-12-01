@@ -25,6 +25,8 @@
                          HL_GATE (run_range)
      stretch 0x81c88940  one pass of Havok Cloth's stretch link constraints (link's pattern), reached through a pointer:
                          HL_ANSWER
+     bonedeform 0x81ce6500 Havok Cloth's mesh bone deform (a frame from each listed triangle of particles; the phive timer
+                         around it called as the guest does), reached through a pointer: HL_ANSWER (run_bone)
      relxf   0x817036a0  the placement of one precise transform relative to another (narrow phase), called directly:
                          HL_GATE; its answer is 80 bytes
      sil     0x8182dc20  subIntegrateLastStep (u3's caller), called directly: HL_GATE; the whole function for the solver
@@ -165,7 +167,7 @@ static int relxf_inputs(const Ctx *c, Span *s) {
 }
 
 extern volatile int hl_gate_on_81c7bd00, hl_gate_on_81b38800, hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0;
-enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, STRETCH, UNITS };
+enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, STRETCH, BONEDEFORM, UNITS };
 /* validated: HL_MATH_CHECK=1 over full runs of kokiri-idle, castle-move and hyrule-walk (PC 3050, 2026-11-13) compared
    0.95 M (u2), 27 M (affine), 2.0 M (u1), 1.9 M (sphere) calls with no mismatch (physics-loops.md section 8); u3 over
    the three scenes on the main PC (2026-11-14): 1.01 M calls compared, no mismatch; sil (the whole function, replayed)
@@ -205,6 +207,8 @@ static Unit units[UNITS] = {
     [RANGE] = {.name = "range", .guest = 0x81c7bd00ULL, .validated = 1, .gate = &hl_gate_on_81c7bd00},
     /* (Havok Cloth's stretch link constraints, reached through a pointer: run_stretch, the link pattern) */
     [STRETCH] = {.name = "stretch", .guest = 0x81c88940ULL, .validated = 1},
+    /* (Havok Cloth's mesh bone deform, reached through a pointer: run_bone) */
+    [BONEDEFORM] = {.name = "bonedeform", .guest = 0x81ce6500ULL, .validated = 0},
 };
 
 /* ---- switches ---- */
@@ -1646,6 +1650,120 @@ static int run_range(Unit *u, Ctx *c) {
     }
     return 1;
 }
+
+/* ---- bonedeform: 0x81ce6500, "Mesh Bone Deform": a frame from each listed triangle of a cloth's particles (physics-loops.md
+   14.8) ----
+   Reached through a pointer (HL_ANSWER). x0 the deformer (+0x50 its 32-bit entries, +0x58 their count, +0x60 its 64-byte
+   records), x1 the mesh (+0x18 the particles, +0x30 the triangles' index bytes, +0x38 a word: 0 means nothing to do), x2
+   the output object (+0x18 the 64-byte frames). Around its loop the function times itself with the thread's phive timer,
+   as link; when the mesh's word is 0 it returns after the timer's entry without the exit (the guest's own path, kept).
+   Declined before anything: Havok's profiler on, no Havok context on the thread yet, an FPCR with a bit but FZ. The check
+   computes the frames natively, puts the outputs back, runs the translation for real and compares each frame's 64 bytes. */
+#define BONE_NAME_IN 0x83cb4065ULL
+static int run_bone(Unit *u, Ctx *c) {
+    if (bypass) return 0;
+    if (started != 1) start();
+    if (!u->native_on && !u->check_on) return 0;
+    InterlockedIncrement64(&u->calls);
+    InterlockedOr(&u->fpcr_or, (LONG)c->fpcr);
+    InterlockedAnd(&u->fpcr_and, (LONG)c->fpcr);
+    if (log_on) {
+        static volatile LONG once;
+        if (!InterlockedExchange(&once, 1)) atexit(report_at_exit);
+        report(0);
+    }
+    if (c->fpcr & ~FPCR_FZ) {
+        InterlockedIncrement64(&u->declined_fpcr);
+        return 0;
+    }
+    const uint64_t ctx = G64(c->tpidr_el0 + 0x20);
+    if (!ctx || *(const uint8_t *)GP(G64(SIL_PROFILER_FLAG))) {
+        InterlockedIncrement64(&u->declined_inputs);
+        return 0;
+    }
+    const uint64_t obj = c->x[0], mesh = c->x[1], outo = c->x[2];
+    const int on = G32(mesh + 0x38) != 0;
+    const int32_t count = on ? (int32_t)G32(obj + 0x58) : 0;
+    const uint64_t entries = G64(obj + 0x50), out = G64(outo + 0x18);
+    const hl_math_exact ex = {.ctx = c, .f32 = sil_f32, .add64 = sil_add64, .fz = (c->fpcr & FPCR_FZ) != 0};
+    const hl_math_bone bone = {.count = count, .entries = GP(entries), .records = GP(G64(obj + 0x60)),
+                               .particles = GP(G64(mesh + 0x18)), .tri = GP(G64(mesh + 0x30)), .out = GP(out),
+                               .global = GP(G64(BOX_BIAS_PTR))};
+    if (u->check_on) {
+        static _Thread_local uint8_t *snap, *mine;
+        static _Thread_local size_t cap;
+        const size_t n = count > 0 ? (size_t)count : 0;
+        if (n * 64 > cap) {
+            free(snap), free(mine);
+            snap = (uint8_t *)malloc(n * 128);
+            mine = (uint8_t *)malloc(n * 128);
+            cap = snap && mine ? n * 128 : 0;
+            if (!cap) return 0;
+        }
+        for (size_t e = 0; e < n; e++) memcpy(snap + e * 64, GP(out + (G32(entries + 4 * e) & 0xffffu)), 64);
+        if (n) hl_math_bone_deform(&bone, &ex);
+        for (size_t e = 0; e < n; e++) memcpy(mine + e * 64, GP(out + (G32(entries + 4 * e) & 0xffffu)), 64);
+        for (size_t e = n; e-- > 0;) memcpy(GP(out + (G32(entries + 4 * e) & 0xffffu)), snap + e * 64, 64);
+        bypass = 1;
+        u->translated(c);
+        bypass = 0;
+        InterlockedIncrement64(&u->compared);
+        for (size_t e = 0; e < n; e++) {
+            const uint8_t *now = (const uint8_t *)GP(out + (G32(entries + 4 * e) & 0xffffu));
+            if (!memcmp(now, mine + e * 64, 64)) continue;
+            InterlockedIncrement64(&u->mismatches);
+            if (InterlockedIncrement(&u->logged) <= LOG_FIRST) {
+                for (int k = 0; k < 4; k++) {
+                    char a[64], b[64];
+                    hex(a, sizeof a, now + 16 * k, 16);
+                    hex(b, sizeof b, mine + e * 64 + 16 * k, 16);
+                    hos_log("hl math: bonedeform MISMATCH entry %d of %d, column %d, fpcr %#llx: translated %s / native %s", (int)e,
+                            count, k, (unsigned long long)c->fpcr, a, b);
+                }
+            }
+            break;
+        }
+        return 1;
+    }
+    const uint64_t P_ = G64(ctx + 0x3e0);
+    const uint64_t sp0 = c->x[31], fp0 = c->x[29], lr0 = c->x[30];
+    if (P_) {   /* (the timer's entry, from the function's frame: 0x50 below the caller's stack pointer) */
+        c->x[31] = sp0 - 0x50;
+        c->x[29] = sp0 - 0x40;
+        c->x[30] = 0x81ce6624ULL;
+        c->x[0] = P_;
+        c->x[1] = BONE_NAME_IN;
+        c->x[2] = BONE_NAME_IN + 0x12;
+        a64_icall(c, 0x800430a0ULL);
+        c->x[31] = sp0;
+        c->x[29] = fp0;
+        c->x[30] = lr0;
+    }
+    if (count > 0) hl_math_bone_deform(&bone, &ex);
+    if (on) {
+        const uint64_t P2 = G64(G64(c->tpidr_el0 + 0x20) + 0x3e0);
+        if (P2) {   /* (the exit is a tail call: from the caller's frame, returning to the caller) */
+            c->x[0] = P2;
+            c->x[1] = SIL_NAME_OUT;
+            c->x[2] = SIL_NAME_OUT + 2;
+            a64_icall(c, 0x800431c8ULL);
+            c->x[31] = sp0;
+            c->x[29] = fp0;
+            c->x[30] = lr0;
+        }
+    }
+    c->fpsr |= FPSR_IXC;
+    InterlockedIncrement64(&u->answered);
+    return 1;
+}
+static int bone_on(void) {
+    start();
+    return units[BONEDEFORM].native_on || units[BONEDEFORM].check_on || time_on;
+}
+static void bone_answer(Ctx *A64_NOESC c) {
+    if (!timed(&units[BONEDEFORM], c, run_bone)) units[BONEDEFORM].translated(c);
+}
+HL_ANSWER(0x81ce6500ULL, bone_answer, bone_on, "a cloth's mesh bone deform: frames from triangles of particles")
 
 /* ---- HL_MATH_PROBE_CLOTH=1: what Havok Cloth's collide and solve (0x81b5a3c0) is called with (a measurement) ----
    Gates on 0x81b5a3c0 and on 0x81b8c000 that only count and let the translation run: calls a second of each; the mode

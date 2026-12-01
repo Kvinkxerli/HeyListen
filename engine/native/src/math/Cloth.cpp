@@ -225,6 +225,58 @@ bool stretch_vec(Block& b, const StretchArgs& a) {
     return b.ok();
 }
 
+// (the guest's cross product: (a b_r - b a_r) with r = (1, 2, 0) by lane, its lanes then rotated, the fourth lane 0)
+inline F4 cross(Block& b, F4 x, F4 y) {
+    const F4 raw = b.sub(b.mul(x, rot(y), kL3), b.mul(y, rot(x), kL3), kL3);
+    return _mm_blend_ps(rot(raw), _mm_setzero_ps(), 8);
+}
+// R applied to (a, b, n, c): c R.w + ((a R.x + b R.y) + n R.z)
+inline F4 apply(Block& b, F4 r, F4 x, F4 y, F4 z, F4 c) {
+    return b.add(b.mul(c, bcast<3>(r), kL3),
+                 b.add(b.add(b.mul(x, bcast<0>(r), kL3), b.mul(y, bcast<1>(r), kL3), kL3), b.mul(z, bcast<2>(r), kL3), kL3), kL3);
+}
+// 1 / |v| (lanes 0 to 2) by the guest's sum: (x² + y²) + z², or z² + (x² + y²) when z_first
+inline F4 inv_len(Block& b, F4 v, bool z_first) {
+    const F4 sq = b.mul(v, v, kL3);
+    const F4 xy = b.add(bcast<0>(sq), bcast<1>(sq), kL1);
+    return vinv_sqrt(b, z_first ? b.add(bcast<2>(sq), xy, kL1) : b.add(xy, bcast<2>(sq), kL1));
+}
+bool bone_vec(Block& b, const BoneDeformArgs& a, std::vector<uint8_t>& undo) {
+    const F4 third = load4(a.third);
+    const float* P = a.particles;
+    for (int32_t n = 0; n < a.count; n++) {
+        const uint32_t e = a.entries[n];
+        uint16_t ix[3];
+        std::memcpy(ix, a.tri + (e >> 16), 6);
+        const F4 p0 = load4(P + 4 * (size_t)ix[0]), p1 = load4(P + 4 * (size_t)ix[1]), p2 = load4(P + 4 * (size_t)ix[2]);
+        const F4 cc = b.mul(b.add(b.add(p0, p1, kL3), p2, kL3), third, kL3);
+        const F4 ea = b.sub(p0, cc, kL3), eb = b.sub(p1, cc, kL3);
+        const F4 nn = cross(b, ea, eb);
+        const F4 z = _mm_setzero_ps();
+        const F4 a0 = _mm_blend_ps(ea, z, 8), b0 = _mm_blend_ps(eb, z, 8);
+        const F4 c1 = _mm_blend_ps(cc, splat(a.one), 8);
+        const uint8_t* rec = a.records + 64 * (size_t)n;
+        const F4 U = apply(b, load4((const float*)rec), a0, b0, nn, c1);
+        const F4 V = apply(b, load4((const float*)(rec + 32)), a0, b0, nn, c1);
+        const F4 X = cross(b, V, U);
+        const F4 iV = inv_len(b, V, false);
+        const F4 iX = inv_len(b, X, true);
+        const F4 Y = _mm_blend_ps(rot(b.sub(b.mul(rot(V), X, kL3), b.mul(V, rot(X), kL3), kL3)), _mm_setzero_ps(), 8);
+        const F4 iY = inv_len(b, Y, true);
+        const F4 pos = apply(b, load4((const float*)(rec + 48)), a0, b0, nn, c1);
+        uint8_t* o = a.out + (e & 0xffffu);
+        const size_t at = undo.size();
+        undo.resize(at + 72);
+        std::memcpy(undo.data() + at, &o, 8);
+        std::memcpy(undo.data() + at + 8, o, 64);
+        store4((float*)o, _mm_blend_ps(b.mul(Y, iY, kL3), z, 8));
+        store4((float*)(o + 16), _mm_blend_ps(b.mul(X, iX, kL3), z, 8));
+        store4((float*)(o + 32), _mm_blend_ps(b.mul(V, iV, kL3), z, 8));
+        store4((float*)(o + 48), _mm_blend_ps(pos, splat(a.one), 8));
+    }
+    return b.ok();
+}
+
 bool box_vec(Block& b, const ClothBoxArgs& a, float out[6][4]) {
     const F4 big = load4(a.big), neg = _mm_xor_ps(big, _mm_set1_ps(-0.0f));
     F4 bx[6] = {big, neg, big, neg, big, neg};
@@ -491,6 +543,69 @@ template <class G> bool stretch_pass(G& g, const StretchArgs& a) {
     return g.ok;
 }
 
+// 0x81ce6500's loop (BoneDeformArgs), lane by lane in the guest's operand order
+template <class G> bool bone_pass(G& g, const BoneDeformArgs& a, std::vector<uint8_t>& undo) {
+    const float* P = a.particles;
+    // (the guest's cross product, lanes 0 to 2: raw_l = x_l y_r(l) - y_l x_r(l), then rotated; first_rot: the first
+    // product's operands are (x_r(l), y_l) instead, as the guest takes them for Y)
+    auto cross = [&](const float* x, const float* y, float* out, bool first_rot) {
+        float raw[3];
+        for (int l = 0; l < 3; l++) {
+            const int r = l == 2 ? 0 : l + 1;
+            const float p = first_rot ? g.mul(g.in(y[r]), g.in(x[l])) : g.mul(g.in(x[l]), g.in(y[r]));
+            raw[l] = g.sub(p, g.mul(g.in(y[l]), g.in(x[r])));
+        }
+        out[0] = raw[1], out[1] = raw[2], out[2] = raw[0];
+    };
+    auto inv_len = [&](const float* v, bool z_first) {
+        const float xy = g.add(g.mul(v[0], v[0]), g.mul(v[1], v[1])), zz = g.mul(v[2], v[2]);
+        return inv_sqrt(g, z_first ? g.add(zz, xy) : g.add(xy, zz));
+    };
+    for (int32_t n = 0; n < a.count && g.ok; n++) {
+        const uint32_t e = a.entries[n];
+        uint16_t ix[3];
+        std::memcpy(ix, a.tri + (e >> 16), 6);
+        const V4 p0 = load(P, ix[0]), p1 = load(P, ix[1]), p2 = load(P, ix[2]);
+        float c[3], ea[3], eb[3], nn[3];
+        for (int l = 0; l < 3; l++) {
+            c[l] = g.mul(g.add(g.add(g.in(p0.v[l]), g.in(p1.v[l])), g.in(p2.v[l])), g.in(a.third[l]));
+            ea[l] = g.sub(p0.v[l], c[l]);
+            eb[l] = g.sub(p1.v[l], c[l]);
+        }
+        cross(ea, eb, nn, false);
+        const uint8_t* rec = a.records + 64 * (size_t)n;
+        auto apply = [&](const uint8_t* r, float* out) {
+            const float rx = g.in(field(r, 0)), ry = g.in(field(r, 4)), rz = g.in(field(r, 8)), rw = g.in(field(r, 12));
+            for (int l = 0; l < 3; l++)
+                out[l] = g.add(g.mul(c[l], rw), g.add(g.add(g.mul(ea[l], rx), g.mul(eb[l], ry)), g.mul(nn[l], rz)));
+        };
+        float U[3], V[3], X[3], Y[3], pos[3];
+        apply(rec, U);
+        apply(rec + 32, V);
+        cross(V, U, X, false);
+        const float iV = inv_len(V, false), iX = inv_len(X, true);
+        cross(X, V, Y, true);
+        const float iY = inv_len(Y, true);
+        apply(rec + 48, pos);
+        float col[16] = {};
+        for (int l = 0; l < 3; l++) {
+            col[l] = g.mul(Y[l], iY);
+            col[4 + l] = g.mul(X[l], iX);
+            col[8 + l] = g.mul(V[l], iV);
+            col[12 + l] = pos[l];
+        }
+        col[15] = a.one;
+        if (!g.ok) break;
+        uint8_t* o = a.out + (e & 0xffffu);
+        const size_t at = undo.size();
+        undo.resize(at + 72);
+        std::memcpy(undo.data() + at, &o, 8);
+        std::memcpy(undo.data() + at + 8, o, 64);
+        std::memcpy(o, col, 64);
+    }
+    return g.ok;
+}
+
 }   // namespace
 
 namespace {
@@ -562,6 +677,22 @@ bool range_apply(const RangeArgs& a) {
 bool stretch_apply(const StretchArgs& a) {
     return run_pass(a.particles, a.slow, [&](Block& b) { return stretch_vec(b, a); },
                     [&](auto& g) { return stretch_pass(g, a); });
+}
+
+bool bone_deform(const BoneDeformArgs& a) {
+    thread_local std::vector<uint8_t> undo;
+    undo.clear();
+    Block b(a.slow && a.slow->fz, true);
+    if (bone_vec(b, a, undo)) return true;
+    for (size_t at = undo.size(); at >= 72; at -= 72) {
+        uint8_t* o;
+        std::memcpy(&o, undo.data() + at - 72, 8);
+        std::memcpy(o, undo.data() + at - 64, 64);
+    }
+    if (!a.slow) return false;
+    undo.clear();
+    Slow s{a.slow};
+    return bone_pass(s, a, undo);
 }
 
 }   // namespace hl::math

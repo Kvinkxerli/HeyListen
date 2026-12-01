@@ -376,6 +376,22 @@ extern "C" int hl_math_cloth_stretch(int32_t count, void* particles, const void*
     return math::stretch_apply(a) ? 1 : 0;
 }
 
+extern "C" int hl_math_bone_deform(const hl_math_bone* b, const hl_math_exact* ex) {
+    const auto* g = static_cast<const uint8_t*>(b->global);
+    math::BoneDeformArgs a;
+    a.count = b->count;
+    a.entries = static_cast<const uint32_t*>(b->entries);
+    a.records = static_cast<const uint8_t*>(b->records);
+    a.particles = static_cast<const float*>(b->particles);
+    a.tri = static_cast<const uint8_t*>(b->tri);
+    a.out = static_cast<uint8_t*>(b->out);
+    std::memcpy(a.third, g + 0x160, 16);
+    std::memcpy(&a.one, g + 0x60, 4);
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    a.slow = ex ? &host : nullptr;
+    return math::bone_deform(a) ? 1 : 0;
+}
+
 extern "C" int hl_math_last_why(uint64_t values[3]) {
     const int w = (int)math::last_why;
     math::last_why = math::Why::none;
