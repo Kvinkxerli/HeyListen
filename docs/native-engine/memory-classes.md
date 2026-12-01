@@ -185,3 +185,28 @@ Block R, the game's own rendering (bounds the 3050 at 1440p native: GPU 14.5 ms 
   and the Jacobian builder 0x819aeae8, bounded numeric code, as native kernels), then a sample of the main thread alone to
   split its own work.
 - The 3050's session started the pool-idle A/B (rfchain6 / rf10.sh; NOTE its arms: A = RX_VK_POOL_IDLE=600, B = default).
+
+## The owner's order of 1 Dec 16:10 and where the physics rewrite starts
+
+"lance la réécriture native de toute la physique, optimise quand le sondage a signale; toute optimisation qui réduit le temps
+d'attente / temps de travail est bonne à prendre même si elle ne donne pas de gains visible", and the work discarded earlier
+for no visible gain is to be judged again (weaker machines).
+
+Done at once: `RX_VK_COLLECT_GAPS` on by default (440f376de). To do, in order:
+1. The visibility item's join by an event instead of 20 us polls (site lr 0x8009a478 in 0x800998a0; the SDK calls there are
+   0x851063b0 then 0x85106220; the counter is the u32 at the item's +500 against a saved value; a global flag byte chooses the
+   sleeping form). The game's own code decides when a part is done, so the event must be set where that counter moves: find its
+   writers first (a native gate on the item, as hl::vis has).
+2. Defaults after a gate (whole suite, pictures, both machines): `RX_VK_DRAW_FRONT_UNLOCKED` (0 wrong in 1.3 M checks),
+   `RX_VK_DEPTH_BUCKET=128` with a pool idle that the VRAM rule bounds (the 3050's A/B of RX_VK_POOL_IDLE=600 is running: arms
+   A = 600, B = default), `HOS_COLD_WATCH` once its 7 to 8 late marks in 150 s are explained, `HL_VIS=1` (no fault in 3 rounds).
+3. Native physics. What exists: `hl::math` (engine/native/src/math: BodyBox, Bounds, MotionStep, Support; HL_MATH on by default),
+   physics-loops.md sections 8 and 9 (units u1 to u3 and subIntegrateLastStep 0x8182dc20) and its exactness rules (section 4).
+   Order from critical-jobs.md and physics-loops.md, each unit with the differential check of "The first three replacements":
+   a. the solver task 0x819b8e20 whole (0.41 ms of the chain, 0.375 alone: the largest serial stretch): its `process` slot is
+      answered by a64_lookup_replaced with no new lift; read its inputs and outputs first (physics-loops.md 2.1);
+   b. the Jacobian builder 0x819aeae8;
+   c. the step driver 0x803749e0 and its tasks in order (physics-loops.md 1.3), the narrow phase 0x8191ee00 (six instances),
+      the broad phase, the point queries 0x82bcfae0;
+   d. Havok Cloth (0x8016b320, 0x80166100).
+   Start of the next session: read physics-loops.md 2.1, 4, 8 and 9, then the solver task's lifted body (local).
