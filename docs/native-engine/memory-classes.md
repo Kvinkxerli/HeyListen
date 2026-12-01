@@ -76,3 +76,18 @@ written in steady play.
   measured link); 630 pages a frame are written back by the 30-present deadline; the CPU read NONE of the pages put off
   (0.00 a frame at a CPU read, 0.00 at a sync); 16 MB a frame go through the write-back's diff. A/B running:
   `RX_VK_WB_LAZY_FRAMES=3000` against the default 30.
+- 1 Dec, M4a (`RX_VK_WB_LAZY_FRAMES=3000` against 30, on M2+M3): Market 61.1 against 60.8, Field 65.8 against 65.9: nothing.
+- 1 Dec, R1 / R2 (render target images): `RX_VK_POOL_IDLE=120` on the main PC still makes 57 % of them new;
+  `RX_VK_DEPTH_BUCKET=128` (rf1e) raises the reuse (5,977 against 977 in a Market run) but 9,147 are still made new:
+  other shapes churn too. `RX_VK_POOL_SHAPES=1` (rf1f) counts them by shape.
+- 1 Dec, THE QUESTION THE NULL RESULTS RAISE: nothing taken off the order thread moves the 3050's Market from 60 to 61 fps.
+  Hypothesis: the frame is not bound by the order thread's CPU but by a loop through the GPU. The game's culling job polls
+  for the previous frame's culling results (block R4), which the frame's LAST submission writes: the GPU must have run the
+  whole frame's work before the next frame's culling can go on (the log's own line: "GPU tail before the late waits: 7.62 ms
+  busy with no gap before the waited value's end"; 4.5 ms on the 5070). The period would then be the GPU's frame time
+  (12.4 to 12.9 ms in the Market on the 3050) plus a serial CPU head of about 3 to 4 ms (culling, the first draws, their
+  recording), and the order thread fills the time it is given. Same shape on the 5070: GPU 7.1 ms, frame 8.3 to 10 ms, the
+  main thread blocked 72 % of the time. Test running on the 3050: render resolution 100 % against 33 %.
+  If confirmed, the lever for both targets (120 fps on the 3050, 200 on the 5070, the owner's order of 12:45) is to take the
+  GPU's frame out of that loop: the R4 writers run ahead of the frame's remaining GPU work, or their inputs are produced
+  earlier; the memory steps stay as CPU relief.
