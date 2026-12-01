@@ -238,6 +238,16 @@ static int reserve_guest(void) {
                 if (p == (void *)A64_HOST_BASE) {
                     hos_guest_memfd = fd;
                     hos_log("mem: the guest window is a memfd's (%d), shared with the GPU as dma-bufs", fd);
+                    /* (issue 136) HOS_GUEST_HUGE=1 (Linux, off by default): ask for huge pages on the memfd guest window
+                       (MADV_HUGEPAGE), so a shmem_enabled of "advise" or "inherit" under /sys/kernel/mm/transparent_hugepage
+                       gives it 64 KB or 2 MB folios: about 4 to 5 times fewer page faults a session on RADV (RX 9070 XT), with no
+                       longer submissions (the re-pinning of issue 312 did not show). The window's MADV_NOHUGEPAGE (issue 312, HOS_THP) is
+                       never reached on this path */
+                    if (getenv("HOS_GUEST_HUGE") && atoi(getenv("HOS_GUEST_HUGE")) != 0) {
+                        const int r = madvise(p, GUEST_SPACE, 14 /* MADV_HUGEPAGE */);
+                        hos_log("mem: HOS_GUEST_HUGE: MADV_HUGEPAGE on the guest window: %s (errno %d)", r == 0 ? "ok" : "refused",
+                                r == 0 ? 0 : errno);
+                    }
                     return 1;
                 }
                 if (p != MAP_FAILED) munmap(p, GUEST_SPACE);

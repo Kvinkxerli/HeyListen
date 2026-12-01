@@ -2,7 +2,7 @@
  "schema": 1,
  "generated_by": "engine/scripts/list_switches.py",
  "scope": "C, C++ and headers under engine/ (engine/tests and vendored trees other than a64-kit excluded) and the Python the builder, the lifter and the scripts run: getenv, std::getenv, _wgetenv, the code's own env helpers and table-driven reads, and os.environ.",
- "count": 1652,
+ "count": 1653,
  "switches": [
   {
    "name": "A64_",
@@ -1802,7 +1802,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 1930
+     "line": 1940
     }
    ],
    "default": "unset",
@@ -1823,7 +1823,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 1566
+     "line": 1576
     }
    ],
    "default": "unset",
@@ -3006,7 +3006,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 609
+     "line": 619
     }
    ],
    "default": "unset",
@@ -3027,7 +3027,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 730
+     "line": 740
     }
    ],
    "default": "off (unset)",
@@ -4609,7 +4609,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 392
+     "line": 402
     },
     {
      "path": "host/hos_update.c",
@@ -5212,7 +5212,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2021
+     "line": 2031
     }
    ],
    "default": "unset",
@@ -5687,7 +5687,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2354
+     "line": 2364
     }
    ],
    "default": "unset",
@@ -6237,7 +6237,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     },
     {
      "path": "host/nn_os_sync.c",
@@ -6350,7 +6350,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 2183
+     "line": 2193
     }
    ],
    "default": "off (unset)",
@@ -6392,7 +6392,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 677
+     "line": 687
     }
    ],
    "default": "unset",
@@ -6455,7 +6455,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2378
+     "line": 2388
     }
    ],
    "default": "unset",
@@ -7072,6 +7072,27 @@
    "use": null
   },
   {
+   "name": "HOS_GUEST_HUGE",
+   "area": "memory",
+   "group": "Guest memory and captures",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hos_main.c",
+     "line": 246
+    }
+   ],
+   "default": "off (unset)",
+   "values": "on or off (0, false, off, no and empty are off); the description names `0`, `1`",
+   "explanation": "(Issue 136) HOS_GUEST_HUGE=1 (Linux, off by default): ask for huge pages on the memfd guest window (MADV_HUGEPAGE), so a shmem_enabled of \"advise\" or \"inherit\" under /sys/kernel/mm/transparent_hugepage gives it 64 KB or 2 MB folios: about 4 to 5 times fewer page faults a session on RADV (RX 9070 XT), with no longer submissions (the re-pinning of issue 312 did not show). The window's MADV_NOHUGEPAGE (issue 312, HOS_THP) is never reached on this path.",
+   "comment": "(Issue 136) HOS_GUEST_HUGE=1 (Linux, off by default): ask for huge pages on the memfd guest window (MADV_HUGEPAGE), so a shmem_enabled of \"advise\" or \"inherit\" under /sys/kernel/mm/transparent_hugepage gives it 64 KB or 2 MB folios: about 4 to 5 times fewer page faults a session on RADV (RX 9070 XT), with no longer submissions (the re-pinning of issue 312 did not show). The window's MADV_NOHUGEPAGE (issue 312, HOS_THP) is never reached on this path.",
+   "documented_in": null,
+   "source": "comment at host/hos_main.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
    "name": "HOS_GUEST_LIBC",
    "area": "memory",
    "group": "Guest memory and captures",
@@ -7246,15 +7267,15 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 2059
+     "line": 2069
     },
     {
      "path": "host/hos_main.c",
-     "line": 2105
+     "line": 2115
     },
     {
      "path": "host/hos_main.c",
-     "line": 2138
+     "line": 2148
     },
     {
      "path": "host/mkw_glue.c",
@@ -8162,12 +8183,12 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 751
+     "line": 761
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_main.c:751 (in `submit_thread_at_start()`) reads it as a text value: `const char *user = hos_submit_thread_user_value(mesa, getenv(HOS_SUBMIT_THREAD_MARK));`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_main.c:761 (in `submit_thread_at_start()`) reads it as a text value: `const char *user = hos_submit_thread_user_value(mesa, getenv(HOS_SUBMIT_THREAD_MARK));`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -8735,7 +8756,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 259
+     "line": 269
     }
    ],
    "default": "off (unset)",
@@ -9289,7 +9310,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 2175
+     "line": 2185
     }
    ],
    "default": "unset",
@@ -9310,12 +9331,12 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 1209
+     "line": 1219
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_main.c:1209 (in `oot_teleport()`) reads it as a text value: `const char *event_env = getenv(\"HOS_OOT_TELEPORT_EVENT\");`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_main.c:1219 (in `oot_teleport()`) reads it as a text value: `const char *event_env = getenv(\"HOS_OOT_TELEPORT_EVENT\");`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -9331,12 +9352,12 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 1211
+     "line": 1221
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_main.c:1211 (in `oot_teleport()`) reads it as a text value: `const char *starter_env = getenv(\"HOS_OOT_TELEPORT_STARTER\");`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_main.c:1221 (in `oot_teleport()`) reads it as a text value: `const char *starter_env = getenv(\"HOS_OOT_TELEPORT_STARTER\");`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -10073,7 +10094,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2191
+     "line": 2201
     }
    ],
    "default": "unset",
@@ -10140,7 +10161,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2101
+     "line": 2111
     }
    ],
    "default": "unset",
@@ -10320,7 +10341,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2377
+     "line": 2387
     }
    ],
    "default": "off (unset)",
@@ -10429,7 +10450,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     },
     {
      "path": "host/hos_thread.c",
@@ -10785,7 +10806,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 255
+     "line": 265
     }
    ],
    "default": "unset",
@@ -10806,7 +10827,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     },
     {
      "path": "host/hos_thread.c",
@@ -10919,7 +10940,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 2308
+     "line": 2318
     }
    ],
    "default": "off (unset)",
@@ -11857,12 +11878,12 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 750
+     "line": 760
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_main.c:750 (in `submit_thread_at_start()`) reads it as a text value: `const char *mesa = getenv(\"MESA_VK_ENABLE_SUBMIT_THREAD\");`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_main.c:760 (in `submit_thread_at_start()`) reads it as a text value: `const char *mesa = getenv(\"MESA_VK_ENABLE_SUBMIT_THREAD\");`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -12029,7 +12050,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 788
+     "line": 798
     }
    ],
    "default": "unset",
@@ -18664,7 +18685,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -19674,7 +19695,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     },
     {
      "path": "host/rx_backend.c",
@@ -20968,7 +20989,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -22013,7 +22034,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -23404,7 +23425,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 791
+     "line": 801
     }
    ],
    "default": "unset",
@@ -26686,7 +26707,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -28122,7 +28143,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -28608,7 +28629,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 731
+     "line": 741
     },
     {
      "path": "host/nvn_native.c",
@@ -30536,7 +30557,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 757
+     "line": 767
     },
     {
      "path": "host/hos_submit_thread.h",
@@ -30884,7 +30905,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -31613,7 +31634,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -31680,7 +31701,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -31768,7 +31789,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -32728,7 +32749,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -34543,7 +34564,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 658
+     "line": 668
     }
    ],
    "default": "unset",
@@ -34568,7 +34589,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 658
+     "line": 668
     }
    ],
    "default": "unset",
@@ -35648,7 +35669,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 549
+     "line": 559
     }
    ],
    "default": "on (set at the start by host/hos_main.c; =0: off)",
@@ -36405,7 +36426,7 @@
     },
     {
      "path": "host/hos_main.c",
-     "line": 392
+     "line": 402
     },
     {
      "path": "host/hos_update.c",
@@ -36480,16 +36501,16 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 615
+     "line": 625
     },
     {
      "path": "host/hos_main.c",
-     "line": 616
+     "line": 626
     }
    ],
    "default": "unset",
    "values": "a path (text)",
-   "explanation": "undocumented: host/hos_main.c:615 (in `nv_cache_env()`) reads it as a path: `if (getenv(\"__GL_SHADER_DISK_CACHE_PATH\")) {`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_main.c:625 (in `nv_cache_env()`) reads it as a path: `if (getenv(\"__GL_SHADER_DISK_CACHE_PATH\")) {`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -36505,7 +36526,7 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 635
+     "line": 645
     }
    ],
    "default": "unset",
@@ -36526,12 +36547,12 @@
    "files": [
     {
      "path": "host/hos_main.c",
-     "line": 639
+     "line": 649
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hos_main.c:639 (in `nv_cache_env()`) reads it as a text value: `if (!getenv(\"__GL_SHADER_DISK_CACHE_SKIP_CLEANUP\")) {`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hos_main.c:649 (in `nv_cache_env()`) reads it as a text value: `if (!getenv(\"__GL_SHADER_DISK_CACHE_SKIP_CLEANUP\")) {`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
