@@ -36,6 +36,7 @@
                       it wrote. The game gets the translated results only. Counts and the first mismatches, with their
                       inputs and both outputs, go to the log
      HL_MATH_LOG=1    the counters every 10 s (always with the check)
+     HL_MATH_PROBE_CLOTH=1  count what Havok Cloth's collide and solve 0x81b5a3c0 is called with (a measurement)
      HL_MATH_TIME=1   every unit's gate up and each call timed whole, native or translated (a measurement: timed())
    The counters also say which FPCR values the calls came with (the open question of physics-loops.md 4.1). */
 #include "hl_host.h"
@@ -194,6 +195,8 @@ static Unit units[UNITS] = {
 
 /* ---- switches ---- */
 static int mode = HL_MATH_DEFAULT, check = 0, log_on = 0;
+static int probe_cloth;
+static void probe_report(void);
 static _Thread_local int bypass;   /* the check is running the translated function on this thread: its gate says 0 */
 /* ---- HL_MATH_TIME=1: what a unit's call costs, native or translated (a measurement, off by default) ----
    Every unit's gate (or answer) is up; a call is timed whole (time stamp counter) from the gate's entry to its return: a
@@ -255,6 +258,13 @@ __attribute__((constructor)) static void hl_math_switches(void) {
     check = k && atoi(k) == 1;
     log_on = check || getenv("HL_MATH_LOG") != NULL;
     chosen = getenv("HL_MATH_UNITS");
+    {
+        const char *pr = getenv("HL_MATH_PROBE_CLOTH");   /* (1: count what 0x81b5a3c0 is called with: run_probe_cloth) */
+        probe_cloth = pr && atoi(pr) == 1;
+        extern volatile int hl_gate_on_81b5a3c0, hl_gate_on_81b8c000;
+        hl_gate_on_81b5a3c0 = hl_gate_on_81b8c000 = probe_cloth;
+        if (probe_cloth) atexit(probe_report);
+    }
     {
         const char *t = getenv("HL_MATH_TIME");   /* (1: every unit's call timed, native or translated: timed() below) */
         time_on = t && atoi(t) == 1;
@@ -1474,6 +1484,58 @@ static int run_clothbox(Unit *u, Ctx *c) {
     return 1;
 }
 
+/* ---- HL_MATH_PROBE_CLOTH=1: what Havok Cloth's collide and solve (0x81b5a3c0) is called with (a measurement) ----
+   Gates on 0x81b5a3c0 and on 0x81b8c000 that only count and let the translation run: calls a second of each; the mode
+   (w5) and the three flags (bit 0 of w1, w3, w4) by call; the particle count the candidate scan walks (the simulation
+   data's +0x48: x2 +0x18 -> +0x48); the targets of its indirect calls through the global heap objects (the object at
+   *0x84ca78c0: its vtable's +0 and +8; the object at *0x84cb8168: its vtable's +0x20). Logged every 10 s. For the
+   physics map's runtime questions 1 to 4 (physics-loops.md 14.4). */
+static volatile LONG64 pc_calls, pc_solver_calls, pc_combo[64], pc_count_sum, pc_count_max, pc_first_ns;
+static volatile LONG pc_logged;
+static void probe_report(void) {
+    const int64_t now = hos_now_ns(), secs = (now - pc_first_ns) / 1000000000LL;
+    char line[900];
+    int n = snprintf(line, sizeof line, "hl math probe cloth: 0x81b5a3c0 %lld calls, 0x81b8c000 %lld calls in %lld s; "
+                     "particles a call %.1f (max %lld); by (mode, w1, w3, w4):",
+                     (long long)pc_calls, (long long)pc_solver_calls, (long long)secs,
+                     pc_calls ? (double)pc_count_sum / pc_calls : 0.0, (long long)pc_count_max);
+    for (int k = 0; k < 64 && n < (int)sizeof line - 40; k++)
+        if (pc_combo[k]) n += snprintf(line + n, sizeof line - n, " (%d,%d,%d,%d) %lld", k >> 3, k >> 2 & 1, k >> 1 & 1, k & 1,
+                                       (long long)pc_combo[k]);
+    hos_log("%s", line);
+}
+static int run_probe_cloth(Ctx *c) {
+    static int supported = -1;
+    if (!probe_cloth) return 0;
+    if (supported < 0) supported = hl_supported_build();
+    if (!supported) return 0;
+    if (!pc_first_ns) InterlockedCompareExchange64(&pc_first_ns, hos_now_ns(), 0);
+    InterlockedIncrement64(&pc_calls);
+    const uint32_t mode = (uint32_t)c->x[5];
+    const int key = ((mode < 7 ? (int)mode : 7) << 3) | (int)((c->x[1] & 1) << 2 | (c->x[3] & 1) << 1 | (c->x[4] & 1));
+    InterlockedIncrement64(&pc_combo[key]);
+    const int64_t n = (int32_t)G32(G64(c->x[2] + 0x18) + 0x48);
+    InterlockedAdd64(&pc_count_sum, n);
+    for (int64_t m = pc_count_max; n > m && InterlockedCompareExchange64(&pc_count_max, n, m) != m; m = pc_count_max) {}
+    if (InterlockedIncrement(&pc_logged) == 1) {
+        const uint64_t heap = G64(0x84ca78c0ULL), heap2 = G64(0x84cb8168ULL);
+        hos_log("hl math probe cloth: indirect targets: *0x84ca78c0 = %#llx, its vtable +0 %#llx, +8 %#llx; *0x84cb8168 = %#llx, "
+                "its vtable +0x20 %#llx",
+                (unsigned long long)heap, (unsigned long long)(heap ? G64(G64(heap)) : 0),
+                (unsigned long long)(heap ? G64(G64(heap) + 8) : 0), (unsigned long long)heap2,
+                (unsigned long long)(heap2 ? G64(G64(heap2) + 0x20) : 0));
+    }
+    static volatile LONG64 last;
+    const int64_t now = hos_now_ns(), was = last;
+    if (now - was >= 10000000000LL && InterlockedCompareExchange64(&last, now, was) == was) probe_report();
+    return 0;
+}
+static int run_probe_solver(Ctx *c) {
+    (void)c;
+    if (probe_cloth) InterlockedIncrement64(&pc_solver_calls);
+    return 0;
+}
+
 static int u2_on(void) {
     start();
     return units[U2].native_on || units[U2].check_on || time_on;
@@ -1490,6 +1552,8 @@ HL_GATE(817d9d80, "fff55648d2f990a0") { return timed(&units[U3], c, run_body); }
 HL_GATE(8182dc20, "34e889a38dac6751") { return timed(&units[SIL], c, run_sil); }
 HL_GATE(817036a0, "b55701fae919e72f") { return timed(&units[RELXF], c, run); }
 HL_GATE(81c7f880, "19080c61db3e646a") { return timed(&units[BEND], c, run_bend); }
+HL_GATE(81b5a3c0, "f96f0ef08f86608d") { return run_probe_cloth(c); }
+HL_GATE(81b8c000, "fca024621d3048d8") { return run_probe_solver(c); }
 HL_GATE(81b38800, "aa5fe1163300bd2c") { return timed(&units[CLOTHBOX], c, run_clothbox); }
 
 /* (reached through a thunk that tail-calls it directly, f_81743538, and not through the answer table: a gate) */

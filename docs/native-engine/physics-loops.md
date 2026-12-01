@@ -1181,7 +1181,16 @@ guest's, as `sil` does. A loop cannot be left to the translation inside a native
 mode and flags and the loops each takes, to pick the family that carries most of the time; (2) the native driver with
 that family only, declining before anything is written every call whose mode or flags select another family; (3) the
 check by replay as `sil` (the particles, the scratch arrays and everything the callees write, compared); (4) the other
-families one at a time. `0x81b8c000`, `0x81c7d2e0`, `0x81c7bd00` follow; the contact solver (section 10) after them.
+families one at a time.
+
+Step (1), measured (build `ph1j`, `HL_MATH_PROBE_CLOTH=1`: gates on `0x81b5a3c0` and `0x81b8c000` that only count): only
+two combinations of mode and flags occur, every flag clear, mode 0 for 81 to 86 % of the calls and mode 1 for the rest
+(Market 553,352 / 87,990; hyrule-walk 296,233 / 58,884; castle-move 280,224 / 65,079); the w5 == 2 family is never
+taken. Calls a second: 21,400 in the Market (about 356 a 60 Hz step), 11,800 in hyrule-walk, 6,900 in castle-move;
+`0x81b8c000` 13,000 / 8,300 / 4,700. The particle count the candidate scan runs up to: 41.6 a call in the Market (at
+most 216), 36.5 and 33.8 in the two others. So the first native driver needs the mode 0 and mode 1 paths with every flag
+clear, and is called a few hundred times a step on short particle lists: the per-call overhead of a driver (the guest
+calls, the frame) matters as much as the loops. `0x81b8c000`, `0x81c7d2e0`, `0x81c7bd00` follow; the contact solver (section 10) after them.
 
 ## 15. What the native units save (measure, stream PHYS1)
 
