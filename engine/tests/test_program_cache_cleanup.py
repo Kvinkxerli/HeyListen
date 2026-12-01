@@ -48,7 +48,7 @@ class CacheModuleCleanupTests(unittest.TestCase):
         header = (ROOT / 'gpu/vk/vk_shader.h').read_text(encoding='utf-8')
         structs = '\n'.join(block(header, marker) + ';' for marker in ('struct Stage {', 'struct Program {'))
         structs += '\n' + block(source, 'struct DiskRecord {') + ';'
-        functions = line(source, 'std::atomic<int64_t> st_module_ns') + '\n'   # (the preparation's profile counters, which make_module and program_cache_save add to)
+        functions = '#include "spirv_polish.h"\n' + line(source, 'std::atomic<int64_t> st_module_ns') + '\n'   # (the preparation's profile counters, which make_module and program_cache_save add to)
         functions += '\n'.join(block(source, marker) for marker in (
             'VkShaderModule make_module(', 'uint64_t answers_hash(', 'bool answers_fit(', 'void idx_put('))
         # (the records' packing: kKindZstd and what record_pack and record_unpack use. zstd is stubbed in the test: it packs nothing)
@@ -66,12 +66,12 @@ class CacheModuleCleanupTests(unittest.TestCase):
         test_source = ROOT / 'tests/program_cache_cleanup_test.cpp'
         if Path(compiler).stem.lower() == 'cl':
             command = [compiler, '/nologo', '/std:c++20', '/EHsc', '/W4', '/WX', '/D_CRT_SECURE_NO_WARNINGS',
-                       '/I' + str(directory), '/I' + str(ROOT / 'third_party/zstd/lib'), str(test_source), '/Fe:' + str(cls.executable)]
+                       '/I' + str(directory), '/I' + str(ROOT / 'gpu/vk'), '/I' + str(ROOT / 'gpu/vk/eden'), '/I' + str(ROOT / 'third_party/zstd/lib'), str(test_source), '/Fe:' + str(cls.executable)]
             if SANITIZE:
                 command += ['/fsanitize=address', '/Zi']
         else:
             command = [compiler, '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                       '-I' + str(directory), '-I' + str(ROOT / 'third_party/zstd/lib'), str(test_source), '-o', str(cls.executable)]
+                       '-I' + str(directory), '-I' + str(ROOT / 'gpu/vk'), '-I' + str(ROOT / 'gpu/vk/eden'), '-I' + str(ROOT / 'third_party/zstd/lib'), str(test_source), '-o', str(cls.executable)]
             if SANITIZE:
                 command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer']
         result = subprocess.run(command, cwd=directory, capture_output=True, text=True)

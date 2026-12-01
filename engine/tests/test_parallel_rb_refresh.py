@@ -79,7 +79,7 @@ def main():
         "rb_pool.inc": block(memory, "struct Pool {") + ";\n",
         "rb_writeback.inc": block(memory, "struct WriteBack {") + ";\n",
         "rb_refresh.inc": refresh_cut(memory),
-        "rb_bindtail.inc": cut(block(memory, "BufferRef gpu_buffer_bind("),
+        "rb_bindtail.inc": cut(block(memory, "BufferRef gpu_buffer_bind_main(uint64_t gpu, uint64_t size, bool written) {"),
                                "if (!pool_synced_for(*p, rec_epoch(), texture_segment())) mirror_sync(*p);",
                                "return remember({p->mirror"),
         "rb_texture.inc": "\n".join(block(texture, m) for m in (
