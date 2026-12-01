@@ -21,7 +21,7 @@ def build(tmp):
     if not compiler:
         return None
     exe = Path(tmp) / "net_test.exe"
-    cmd = [compiler, "-std=gnu11", "-Wall", "-Wextra", "-O1", "-o", str(exe), str(ROOT / "tests" / "hl_coop_net_test.c")]
+    cmd = [compiler, "-std=gnu11", "-Wall", "-Wextra", "-O1", "-DHL_COOP_NET_LOOPBACK_ONLY", "-o", str(exe), str(ROOT / "tests" / "hl_coop_net_test.c")]
     if compiler.lower().find("mingw") >= 0 or exe.suffix == ".exe" and __import__("os").name == "nt":
         cmd.append("-lws2_32")
     r = subprocess.run(cmd, text=True, capture_output=True)

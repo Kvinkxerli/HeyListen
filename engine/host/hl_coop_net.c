@@ -145,7 +145,13 @@ int hl_net_open(const char *host_port, const char *join, const char *pass) {
     struct sockaddr_in me;
     memset(&me, 0, sizeof me);
     me.sin_family = AF_INET;
+#ifdef HL_COOP_NET_LOOPBACK_ONLY
+    /* (the unit test: both ends are on this PC; a socket open to the network makes Windows' firewall ask the user about every
+       freshly built test program) */
+    me.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+#else
     me.sin_addr.s_addr = htonl(INADDR_ANY);
+#endif
     if (host_port) {
         const long p = strtol(host_port, NULL, 10);
         if (p < 1024 || p > 65535) { hos_log("coop net: the host port must be 1024..65535"); sock_close(N.s); return 0; }
