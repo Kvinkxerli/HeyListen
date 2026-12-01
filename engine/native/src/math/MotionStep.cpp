@@ -10,6 +10,7 @@
 
 #include "hl/math/Exact.h"
 #include "hl/math/Ops.h"
+#include "hl/math/Vec.h"
 
 #if defined(__clang__)
 #pragma clang fp contract(off)
@@ -306,6 +307,95 @@ bool motion_step(const MotionStepIn& in, MotionStepOut& out, MotionDecline& why)
         return false;
     }
     why = MotionDecline::none;
+    return true;
+}
+
+// ---- the common motion, in four-lane blocks (A's word at +24 clear, B's bit 5 clear: no clamp, no n path, no
+// modifier, no choice of the smaller velocities), read and written in place ----
+namespace {
+template <int A, int B, int C, int D> inline F4 sh(F4 v) { return _mm_shuffle_ps(v, v, _MM_SHUFFLE(D, C, B, A)); }
+inline F4 ld2(const void* p) { return _mm_castpd_ps(_mm_load_sd(static_cast<const double*>(p))); }   // (x, y, 0, 0)
+}   // namespace
+
+bool motion_fast(uint8_t* m, const float* a, const float* b, const uint8_t* data, const uint8_t* global, bool fz,
+                 MotionFastOut& out) {
+    Block k(fz);
+    Guard g;   // (the three binary64 additions and the narrowings)
+    const M4 L3 = lanes(7), L2 = lanes(3), L1 = lanes(1);
+    const F4 c = load4(reinterpret_cast<const float*>(global + 96));
+    // 1. the differences: V lanes (0, 1, 2), W lanes (4, 5, 3)
+    const F4 av = load4(a), bv = load4(b);
+    const F4 aw = _mm_shuffle_ps(load4(a + 4), av, _MM_SHUFFLE(3, 3, 1, 0)), bw = _mm_shuffle_ps(load4(b + 4), bv, _MM_SHUFFLE(3, 3, 1, 0));
+    const F4 dv = k.sub(av, bv, L3), dw = k.sub(aw, bw, L3);
+    // 5. the new velocities
+    const F4 q0 = load4(reinterpret_cast<const float*>(data + 192)), q1 = load4(reinterpret_cast<const float*>(data + 208));
+    const F4 m1 = k.mul(q1, splat(*reinterpret_cast<const float*>(data + 136)), L3);
+    const F4 nw = k.mul(k.add(bw, k.mul(dw, q0, L3), L3), m1, L3);
+    const F4 nv = k.mul(k.add(k.mul(dv, q0, L3), bv, L3), m1, L3);
+    // 6. damping: lanes 2 and 3 of C - FMIN(t d, C)
+    const F4 t = _mm_movelh_ps(ld2(data + 96), ld2(data + 96));   // (t0, t1, t0, t1)
+    uint16_t hd[4];
+    std::memcpy(hd, m + kDamp, 8);
+    const F4 d = _mm_castsi128_ps(_mm_slli_epi32(_mm_cvtepu16_epi32(_mm_loadl_epi64(reinterpret_cast<const M4*>(hd))), 16));
+    const M4 L23 = lanes(12);
+    const F4 f = k.sub(c, k.min(k.mul(t, d, L23), c, L23), L23);
+    const F4 iw = k.mul(dw, bcast<2>(f), L3), iv = k.mul(dv, bcast<3>(f), L3);
+    // (the previous V and W, read before the stores)
+    const F4 pv = load4(reinterpret_cast<const float*>(m + kVel));
+    const F4 pw = _mm_shuffle_ps(load4(reinterpret_cast<const float*>(m + kVel + 16)), pv, _MM_SHUFFLE(3, 3, 1, 0));
+    out.still_record = (_mm_movemask_ps(fb(_mm_and_si128(k.eqz(pv, L3), k.eqz(pw, L3)))) & 7) == 7;
+    const int nonzero = (_mm_movemask_ps(fb(k.eqz(iw, L3))) & _mm_movemask_ps(fb(k.eqz(iv, L3))) &
+                         _mm_movemask_ps(fb(k.eqz(nw, L3))) & _mm_movemask_ps(fb(k.eqz(nv, L3)))) & 7;
+    out.moving = nonzero != 7;
+    // 9. integration
+    double com[3];
+    std::memcpy(com, m + kCom, 24);
+    for (int j = 0; j < 3; j++) g.in(com[j]);
+    F4 qn = _mm_setzero_ps();
+    if (out.moving) {
+        const F4 h = _mm_movelh_ps(ld2(global + 336), ld2(global + 336));
+        const F4 av2 = k.mul(k.mul(nv, t, L3), h, L3), x = k.mul(nw, t, L3);
+        const F4 sq = k.mul(av2, av2, L3);
+        const F4 s2 = bcast<0>(k.add(bcast<2>(sq), k.add(bcast<0>(sq), bcast<1>(sq), L1), L1));
+        const F4 c1 = _mm_movelh_ps(ld2(global + 1008), ld2(global + 1008)), c2 = _mm_movelh_ps(ld2(global + 1024), ld2(global + 1024));
+        const F4 c3 = _mm_movelh_ps(ld2(global + 1040), ld2(global + 1040));
+        const F4 kq2 = k.add(c, k.mul(s2, k.add(c1, k.mul(s2, k.add(c2, k.mul(c3, s2, L2), L2), L2), L2), L2), L2);
+        const F4 kq = _mm_movelh_ps(kq2, kq2);   // (k0, k1, k0, k1)
+        const F4 q = load4(reinterpret_cast<const float*>(m + kQuat));
+        const F4 e = k.sub(k.mul(sh<1, 2, 0, 1>(av2), q, L3), k.mul(av2, sh<1, 2, 0, 1>(q), L3), L3);
+        const F4 qv = k.add(k.add(k.mul(av2, bcast<3>(q), L3), sh<1, 2, 0, 3>(e), L3), k.mul(q, kq, L3), L3);
+        const F4 pq = k.mul(av2, q, L3);
+        const F4 dot = k.add(k.add(bcast<0>(pq), bcast<1>(pq), L1), bcast<2>(pq), L1);
+        const F4 w = k.sub(k.mul(kq, bcast<3>(q), L1), dot, L1);
+        qn = _mm_blend_ps(qv, bcast<0>(w), 8);
+        const F4 qq = k.mul(qn, qn);
+        const F4 nn = bcast<0>(k.add(k.add(bcast<0>(qq), bcast<1>(qq), L1), k.add(bcast<2>(qq), bcast<3>(qq), L1), L1));
+        qn = k.div(qn, k.sqrt(nn, L1));
+        alignas(16) float xs[4];
+        store4(xs, x);
+        for (int j = 0; j < 3; j++) com[j] = g.add(com[j], (double)xs[j]);
+    }
+    // 11. the cell position and the accumulators' lanes
+    for (int j = 0; j < 3; j++) out.cell_pos[j] = g.narrow(com[j]);
+    out.cell_pos[3] = 0.0f;
+    if (!k.ok() || !g.ok) return false;
+    // 8. the stores (after every test: nothing is written when the block gives up)
+    alignas(16) float s[4];
+    store4(s, _mm_blend_ps(iv, bcast<2>(iw), 8));   // (iV x, y, z, iW z)
+    std::memcpy(m + kInt, s, 16);
+    store4(s, iw);
+    std::memcpy(m + kInt + 16, s, 8);
+    store4(s, _mm_blend_ps(nv, bcast<2>(nw), 8));   // (nV x, y, z, nW z)
+    std::memcpy(m + kVel, s, 16);
+    store4(s, nw);
+    std::memcpy(m + kVel + 16, s, 8);
+    const uint16_t one = 0x3f80;
+    std::memcpy(m + kOne, &one, 2);
+    if (out.moving) {
+        std::memcpy(m + kCom, com, 24);
+        store4(s, qn);
+        std::memcpy(m + kQuat, s, 16);
+    }
     return true;
 }
 

@@ -259,6 +259,20 @@ extern "C" int hl_math_motion_second(const void* motion, const void* a, const vo
     return exact ? 2 : 1;
 }
 
+extern "C" int hl_math_motion_fast(void* motion, const void* a, const void* b, const void* data, const void* global,
+                                   int fz, hl_math_motion_plan* plan) {
+    math::MotionFastOut out;
+    if (!math::motion_fast(static_cast<uint8_t*>(motion), static_cast<const float*>(a), static_cast<const float*>(b),
+                           static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(global), fz != 0, out))
+        return 0;
+    plan->moving = out.moving;
+    plan->still_record = out.still_record;
+    plan->body_flag = 0;
+    plan->clamp_v = plan->clamp_w = plan->n_path = 0;
+    std::memcpy(plan->cell_pos, out.cell_pos, sizeof plan->cell_pos);
+    return 1;
+}
+
 extern "C" int hl_math_cell_lanes(const float pos[4], float cx, const hl_math_exact* ex, int32_t acc[4]) {
     const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
     bool exact = false;

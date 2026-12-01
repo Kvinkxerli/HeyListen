@@ -10,6 +10,7 @@
 
 #include "hl/math/Exact.h"
 #include "hl/math/Ops.h"
+#include "hl/math/Vec.h"
 
 #if defined(__clang__)
 #pragma clang fp contract(off)
@@ -47,17 +48,133 @@ struct Undo {
 };
 thread_local std::vector<Undo> undo_log;
 
-// A pass with the Guard; when it gives up, every particle written put back and the pass made again with the exact
-// operations (when the caller gave them; else false)
-template <class F> bool run_pass(float* P, const ExactHost* slow, F&& pass) {
+// A pass in four-lane blocks (hl/math/Vec.h, NaN lanes carried: the cloths' particles keep a quiet NaN in their fourth
+// lane); when its mask is not empty, every particle written put back and the pass made again with the exact operations
+// (when the caller gave them; else false)
+template <class V, class F> bool run_pass(float* P, const ExactHost* slow, V&& vec, F&& pass) {
     undo_log.clear();
-    FastNaN g;   // (the cloths' particles keep a quiet NaN in their fourth lane: carried as Arm carries it)
-    if (pass(g)) return true;
+    Block b(slow && slow->fz, true);
+    if (vec(b)) return true;
     for (size_t i = undo_log.size(); i-- > 0;) std::memcpy(P + 4 * (size_t)undo_log[i].index, undo_log[i].before.v, 16);
     if (!slow) return false;
     undo_log.clear();
     Slow s{slow};
     pass(s);
+    return true;
+}
+
+const M4 kL1 = lanes(1), kL2 = lanes(3), kL3 = lanes(7), kL4 = lanes(15);
+inline F4 rot(F4 v) { return _mm_shuffle_ps(v, v, _MM_SHUFFLE(3, 0, 2, 1)); }   // (v1, v2, v0, v3)
+inline F4 pair(float x, float y) { return _mm_setr_ps(x, y, x, y); }
+inline void vstore(float* P, uint32_t i, F4 x) {
+    undo_log.push_back({i, load(P, i)});
+    store4(P + 4 * (size_t)i, x);
+}
+// 1 / sqrt(L) in lane 0 (L broadcast): the estimate refined by one step where L is above the largest subnormal, else 0
+F4 vinv_sqrt(Block& b, F4 l) {
+    const M4 above = _mm_and_si128(b.above_subnormal(l, kL1), kL1);
+    const F4 r = b.rsqrte(l, above);
+    const F4 inv = b.mul(r, b.rsqrts(l, b.mul(r, r, above), above), above);
+    return select(_mm_shuffle_epi32(above, 0), inv, _mm_setzero_ps());
+}
+
+// bend's pass in blocks (the scalar pass below says each operation; the lanes here are the guest's own)
+bool bend_vec(Block& b, const BendArgs& a) {
+    float* P = a.particles;
+    const F4 thr = pair(a.threshold[0], a.threshold[1]), C = pair(a.c[0], a.c[1]), g50 = pair(a.g50[0], a.g50[1]);
+    const F4 k = splat(a.k);
+    for (int32_t n = 0; n < a.count; n++) {
+        const uint8_t* rec = a.constraints + 32 * (size_t)n;
+        uint16_t ix[4];
+        std::memcpy(ix, rec + 24, 8);
+        F4 r[6];
+        for (int j = 0; j < 6; j++) r[j] = splat(field(rec, 4 * j));
+        const F4 pa = load4(P + 4 * (size_t)ix[0]), pb = load4(P + 4 * (size_t)ix[1]);
+        const F4 pc = load4(P + 4 * (size_t)ix[2]), pd = load4(P + 4 * (size_t)ix[3]);
+        const F4 e1 = b.sub(pa, pc, kL3), e2 = b.sub(pd, pc, kL3), e3 = b.sub(pb, pc, kL3);
+        const F4 nn = b.sub(b.mul(e2, rot(e1), kL3), b.mul(e1, rot(e2), kL3), kL3);
+        const F4 mm = b.sub(b.mul(e3, rot(e2), kL3), b.mul(e2, rot(e3), kL3), kL3);
+        const F4 sn = b.mul(nn, nn, kL3), sm = b.mul(mm, mm, kL3);
+        const F4 l1 = b.add(b.add(bcast<1>(sn), bcast<2>(sn), kL1), bcast<0>(sn), kL1);
+        const F4 l2 = b.add(bcast<0>(sm), b.add(bcast<1>(sm), bcast<2>(sm), kL1), kL1);
+        const F4 i1 = vinv_sqrt(b, l1), i2 = vinv_sqrt(b, l2);
+        const F4 len1 = b.mul(l1, i1, kL1), len2 = b.mul(l2, i2, kL1);
+        const F4 nr = _mm_blend_ps(rot(nn), _mm_setzero_ps(), 8), mr = _mm_blend_ps(rot(mm), _mm_setzero_ps(), 8);
+        const F4 sv = b.add(b.mul(nr, i1, kL4), b.mul(mr, i2, kL4), kL4);
+        const F4 ss = b.mul(sv, sv, kL3);
+        const F4 i3 = vinv_sqrt(b, b.add(b.add(bcast<0>(ss), bcast<1>(ss), kL1), bcast<2>(ss), kL1));
+        const F4 nh = b.mul(sv, i3, kL4);
+        const F4 se = b.mul(e2, e2, kL3);
+        const F4 le = b.add(bcast<2>(se), b.add(bcast<0>(se), bcast<1>(se), kL1), kL1);
+        const F4 prod = b.mul(len1, len2, kL1);
+        const F4 q = (bits(lane0(le)) & 0x7f800000u) ? b.div(C, le, kL2) : _mm_setzero_ps();
+        const F4 q2 = b.mul(bcast<0>(prod), q, kL2);
+        const F4 t = b.mul(q2, r[5], kL2);
+        const F4 kk = bcast<0>(b.mul(r[4], k, kL1));
+        const F4 sel = select(b.gt(b.mul(t, t, kL2), thr, kL2), g50, kk);
+        const F4 bv = b.add(b.add(b.add(b.mul(pa, r[0]), b.mul(pb, r[1])), b.mul(pc, r[2])), b.mul(pd, r[3]));
+        const F4 D = b.add(b.mul(b.mul(nh, q2), r[5]), bv);
+        const F4 wa = splat(field(a.data, 16 * (size_t)ix[0] + 4)), wb = splat(field(a.data, 16 * (size_t)ix[1] + 4));
+        const F4 wc = splat(field(a.data, 16 * (size_t)ix[2] + 4)), wd = splat(field(a.data, 16 * (size_t)ix[3] + 4));
+        const F4 ca = b.mul(b.mul(r[0], sel, kL2), wa, kL2), cb = b.mul(b.mul(sel, r[1], kL2), wb, kL2);
+        const F4 cc = b.mul(b.mul(sel, r[2], kL2), wc, kL2), cd = b.mul(b.mul(sel, r[3], kL2), wd, kL2);
+        vstore(P, ix[0], b.add(pa, b.mul(ca, D)));
+        vstore(P, ix[1], b.add(load4(P + 4 * (size_t)ix[1]), b.mul(D, cb)));
+        vstore(P, ix[2], b.add(load4(P + 4 * (size_t)ix[2]), b.mul(D, cc)));
+        vstore(P, ix[3], b.add(b.mul(D, cd), load4(P + 4 * (size_t)ix[3])));
+    }
+    return b.ok();
+}
+
+bool link_vec(Block& b, const LinkArgs& a) {
+    float* P = a.particles;
+    const F4 k = splat(a.k);
+    for (int32_t n = 0; n < a.count; n++) {
+        const uint8_t* rec = a.constraints + 12 * (size_t)n;
+        uint16_t ix[2];
+        std::memcpy(ix, rec, 4);
+        const F4 pb = load4(P + 4 * (size_t)ix[1]), pa = load4(P + 4 * (size_t)ix[0]);
+        const F4 d = b.sub(pb, pa);
+        const F4 sq = b.mul(d, d, kL3);
+        const F4 l2 = b.add(b.add(bcast<0>(sq), bcast<1>(sq), kL1), bcast<2>(sq), kL1);
+        const F4 inv = vinv_sqrt(b, l2);
+        const F4 len = b.mul(l2, inv, kL1);
+        const F4 t = bcast<0>(b.mul(b.mul(b.sub(len, splat(field(rec, 4)), kL1), splat(field(rec, 8)), kL1), k, kL1));
+        const F4 dn = b.mul(b.mul(d, inv), t);
+        vstore(P, ix[0], b.add(pa, b.mul(dn, splat(field(a.data, 16 * (size_t)ix[0] + 4)))));
+        vstore(P, ix[1], b.sub(load4(P + 4 * (size_t)ix[1]), b.mul(dn, splat(field(a.data, 16 * (size_t)ix[1] + 4)))));
+    }
+    return b.ok();
+}
+
+bool box_vec(Block& b, const ClothBoxArgs& a, float out[6][4]) {
+    const F4 big = load4(a.big), neg = _mm_xor_ps(big, _mm_set1_ps(-0.0f));
+    F4 bx[6] = {big, neg, big, neg, big, neg};
+    const F4 half = splat(0.5f), three_halves = splat(1.5f);
+    for (int32_t i = 0; i < a.count; i++) {
+        const F4 p = load4(a.p + 4 * (size_t)i);
+        const uint32_t w = a.words[i];
+        if (w != 0 || !(_mm_movemask_ps(fb(b.eqz(splat(field(a.data, 16 * (size_t)i + 4)), kL1))) & 1)) {
+            const F4 q = load4(a.q + 4 * (size_t)i);
+            const F4 d = b.sub(p, q);
+            const F4 h = b.add(q, b.mul(d, half)), t = b.add(q, b.mul(d, three_halves));
+            bx[2] = b.min(b.min(bx[2], h), t);
+            bx[3] = b.max(b.max(bx[3], h), t);
+            if (w & 0x80000000u) {
+                bx[4] = b.min(b.min(bx[4], h), t);
+                bx[5] = b.max(b.max(bx[5], h), t);
+            }
+        }
+        bx[0] = b.min(bx[0], p);
+        bx[1] = b.max(bx[1], p);
+    }
+    const F4 r = splat(a.r);
+    bx[3] = b.add(bx[3], r);
+    bx[2] = b.sub(bx[2], r);
+    bx[5] = b.add(bx[5], r);
+    bx[4] = b.sub(bx[4], r);
+    if (!b.ok()) return false;
+    for (int k = 0; k < 6; k++) store4(out[k], bx[k]);
     return true;
 }
 
@@ -234,19 +351,19 @@ template <class G> bool box_pass(G& g, const ClothBoxArgs& a, float out[6][4]) {
 }   // namespace
 
 bool cloth_box(const ClothBoxArgs& a, float out[6][4]) {
-    FastNaN g;
-    if (box_pass(g, a, out)) return true;
+    Block b(a.slow && a.slow->fz, true);
+    if (box_vec(b, a, out)) return true;
     if (!a.slow) return false;
     Slow s{a.slow};
     return box_pass(s, a, out);
 }
 
 bool bend_apply(const BendArgs& a) {
-    return run_pass(a.particles, a.slow, [&](auto& g) { return bend_pass(g, a); });
+    return run_pass(a.particles, a.slow, [&](Block& b) { return bend_vec(b, a); }, [&](auto& g) { return bend_pass(g, a); });
 }
 
 bool link_apply(const LinkArgs& a) {
-    return run_pass(a.particles, a.slow, [&](auto& g) { return link_pass(g, a); });
+    return run_pass(a.particles, a.slow, [&](Block& b) { return link_vec(b, a); }, [&](auto& g) { return link_pass(g, a); });
 }
 
 }   // namespace hl::math

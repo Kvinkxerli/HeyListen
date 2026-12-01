@@ -569,12 +569,12 @@ enum { SIL_MAX = 4096 };
 enum {
     H_CALLS, H_OTHER_CALLER, H_FPCR, H_PROFILER_ON, H_CALLBACK_MASK, H_BIG, H_NATIVE, H_MOTIONS, H_EXACT_A, H_EXACT_B,
     H_MODIFIER, H_CLAMP_V, H_CLAMP_W, H_N_PATH, H_BIT5, H_MOVING, H_DEACT_CALL, H_DEACT_ZERO, H_CELL_RECORD, H_NEW_BLOCK,
-    H_PROFILER_RACE, H_COMPARED, H_CHECK_SKIPPED, H_MISMATCH, H_COUNT
+    H_PROFILER_RACE, H_COMPARED, H_CHECK_SKIPPED, H_MISMATCH, H_FAST, H_COUNT
 };
 static const char *const sil_name[H_COUNT] = {
     "calls", "other-caller", "fpcr", "profiler-on", "callback-mask", "big", "native", "motions", "exact-a", "exact-b",
     "modifier", "clamp-v", "clamp-w", "n-path", "bit5", "moving", "deact-call", "deact-zero", "cell-record",
-    "new-block", "profiler-race", "compared", "check-skipped", "mismatches"};
+    "new-block", "profiler-race", "compared", "check-skipped", "mismatches", "fast"};
 static volatile LONG64 sil_hist[H_COUNT];
 static volatile LONG sil_logged, sil_targets_logged;
 static void sil_count(int h) { InterlockedIncrement64(&sil_hist[h]); }
@@ -724,8 +724,20 @@ static void sil_native(Ctx *c, int profiler, SilAccLog *log) {
         const uint64_t a24 = G64(A + 24);
         const uint32_t b28 = G32(B + 28), id = b28 >> 8;
         const uint64_t M = G64(G64(G64(I + 0x50) + 0x10) + ((b28 >> 11) & 0x1ffff8)) + (uint64_t)(id & 63) * 128;
+        uint8_t *m = (uint8_t *)GP(M);
+        uint8_t prev_w[16];   /* (the previous W, lanes x, y, z, z, as the deactivation check gets it) */
+        memcpy(prev_w, m + 56, 8);
+        memcpy(prev_w + 8, m + 52, 4);
+        memcpy(prev_w + 12, m + 52, 4);
+        const uint8_t prop = m[123];
+        hl_math_motion_plan plan;
+        if (!a24 && !(b28 & 0x20) && hl_math_motion_fast(m, GP(A), GP(B), GP(s.D), GP(s.G), ex.fz, &plan)) {
+            /* (the common motion in four-lane blocks, in place: no clamp, no modifier) */
+            sil_count(H_FAST);
+            HOS_WRITTEN(m, 96);
+        } else {
         uint8_t mcopy[128];
-        memcpy(mcopy, GP(M), 128);
+        memcpy(mcopy, m, 128);
 
         /* steps 1 to 5, the clamp records */
         hl_math_motion_mid mid;
@@ -754,21 +766,23 @@ static void sil_native(Ctx *c, int profiler, SilAccLog *log) {
             /* (the motion as the function reads it from here on; the damping halves were read before the call) */
             uint8_t damp[8];
             memcpy(damp, mcopy + 112, 8);
-            memcpy(mcopy, GP(M), 128);
+            memcpy(mcopy, m, 128);
             memcpy(mcopy + 112, damp, 8);
+            memcpy(prev_w, mcopy + 56, 8);   /* (read after the call, as the guest) */
+            memcpy(prev_w + 8, mcopy + 52, 4);
+            memcpy(prev_w + 12, mcopy + 52, 4);
         }
 
         /* steps 6 to 9: the motion's stores */
-        hl_math_motion_plan plan;
         if (hl_math_motion_second(mcopy, GP(A), GP(B), GP(s.D), GP(s.G), &mid, nv, nw, &ex, &plan) == 2)
             sil_count(H_EXACT_B);
-        if (plan.body_flag) sil_count(H_BIT5);
-        if (plan.moving) sil_count(H_MOVING);
-        uint8_t *m = (uint8_t *)GP(M);
         const int lo = plan.moving ? 0 : 40;
         memcpy(m + lo, plan.motion + lo, 88 - lo);
         memcpy(m + 94, plan.motion + 94, 2);
         HOS_WRITTEN(m + lo, 96 - lo);
+        }
+        if (plan.body_flag) sil_count(H_BIT5);
+        if (plan.moving) sil_count(H_MOVING);
 
         /* 10. deactivation */
         if (bits) {
@@ -780,14 +794,10 @@ static void sil_native(Ctx *c, int profiler, SilAccLog *log) {
                     sil_count(H_DEACT_ZERO);
                 }
             } else {
-                uint8_t w[16];   /* (the previous W, lanes x, y, z, z) */
-                memcpy(w, mcopy + 56, 8);
-                memcpy(w + 8, mcopy + 52, 4);
-                memcpy(w + 12, mcopy + 52, 4);
-                memcpy(GP(sp + 0x170), w, 16);
+                memcpy(GP(sp + 0x170), prev_w, 16);
                 c->x[0] = rec;
                 c->x[1] = M;
-                c->x[2] = G64(T + 0x30) + (uint64_t)mcopy[123] * 68;
+                c->x[2] = G64(T + 0x30) + (uint64_t)prop * 68;
                 c->x[3] = sp + 0x170;
                 c->x[4] = s.fp - 0x58;
                 sil_count(H_DEACT_CALL);

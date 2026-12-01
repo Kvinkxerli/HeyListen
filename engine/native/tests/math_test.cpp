@@ -17,6 +17,7 @@
 #include "hl/math/Cloth.h"
 #include "hl/math/Exact.h"
 #include "hl/math/MotionStep.h"
+#include "hl/math/Vec.h"
 
 #if defined(__clang__)
 #pragma clang fp contract(off)
@@ -1244,13 +1245,168 @@ void cloth_box() {
     CHECK(math::cloth_box(a, nan_out));
     for (int k = 0; k < 6; k++)
         CHECK(std::memcmp(nan_out[k], out[k], 12) == 0 && (k < 4 ? nan_out[k][3] != nan_out[k][3] : nan_out[k][3] == out[k][3]));
-    // an infinity is outside the rules: without an exact host, declined
+    // an infinity through an arithmetic operation is outside the rules (particle 1 counts for the second box): without an
+    // exact host, declined; in a box's FMIN / FMAX alone it is not (particle 0 counts for the first box only)
     P[0] = std::numeric_limits<float>::infinity();
+    CHECK(math::cloth_box(a, nan_out) && nan_out[1][0] == std::numeric_limits<float>::infinity());
+    P[4] = std::numeric_limits<float>::infinity();
     CHECK(!math::cloth_box(a, nan_out));
     // the NaN rule itself: the first signalling NaN quieted, else the first quiet NaN
     CHECK(math::bits(math::arm_nan(math::f32(0x7fc00001u), math::f32(0x7f800002u))) == 0x7fc00002u);
     CHECK(math::bits(math::arm_nan(math::f32(0xffc00001u), math::f32(0x7fc00002u))) == 0xffc00001u);
     CHECK(math::bits(math::arm_nan(1.0f, math::f32(0x7f800003u))) == 0x7fc00003u);
+}
+
+void vector_blocks() {
+    using math::F4;
+    auto lanes_of = [](F4 x, float out[4]) { _mm_storeu_ps(out, x); };
+    // ordinary values: the block's results are the scalar operations', the block passes
+    uint32_t seed = 12345;
+    auto rnd = [&] {
+        seed = seed * 1664525u + 1013904223u;
+        return math::f32(0x3c000000u + (seed >> 9) % 0x07000000u) * ((seed & 1) ? -1.0f : 1.0f);
+    };
+    for (int round = 0; round < 2000; round++) {
+        float a[4], b[4], r[4];
+        for (int k = 0; k < 4; k++) a[k] = rnd(), b[k] = rnd();
+        math::Block blk(round & 1);
+        const F4 va = math::load4(a), vb = math::load4(b);
+        lanes_of(blk.add(va, vb), r);
+        for (int k = 0; k < 4; k++) CHECK(r[k] == a[k] + b[k]);
+        lanes_of(blk.mul(va, vb), r);
+        for (int k = 0; k < 4; k++) CHECK(r[k] == a[k] * b[k]);
+        lanes_of(blk.div(va, vb), r);
+        for (int k = 0; k < 4; k++) CHECK(r[k] == a[k] / b[k]);
+        lanes_of(blk.min(va, vb), r);
+        for (int k = 0; k < 4; k++) CHECK(r[k] == math::fmin(a[k], b[k]));
+        // the step against the scalar Guard's (fused through binary64, its midpoint rule)
+        float pa[4];
+        for (int k = 0; k < 4; k++) pa[k] = std::fabs(a[k]);
+        math::Block step(round & 1);
+        lanes_of(step.rsqrts(math::load4(pa), _mm_mul_ps(math::load4(pa), math::load4(pa)), math::lanes(15)), r);
+        for (int k = 0; k < 4; k++) {
+            math::Guard g;
+            const float want = g.rsqrts(pa[k], pa[k] * pa[k]);
+            CHECK(!g.ok || !step.ok() || r[k] == want);
+        }
+        CHECK(blk.ok());
+    }
+    // a subnormal operand: fine without FZ, a give-up with it
+    {
+        const F4 x = math::splat(1e-40f), y = math::splat(1.0f);
+        math::Block plain(false), fz(true);
+        plain.add(x, y);
+        fz.add(x, y);
+        CHECK(plain.ok() && !fz.ok());
+    }
+    // an infinite result gives up; an unused lane does not count
+    {
+        math::Block blk(false);
+        const F4 x = _mm_setr_ps(1.0f, 2.0f, 3.0f, 3e38f);
+        blk.mul(x, math::splat(10.0f), math::lanes(7));
+        CHECK(blk.ok());
+        blk.mul(x, math::splat(10.0f));
+        CHECK(!blk.ok());
+    }
+    // NaN lanes: carried as Arm (the first signalling NaN quieted, else the first quiet NaN), or a give-up
+    {
+        const F4 qa = math::fb(_mm_set1_epi32(0x7fc00001)), sb = math::fb(_mm_set1_epi32(0x7f800002));
+        math::Block carry(true, true), strict(true);
+        float r[4];
+        lanes_of(carry.add(qa, sb), r);
+        CHECK(math::bits(r[0]) == 0x7fc00002u && carry.ok());
+        lanes_of(carry.mul(qa, math::splat(2.0f)), r);
+        CHECK(math::bits(r[0]) == 0x7fc00001u && carry.ok());
+        lanes_of(carry.min(math::splat(1.0f), qa), r);
+        CHECK(math::bits(r[0]) == 0x7fc00001u && carry.ok());
+        strict.add(qa, math::splat(1.0f));
+        CHECK(!strict.ok());
+    }
+    // FMIN / FMAX of zeros of both signs, either order
+    {
+        math::Block blk(false);
+        float r[4];
+        lanes_of(blk.min(math::splat(0.0f), math::splat(-0.0f)), r);
+        CHECK(math::bits(r[0]) == 0x80000000u);
+        lanes_of(blk.max(math::splat(-0.0f), math::splat(0.0f)), r);
+        CHECK(math::bits(r[0]) == 0);
+    }
+    // the estimate by lanes, and a non-positive lane gives up
+    {
+        math::Block blk(false);
+        float r[4];
+        lanes_of(blk.rsqrte(_mm_setr_ps(1.0f, 4.0f, 0.25f, -1.0f), math::lanes(7)), r);
+        CHECK(math::bits(r[0]) == 0x3f7f8000u && math::bits(r[1]) == 0x3eff8000u && math::bits(r[2]) == 0x3fff8000u && blk.ok());
+        blk.rsqrte(math::splat(-1.0f), math::lanes(1));
+        CHECK(!blk.ok());
+    }
+}
+
+void motion_fast_matches_the_step() {
+    // the block path against the scalar step, on motions at rest and moving, turning or not
+    uint32_t seed = 777;
+    auto rnd = [&](float lo, float hi) {
+        seed = seed * 1664525u + 1013904223u;
+        return lo + (hi - lo) * (float)(seed >> 8) / 16777216.0f;
+    };
+    int moving = 0;
+    for (int round = 0; round < 500; round++) {
+        math::MotionStepIn in = motion_in();
+        for (int k = 0; k < 6; k++) {
+            in.a[k] = (round % 5 == 0) ? 0.0f : rnd(-3, 3);
+            in.b[k] = (round % 7 == 0) ? 0.0f : rnd(-3, 3);
+        }
+        const float q[4] = {rnd(-0.5f, 0.5f), rnd(-0.5f, 0.5f), rnd(-0.5f, 0.5f), 0.7f};
+        std::memcpy(in.motion, q, 16);
+        const double com[3] = {rnd(-500, 500), rnd(-50, 50), rnd(-500, 500)};
+        std::memcpy(in.motion + 16, com, 24);
+        for (int k = 0; k < 4; k++) in.q0[k] = rnd(0.5f, 1.5f), in.q1[k] = rnd(0.5f, 1.5f);
+        in.d136 = rnd(0.5f, 1.0f);
+        in.d96[0] = rnd(0.01f, 0.02f), in.d96[1] = rnd(0.01f, 0.02f);
+        const uint16_t damp[4] = {0x3c00, 0x3c20, 0x3d00, 0x3c80};
+        std::memcpy(in.motion + 112, damp, 8);
+        for (int k = 40; k < 64; k += 4) {
+            const float v = (round % 3 == 0) ? 0.0f : rnd(-2, 2);
+            std::memcpy(in.motion + k, &v, 4);
+        }
+        math::MotionStepOut want;
+        math::MotionDecline why;
+        if (!math::motion_step(in, want, why)) continue;
+        // the same inputs laid out as the guest's
+        uint8_t m[128], data[224] = {}, global[1056] = {};
+        float a[8] = {}, b[8] = {};
+        std::memcpy(m, in.motion, 128);
+        std::memcpy(a, in.a, 24);
+        std::memcpy(b, in.b, 24);
+        std::memcpy(data + 32, &in.d32, 4);
+        std::memcpy(data + 96, in.d96, 8);
+        std::memcpy(data + 104, in.d104, 8);
+        std::memcpy(data + 136, &in.d136, 4);
+        std::memcpy(data + 144, in.d144, 8);
+        std::memcpy(data + 192, in.q0, 16);
+        std::memcpy(data + 208, in.q1, 16);
+        std::memcpy(global + 80, in.g50, 8);
+        std::memcpy(global + 96, in.c, 16);
+        std::memcpy(global + 336, in.h, 8);
+        std::memcpy(global + 1008, in.c1, 8);
+        std::memcpy(global + 1024, in.c2, 8);
+        std::memcpy(global + 1040, in.c3, 8);
+        math::MotionFastOut got;
+        CHECK(math::motion_fast(m, a, b, data, global, round & 1, got));
+        CHECK(std::memcmp(m, want.motion, 128) == 0);
+        CHECK(got.moving == want.moving && got.still_record == want.still_record);
+        CHECK(std::memcmp(got.cell_pos, want.cell_pos, 16) == 0);
+        moving += got.moving;
+    }
+    CHECK(moving > 100);
+    // a subnormal velocity under FZ: the block gives up and writes nothing
+    math::MotionStepIn in = motion_in();
+    uint8_t m[128], data[224] = {}, global[1056] = {};
+    float a[8] = {1e-40f}, b[8] = {};
+    std::memcpy(m, in.motion, 128);
+    std::memcpy(global + 96, in.c, 16);
+    math::MotionFastOut got;
+    CHECK(!math::motion_fast(m, a, b, data, global, true, got) && std::memcmp(m, in.motion, 128) == 0);
 }
 
 }   // namespace
@@ -1279,6 +1435,8 @@ int main() {
     cloth_bend();
     cloth_link();
     cloth_box();
+    vector_blocks();
+    motion_fast_matches_the_step();
     std::puts("math: ok");
     return 0;
 }

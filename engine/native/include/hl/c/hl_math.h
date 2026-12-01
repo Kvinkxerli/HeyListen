@@ -90,6 +90,11 @@ int hl_math_motion_first(const void *motion, const void *a, const void *b, const
 int hl_math_motion_second(const void *motion, const void *a, const void *b, const void *data, const void *global,
                           const hl_math_motion_mid *mid, const float nv[4], const float nw[4], const hl_math_exact *ex,
                           hl_math_motion_plan *plan);
+/* The common motion (A +24 clear, B bit 5 clear) in four-lane blocks, read and written in place (hl/math/MotionStep.h
+   motion_fast): motion = the guest motion, a / b the velocity entries, data, global as above, fz = FPCR.FZ. Returns 1
+   with the motion's stores done and plan's moving, still_record and cell_pos set; 0 having written nothing. */
+int hl_math_motion_fast(void *motion, const void *a, const void *b, const void *data, const void *global, int fz,
+                        hl_math_motion_plan *plan);
 /* the accumulators' four lanes from the cell position as read back after the lookup and C.x (same returns) */
 int hl_math_cell_lanes(const float pos[4], float cx, const hl_math_exact *ex, int32_t acc[4]);
 

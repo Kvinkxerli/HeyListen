@@ -1152,10 +1152,36 @@ Results (main PC, build `ph1g`, `HL_MATH_CHECK=1 HL_MATH_UNITS=bend,link,clothbo
 three scenes ran to the end, no crash, game speed ratio 60.2 / 60.0 / 59.9 in their last seconds, every clothbox call
 answered natively (189,472 / 136,207 / 216,231); the last shots look right. Native by default.
 
-### 14.4 Next
+### 14.4 Collide and solve `0x81b5a3c0`: its structure (read, nothing native yet)
 
-In the pilot's order: `0x81b5a3c0` (4,803 instructions: collide and solve, `_iterateCollidables`), `0x81b8c000`,
-`0x81c7d2e0`, `0x81c7bd00`. The contact solver (section 10) comes after the cloth leaves.
+4,803 instructions, one function: Havok Cloth's collision of a cloth's particles with its collidables
+("_iterateCollidables" and its callers' strings), called directly and only by `0x81b57a80`. Arguments: w0 an index (the collidable set: a
+176-byte record of the simulation's array at x2 +0x200), w1 / w3 / w4 flags (bit 0 of each chooses paths), x2 the cloth
+simulation object, w5 a mode (compared with 2: the second family of loops), s0 a factor. What it is made of:
+
+- **set-up** (0x81b5a3c0 .. 0x81b5adc0): `0x81b507e0` (a frame record from the set's +0x98), `0x81b37f00` (a key, looked
+  up in the simulation's list at +0x1b8 / +0x1c0, then `0x816d8540`: a map's byte), the thread's Havok context (made by
+  `0x816e1700` on first use), scratch arrays of two entries a particle (the count at the simulation's +0x48) from the
+  context's stack allocator (`0x80ab8e00`, a heap's virtual allocation when it is full; freed by `0x816ae208` /
+  `0x816ae060` at the end), and 21 indirect calls (BLR) in the image's instructions (the lifted text holds 25 indirect call sites; allocators and the collidables' own queries);
+- **two families of per-shape loops**, about sixteen loops of 150 to 250 instructions each (0x81b5ade0 .. 0x81b5c944 and
+  0x81b5cfec .. 0x81b5ed04: one template written out per collidable kind, by the mode and the flags): for each particle of
+  an index list, for each collidable entry of its cell, for each segment or triangle of the entry, a push: edge vectors,
+  cross products, square lengths, an inverse length by **FRSQRTE then two FRSQRTS steps** (108 estimate and step
+  instructions in the function), a projection clamped by compares and selects, and the particle moved in place;
+- **two calls of `0x81b8c000`** (17,427 instructions: the next unit) and two of `0x81b50724`, between the families.
+
+What can be native end to end: the per-shape loops are leaves of plain binary32 arithmetic on the particles and the
+collidables' arrays, the same operations the block kernels of `hl/math/Vec.h` cover (four-lane SSE, Arm's estimate and
+step, FMIN / FMAX and compare-selects, NaN lanes carried). But they are not functions: a gate exists only at a function's
+entry, so the loops can be native only inside a native driver of the whole of `0x81b5a3c0` that calls the rest as the
+guest calls it (set-up, allocations, virtual calls, `0x81b8c000`, `0x81b50724`, frees), from a frame laid out as the
+guest's, as `sil` does. A loop cannot be left to the translation inside a native call
+(there is no entry into the middle of a lifted function), so the order of work is: (1) count, in the game, the calls by
+mode and flags and the loops each takes, to pick the family that carries most of the time; (2) the native driver with
+that family only, declining before anything is written every call whose mode or flags select another family; (3) the
+check by replay as `sil` (the particles, the scratch arrays and everything the callees write, compared); (4) the other
+families one at a time. `0x81b8c000`, `0x81c7d2e0`, `0x81c7bd00` follow; the contact solver (section 10) after them.
 
 ## 15. What the native units save (measure, stream PHYS1)
 
@@ -1201,3 +1227,47 @@ long and the translation's blocks fail (NaN lanes, per-lane fallbacks) or calls 
 arithmetic the Guard's per-operation tests have to become block tests (four lanes at once, one test at the end of a
 run of operations, as `A64_BK`), and a unit like sil gains only once its callees (the deactivation check, the cell
 lookup) are native too.
+
+### 15.1 Block-tested kernels (`hl/math/Vec.h`)
+
+Following that conclusion, the cloth units and sil's common motion now run in four-lane blocks: `hl::math::Block` holds
+the lifter's own fast-path rules per operation (sums, products, quotients, square roots, FMIN / FMAX, compares, the
+estimate and the step: with FPCR.FZ clear only a non-finite result, or a product or quotient neither above the smallest
+normal nor an exact zero of a zero operand, gives up; with FZ set, also any subnormal operand and any sum neither above
+the smallest normal nor zero), gathers the failing lanes into one mask and is tested once, at the end of a pass (the
+cloths: every particle written is put back and the pass made again on the exact path) or of a motion (sil: nothing is
+written before the test). A lane mask leaves out the lanes a guest operation computes and nothing reads. NaN lanes are
+carried as Arm carries them when the kernel asks (the cloths). FRSQRTS is the hardware's fused 3 - a b, halved
+(exact while the half is a normal). The scalar paths stay as the fallback (sil's clamps, modifier and bit-5 motions, and
+any block that gives up).
+
+sil's common motion (A +24 clear, B bit 5 clear: 53 to 90 % of the motions in the four scenes) is read and written in
+place by `hl_math_motion_fast` (the motion and the velocity entries read where they lie, the stores made after the
+block's test); the driver no longer copies the motion for it (the copy stays for the other motions, which go through
+the two scalar stages).
+
+Check (main PC, build `ph1h`, `HL_MATH_CHECK=1 HL_MATH_UNITS=sil,bend,link,clothbox`, full runs, the last reports):
+
+| scene | sil calls compared (motions on the block path) | bend compared | link compared | clothbox compared | mismatches |
+|---|---:|---:|---:|---:|---:|
+| castle-move | 7,727 (50,087 of 66,609) | 52,028 | 114,868 | 87,377 | 0 |
+| kokiri-idle | 14,084 (57,025 of 106,953) | 85,052 | 190,013 | 141,868 | 0 |
+| hyrule-walk | 13,463 (148,765 of 205,351) | 128,106 | 275,283 | 213,743 | 0 |
+| Market | 12,266 (617,871 of 682,967) | 178,001 | 391,071 | 333,172 | 0 |
+
+Ticks a call (`HL_MATH_TIME=1`, build `ph1h`, the Market, one run a side), beside the scalar kernels' of `ph1g`:
+
+| unit | translated | native, scalar Guard (`ph1g`) | native, blocks (`ph1h`) | ratio then | ratio now |
+|---|---:|---:|---:|---:|---:|
+| bend | 147,273 | 65,568 | 48,403 | 0.48 | 0.33 |
+| link | 25,583 | 19,230 | 16,443 | 0.70 | 0.64 |
+| clothbox | 24,863 | 7,710 | 3,927 | 0.32 | 0.16 |
+| sil (solver-task calls) | about 356,000 | 335,678 | 294,199 | 0.96 | 0.83 |
+
+(sil's translated figure: all calls 336,770 a call, of them the stream-range calls, left to the translation in both runs,
+226,385.) sil's remaining cost is its callees (u3, native, 3,190 ticks a body; the deactivation check, the cell lookup and
+the modifier, translated).
+
+Validation of `ph1h` with its defaults (every validated unit native: u2, affine, u1, sphere, u3, sil, support, relxf,
+bend, link, clothbox; tag `ph-v5`): the three scenes ran to the end, no crash, game speed ratio 60.0 / 60.5 / 60.0 in their
+last seconds; the last shots look right.

@@ -65,6 +65,18 @@ bool motion_second(const MotionStepIn& in, const MotionMid& mid, const float nv[
 // The accumulators' lanes from a cell position (as the function reads it back after the cell lookup) and C.x.
 bool cell_lanes(const float pos[4], float cx, int32_t acc[4], const ExactHost* slow, bool* exact);
 
+// The step of a motion with A's word at +24 clear and B's bit 5 clear (no clamp, no n path, no modifier, no choice of the
+// smaller velocities), in four-lane blocks (hl/math/Vec.h), read and written in place: m = the motion's 128 bytes, a / b
+// = the two velocity entries' floats, data = the solver step data, global = the physics globals. Writes the bytes the
+// function stores (only when every test passed) and returns true; false having written nothing (the caller then takes
+// motion_first / motion_second).
+struct MotionFastOut {
+    bool moving, still_record;
+    float cell_pos[4];
+};
+bool motion_fast(uint8_t* m, const float* a, const float* b, const uint8_t* data, const uint8_t* global, bool fz,
+                 MotionFastOut& out);
+
 // The whole step with the Guard only (no modifier: declined with MotionDecline::modifier).
 bool motion_step(const MotionStepIn& in, MotionStepOut& out, MotionDecline& why);
 
