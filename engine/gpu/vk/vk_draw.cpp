@@ -12449,7 +12449,20 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     end_pass(cmd);
     static const bool no_grid_patch = getenv("RX_VK_NO_GRID_PATCH") != nullptr;
     grid_patch_want = indirect && !no_grid_patch, grid_patch_at = UINT64_MAX;
+    const bool bind_probed = bind_probe_begin(p.key);   // (CHAIN1, RX_VK_BIND_PROBE)
     build_descriptors(s, p);
+    if (bind_probed) {
+        bind_probe_end();
+        static std::mutex pmu;
+        static std::unordered_map<uint64_t, int> pseen;
+        std::lock_guard lk(pmu);
+        if (pseen[p.key]++ == 0) {
+            logf("vk: bind-probe prog %016llx: dispatch %ux%ux%u%s, %zu sampled textures, %zu storage images in the program", (unsigned long long)p.key, x, y, z,
+                 indirect ? " (indirect)" : "", draw_sampled().size(), p.stages.empty() ? (size_t)0 : p.stages[0].info.image_descriptors.size());
+            for (const Texture* t : draw_sampled())
+                if (t) logf("vk: bind-probe prog %016llx: texture %ux%ux%u format %u, device image", (unsigned long long)p.key, t->width, t->height, t->depth, (unsigned)t->format);
+        }
+    }
     grid_patch_want = false;
     dclock.t_desc = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (dump_on())

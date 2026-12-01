@@ -7807,7 +7807,57 @@ bool cap_excl_note_all() {   // (RX_VK_CAP_EXCL_NOTE_ALL=1: the left-out ranges'
     static const bool v = getenv("RX_VK_CAP_EXCL_NOTE_ALL") && atoi(getenv("RX_VK_CAP_EXCL_NOTE_ALL")) != 0;
     return v;
 }
+BufferRef gpu_buffer_bind_main(uint64_t gpu, uint64_t size, bool written);   // (below)
+namespace {
+thread_local uint64_t tl_probe_key = 0;
+const char* probe_prefix() {
+    static const char* v = getenv("RX_VK_BIND_PROBE");
+    return v && *v ? v : nullptr;
+}
+}   // namespace
+bool bind_probe_begin(uint64_t key) {
+    const char* pre = probe_prefix();
+    if (!pre) return false;
+    char hex[20];
+    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key);
+    if (strncmp(hex, pre, strlen(pre)) != 0) return false;
+    tl_probe_key = key;
+    return true;
+}
+void bind_probe_end() { tl_probe_key = 0; }
+// (the probe's line: once for each distinct pool, kind and direction, then again at the 1000th and the 100000th time)
+static void bind_probe_log(uint64_t gpu, uint64_t size, bool written, const BufferRef& r) {
+    const uint64_t guest = gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu;
+    static std::mutex mu;
+    static std::map<std::tuple<uint64_t, int, bool, bool>, int64_t> seen;
+    const Pool* p = nullptr;
+    {
+        std::lock_guard lk(pools_mu);
+        p = pool_of(guest, size);
+    }
+    int kind = 3;   // other: a stream copy, staging, a capture buffer
+    if (p && r.buffer && r.buffer == p->mirror) kind = 1;
+    else if (p && r.buffer && r.buffer == p->buffer) kind = 0;
+    else if (!r.buffer) kind = 4;
+    std::lock_guard lk(mu);
+    const int64_t n = ++seen[{p ? p->lo : 0, kind, written, p ? p->mstate == Pool::MIRROR_ON : false}];
+    if (n != 1 && n != 1000 && n != 100000) return;
+    static const char* const kn[] = {"IMPORT of guest memory (host memory, reached over the bus)", "MIRROR (device buffer)", "?", "OTHER (stream copy, staging or capture buffer)", "NOT BOUND"};
+    uint32_t flags = 0;
+    if (kind == 1) flags = vma_alloc_flags(p->mirror_alloc);
+    logf("vk: bind-probe prog %016llx: %s %#llx+%#llx (%llu bytes) -> %s%s; pool %#llx..%#llx (%llu MB) mirror-state %d lazy-held %d gpu-written %d; memory flags %#x (device-local %d, host-visible %d), seen %lld",
+         (unsigned long long)tl_probe_key, written ? "WRITTEN" : "read", (unsigned long long)guest, (unsigned long long)size, (unsigned long long)size,
+         kn[kind], r.buffer ? "" : "", p ? (unsigned long long)p->lo : 0ull, p ? (unsigned long long)p->hi : 0ull,
+         p ? (unsigned long long)((p->hi - p->lo) >> 20) : 0ull, p ? (int)p->mstate : -1, p ? (int)p->lazy_held : -1,
+         p ? (int)p->gpu_written : -1, flags, (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0, (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0,
+         (long long)n);
+}
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
+    const BufferRef r = gpu_buffer_bind_main(gpu, size, written);
+    if (__builtin_expect(tl_probe_key != 0, 0)) bind_probe_log(gpu, size, written, r);
+    return r;
+}
+BufferRef gpu_buffer_bind_main(uint64_t gpu, uint64_t size, bool written) {
     if (written) texture_gpu_wrote(gpu, size);
     if (written) rbring_note_written(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size);   // (STEP1, HL_RB_LAG)
     if (written && size == 0x3980) ot_note_r4_writer();   // (FLASH2: the culling results' writer's place in its frame, for the order thread's precise wait)

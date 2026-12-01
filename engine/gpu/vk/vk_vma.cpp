@@ -28,6 +28,11 @@
 namespace mkwvk {
 
 VmaAllocator vma;
+uint32_t vma_alloc_flags(VmaAllocation a) {
+    VkMemoryPropertyFlags f = 0;
+    if (a && vma) vmaGetAllocationMemoryProperties(vma, a, &f);
+    return (uint32_t)f;
+}
 
 // ---- (TICK-038) allocations by kind and memory class, RX_VK_RES_LOG=1 ----
 thread_local MemKind mem_kind_tag = MemKind::Other;
