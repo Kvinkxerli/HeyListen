@@ -1097,8 +1097,11 @@ bool cap_records_drop();
 bool cap_dead_diag();
 void cap_dead_note(uint64_t g, uint64_t n, bool written);
 const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged();
-bool collect_gaps_on() {   // (REFONTE, RX_VK_COLLECT_GAPS=1: memory_collect_written reads only the marks outside the captures' ranges)
-    static const bool v = getenv("RX_VK_COLLECT_GAPS") && atoi(getenv("RX_VK_COLLECT_GAPS")) != 0;
+bool collect_gaps_on() {   // (REFONTE: memory_collect_written reads only the marks outside the captures' ranges; RX_VK_COLLECT_GAPS=0: all of them, as before)
+    // (on by default since 1 Dec 2026, the owner's rule: work removed counts even where the frame rate does not show it. Exact by
+    // construction; measured: 0 pages a call against ~1,440 on the 5070 and ~90 on the 3050, memory sync 0.49 -> 0.27 ms a frame
+    // on the 5070, submit 13.41 -> 13.21 ms on the 3050; pictures right in the Market and Kokiri Forest)
+    static const bool v = !getenv("RX_VK_COLLECT_GAPS") || atoi(getenv("RX_VK_COLLECT_GAPS")) != 0;
     return v;
 }
 /// (REFONTE, RX_VK_COLLECT_GAPS) memory_collect_written's read of the marks outside the captures' ranges (its comment there); false: not
@@ -1175,7 +1178,7 @@ void memory_collect_written() {
     int64_t n = 0;
     {   // (from taking the marks to marking the captured pages again: no capture scans in between, collect_mu)
         std::lock_guard lk(collect_mu);
-        // (REFONTE, 1 Dec 2026, RX_VK_COLLECT_GAPS=1; off by default until measured) The host's collection reads the marks of every
+        // (REFONTE, 1 Dec 2026; RX_VK_COLLECT_GAPS=0: off) The host's collection reads the marks of every
         // range the GPU can reach, made one when less than 16 MB apart (4.8 GB of pools in the Market: 1.2 M mark bytes read at each
         // submit for about 90 pages, 0.063 of the collection's 0.07 ms on an i5-10400F, RX_VK_MEM_DIAG). A page of the captures'
         // ranges found marked here is only marked again for the next capture (the loop below), so those ranges' marks need not be
