@@ -294,6 +294,35 @@ struct Pooled {
 std::mutex pool_mu;
 std::unordered_map<uint64_t, std::vector<Pooled>> target_pool;   // by pool_key_of
 uint64_t pool_bytes, pool_n, st_pool_reused, st_pool_made, st_pool_destroyed;
+// (REFONTE, RX_VK_POOL_SHAPES=1, a diagnosis) the render target images made new, by shape: which shapes the pool does not hand back
+struct PoolShape { uint32_t w, h, layers, format; uint64_t n; };
+std::mutex pool_shapes_mu;
+std::unordered_map<uint64_t, PoolShape> pool_shapes;
+bool pool_shapes_on() {
+    static const bool v = getenv("RX_VK_POOL_SHAPES") && atoi(getenv("RX_VK_POOL_SHAPES")) != 0;
+    return v;
+}
+void pool_made_note(uint64_t key, const Texture& x) {
+    if (!key || !pool_shapes_on()) return;
+    std::lock_guard lk(pool_shapes_mu);
+    PoolShape& p = pool_shapes[key];
+    p.w = x.width, p.h = x.height, p.layers = x.layers, p.format = (uint32_t)x.format, p.n++;
+}
+std::string pool_shapes_report() {
+    std::lock_guard lk(pool_shapes_mu);
+    std::vector<PoolShape> v;
+    for (const auto& kv : pool_shapes) v.push_back(kv.second);
+    std::sort(v.begin(), v.end(), [](const PoolShape& a, const PoolShape& b) { return a.n > b.n; });
+    std::string s;
+    char b[96];
+    snprintf(b, sizeof b, "%zu shapes;", v.size());
+    s += b;
+    for (size_t i = 0; i < v.size() && i < 14; i++) {
+        snprintf(b, sizeof b, " %ux%ux%u vk %u: %llu;", v[i].w, v[i].h, v[i].layers, v[i].format, (unsigned long long)v[i].n);
+        s += b;
+    }
+    return s;
+}
 uint8_t pool_pressure = 0;   // (VRAM near what the driver allows: texture_frame's budget) 0 normal, 1 short (>90%: half the pool), 2 critical (>97%: all given back)
 // (Hookshot 2972 by NotRexed, Longshot 91a1ae8b; issue 55 and 62) the commit the textures leave free for the rest of the system:
 // texture_frame's commit rule. RX_VK_COMMIT_RESERVE_MB (default 2560, 0: off). Windows: RAM plus the page file. Linux
@@ -3533,7 +3562,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
                    return (half_byte_bc(x.format) ? px / 2 : px) * x.layers >= big_image_bytes();
                }();
                !(pool_key ? pool_take(pool_key, x.image, x.allocation, x.views) : take_spare(ci, x.image, x.allocation)) &&
-               (st_pool_made += pool_key != 0, true) &&
+               (st_pool_made += pool_key != 0, pool_made_note(pool_key, x), true) &&
                !create_image(ci, x.image, x.allocation, big, as_target && !is_bc(x.format) && !is_astc(x.format)) &&
                // (a compressed image refused: made again without its raw attachment usage, then without its raw storage
                // usage, as #1332 does; its raw views are then not made, as before)
@@ -6852,6 +6881,7 @@ void texture_frame(uint64_t completed) {
         vma_log_image_blocks();
         {
             std::lock_guard lk(pool_mu);
+            if (pool_shapes_on()) logf("vk: render target images made new, by shape (RX_VK_POOL_SHAPES): %s", pool_shapes_report().c_str());
             logf("vk: render target images: %llu reused from the pool, %llu made new, %llu destroyed from it; it holds %llu "
                  "(%llu MB)%s", (unsigned long long)st_pool_reused, (unsigned long long)st_pool_made,
                  (unsigned long long)st_pool_destroyed, (unsigned long long)pool_n, (unsigned long long)(pool_bytes >> 20),
