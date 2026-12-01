@@ -14,6 +14,7 @@
 #include "hl/bridge/MathBridge.h"
 #include "hl/c/hl_math.h"
 #include "hl/math/Bounds.h"
+#include "hl/math/Cloth.h"
 #include "hl/math/Exact.h"
 #include "hl/math/MotionStep.h"
 
@@ -939,7 +940,7 @@ void motion_step_moving() {
     math::MotionStepOut out;
     math::MotionDecline why;
     CHECK(math::motion_step(in, out, why));
-    CHECK(out.moving && !out.clamp_w && !out.still_record);
+    CHECK(out.moving && !out.clamp_w && out.still_record);   // (the motion's previous V and W were zero)
     CHECK(at_off<double>(out.motion, 16) == 10.5 && at_off<double>(out.motion, 24) == 21 && at_off<double>(out.motion, 32) == 31.5);
     CHECK(at_off<float>(out.motion, 12) == 1 && at_off<float>(out.motion, 0) == 0);   // (no turn)
     CHECK(at_off<float>(out.motion, 56) == 1 && at_off<float>(out.motion, 60) == 2 && at_off<float>(out.motion, 52) == 3);
@@ -981,6 +982,223 @@ void motion_step_declines() {
     CHECK(math::motion_step(in, out, why));
 }
 
+// an exact host for the tests: the host's IEEE operations (the game's is the runtime's soft-float with Arm's FZ)
+uint32_t test_f32(void*, int op, uint32_t a, uint32_t b) {
+    const float x = math::f32(a), y = math::f32(b);
+    if (op == 5) return math::rsqrte_bits(a);
+    if (op == 6) return math::bits((float)((3.0 - (double)x * (double)y) / 2.0));
+    const float r = op == 0 ? x + y : op == 1 ? x - y : op == 2 ? x * y : op == 3 ? x / y : std::sqrt(x);
+    return math::bits(r);
+}
+uint64_t test_add64(void*, uint64_t a, uint64_t b) { return math::bits(math::f64(a) + math::f64(b)); }
+
+void motion_stages() {
+    const math::ExactHost host{nullptr, test_f32, test_add64, false};
+    // the two stages give the whole step's answer
+    math::MotionStepIn in = motion_in();
+    in.a[4] = 1, in.a[5] = 2, in.a[3] = 3, in.a[2] = 1;
+    math::MotionStepOut whole, out;
+    math::MotionDecline why;
+    CHECK(math::motion_step(in, whole, why));
+    math::MotionMid mid;
+    bool exact = true;
+    CHECK(math::motion_first(in, mid, &host, &exact) && !exact && !mid.modifier);
+    CHECK(math::motion_second(in, mid, mid.nv, mid.nw, out, &host, &exact) && !exact);
+    CHECK(std::memcmp(whole.motion, out.motion, 128) == 0 && out.moving && std::memcmp(whole.acc, out.acc, 16) == 0);
+    // values outside the Guard's rules: the exact path answers (a subnormal velocity), the Guard alone declines
+    in.a[0] = 1e-40f;
+    CHECK(!math::motion_first(in, mid, nullptr, nullptr));
+    CHECK(math::motion_first(in, mid, &host, &exact) && exact);
+    CHECK(math::motion_second(in, mid, mid.nv, mid.nw, out, &host, &exact) && exact && out.moving);
+    // the modifier's path: the four lanes it gets, r = C without a V clamp
+    in = motion_in();
+    in.a24 = 1;
+    in.motion[100] = 1;
+    in.a[3] = 2;
+    in.q0[3] = 0.5f;
+    CHECK(math::motion_first(in, mid, &host, &exact) && mid.modifier && !exact);
+    CHECK(mid.rq0[0] == 1 && mid.rq0[3] == 0.5f && mid.nw[3] == 1 && mid.nw[2] == 2 && mid.nv[3] == 1);
+    // the new velocities as the modifier left them are the ones stored and integrated
+    const float nv[4] = {0, 0, 0, 0}, nw[4] = {4, 0, 0, 0};
+    CHECK(math::motion_second(in, mid, nv, nw, out, &host, &exact) && out.moving);
+    CHECK(at_off<float>(out.motion, 56) == 4 && at_off<float>(out.motion, 52) == 0 && at_off<double>(out.motion, 16) == 12);
+    // a NaN: answered by the exact path, V clamped to zero (any NaN lane) as the guest does
+    in = motion_in();
+    in.a24 = 1;
+    in.max_v = 0x7e00;   // (a small maximum: the clamp is taken)
+    in.a[1] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(math::motion_first(in, mid, &host, &exact) && exact && mid.clamp_v && mid.cv[1] == 0 && mid.cv[0] == 0);
+    // the accumulators' lanes
+    int32_t acc[4];
+    const float pos[4] = {1.5f, -2.25f, 0, 0};
+    CHECK(math::cell_lanes(pos, 1.0f, acc, nullptr, nullptr) && acc[0] == 192 && acc[1] == -288 && acc[3] == 1);
+}
+
+// ---- 0x81c7f880, the cloth's bend constraints (physics-loops.md 14.1) ----
+// the pass written out plainly (each line one rounding), to compare the kernel with on ordinary values
+void bend_reference(int count, float* P, const uint8_t* data, const uint8_t* cons, const float thr[2], float k,
+                    const float C[2], const float g50[2]) {
+    auto f = [](const uint8_t* p, size_t off) { float v; std::memcpy(&v, p + off, 4); return v; };
+    auto rsq = [](float l) {
+        if (!(l > 0.0f)) return 0.0f;
+        const float r = math::f32(math::rsqrte_bits(math::bits(l)));
+        const float rr = r * r;
+        const double st = (3.0 - (double)l * (double)rr) / 2.0;   // (exact enough for these values: checked by the Guard)
+        return r * (float)st;
+    };
+    for (int n = 0; n < count; n++) {
+        const uint8_t* rec = cons + 32 * n;
+        uint16_t ix[4];
+        std::memcpy(ix, rec + 24, 8);
+        float* pa = P + 4 * ix[0]; float* pb = P + 4 * ix[1]; float* pc = P + 4 * ix[2]; float* pd = P + 4 * ix[3];
+        float r[6];
+        for (int j = 0; j < 6; j++) r[j] = f(rec, 4 * j);
+        float e1[3], e2[3], e3[3];
+        for (int l = 0; l < 3; l++) e1[l] = pa[l] - pc[l], e2[l] = pd[l] - pc[l], e3[l] = pb[l] - pc[l];
+        const int rot[3] = {1, 2, 0};
+        float nn[3], mm[3];
+        for (int l = 0; l < 3; l++) {
+            nn[l] = e2[l] * e1[rot[l]] - e1[l] * e2[rot[l]];
+            mm[l] = e3[l] * e2[rot[l]] - e2[l] * e3[rot[l]];
+        }
+        const float l1 = (nn[1] * nn[1] + nn[2] * nn[2]) + nn[0] * nn[0], i1 = rsq(l1);
+        const float l2 = mm[0] * mm[0] + (mm[1] * mm[1] + mm[2] * mm[2]), i2 = rsq(l2);
+        float s[3];
+        for (int l = 0; l < 3; l++) s[l] = nn[rot[l]] * i1 + mm[rot[l]] * i2;
+        const float i3 = rsq((s[0] * s[0] + s[1] * s[1]) + s[2] * s[2]);
+        const float nh[4] = {s[0] * i3, s[1] * i3, s[2] * i3, 0.0f};
+        const float le = e2[2] * e2[2] + (e2[0] * e2[0] + e2[1] * e2[1]);
+        const float prod = (l1 * i1) * (l2 * i2), kk = r[4] * k;
+        float q2[2], sel[2];
+        for (int j = 0; j < 2; j++) {
+            q2[j] = prod * (C[j] / le);
+            const float t = q2[j] * r[5];
+            sel[j] = t * t > thr[j] ? g50[j] : kk;
+        }
+        float D[4];
+        for (int l = 0; l < 4; l++)
+            D[l] = (nh[l] * q2[l & 1]) * r[5] + (((pa[l] * r[0] + pb[l] * r[1]) + pc[l] * r[2]) + pd[l] * r[3]);
+        const float w[4] = {f(data, 16 * ix[0] + 4), f(data, 16 * ix[1] + 4), f(data, 16 * ix[2] + 4), f(data, 16 * ix[3] + 4)};
+        for (int l = 0; l < 4; l++) pa[l] = pa[l] + ((r[0] * sel[l & 1]) * w[0]) * D[l];
+        for (int l = 0; l < 4; l++) pb[l] = pb[l] + D[l] * ((sel[l & 1] * r[1]) * w[1]);
+        for (int l = 0; l < 4; l++) pc[l] = pc[l] + D[l] * ((sel[l & 1] * r[2]) * w[2]);
+        for (int l = 0; l < 4; l++) pd[l] = D[l] * ((sel[l & 1] * r[3]) * w[3]) + pd[l];
+    }
+}
+
+void cloth_bend() {
+    // Arm's estimate: 1/sqrt(4) = 0.5 is the table's 0x3f000000 + (255 - 0x..) step: check a few known values
+    CHECK(math::rsqrte_bits(math::bits(1.0f)) == 0x3f7f8000u);   // (Arm: FRSQRTE(1.0) = 0.998046875)
+    CHECK(math::rsqrte_bits(math::bits(4.0f)) == 0x3eff8000u);
+    CHECK(math::rsqrte_bits(math::bits(0.25f)) == 0x3fff8000u);
+    // a strip of six particles, three constraints sharing them
+    float P[24], Q[24];
+    uint8_t data[96] = {}, cons[96] = {};
+    for (int i = 0; i < 6; i++) {
+        P[4 * i] = 0.3f * i + 0.01f * i * i;
+        P[4 * i + 1] = (i & 1) ? 0.5f : -0.25f;
+        P[4 * i + 2] = 0.1f * i;
+        P[4 * i + 3] = 1.0f + i;
+        const float w = 0.5f + 0.1f * i;
+        std::memcpy(data + 16 * i + 4, &w, 4);
+    }
+    for (int n = 0; n < 3; n++) {
+        const float r[6] = {0.25f, -0.5f, 0.75f, -0.5f, 0.2f, 0.9f};
+        std::memcpy(cons + 32 * n, r, 24);
+        const uint16_t ix[4] = {(uint16_t)n, (uint16_t)(n + 3), (uint16_t)(n + 1), (uint16_t)(n + 2)};
+        std::memcpy(cons + 32 * n + 24, ix, 8);
+    }
+    std::memcpy(Q, P, sizeof P);
+    math::BendArgs a{3, P, data, cons, {0.5f, 0.5f}, 0.8f, {1.0f, 1.0f}, {0.1f, 0.1f}};
+    CHECK(math::bend_apply(a));
+    bend_reference(3, Q, data, cons, a.threshold, a.k, a.c, a.g50);
+    CHECK(std::memcmp(P, Q, sizeof P) == 0);
+    // a quiet NaN in every particle's fourth lane (as the game's cloths hold): the Guard gives up, the exact operations
+    // answer, and the first three lanes are the ones of the plain pass
+    {
+        const math::ExactHost host{nullptr, test_f32, test_add64, false};
+        float N[24];
+        std::memcpy(N, Q, sizeof N);
+        std::memcpy(P, Q, sizeof P);
+        for (int i = 0; i < 6; i++) N[4 * i + 3] = std::numeric_limits<float>::quiet_NaN();
+        math::BendArgs b = a;
+        b.particles = N;
+        CHECK(!math::bend_apply(b));
+        b.slow = &host;
+        CHECK(math::bend_apply(b));
+        math::bend_apply(a);
+        for (int i = 0; i < 6; i++) CHECK(std::memcmp(N + 4 * i, P + 4 * i, 12) == 0 && N[4 * i + 3] != N[4 * i + 3]);
+        std::memcpy(P, Q, sizeof P);
+    }
+    // a NaN in the last constraint's particle: declined, every particle put back
+    std::memcpy(P, Q, sizeof P);
+    P[4 * 5 + 1] = std::numeric_limits<float>::quiet_NaN();
+    float R[24];
+    std::memcpy(R, P, sizeof P);
+    CHECK(!math::bend_apply(a) && std::memcmp(P, R, sizeof P) == 0);
+    // through the C surface: the globals' pairs at +0x50 and +0x60
+    std::memcpy(P, Q, sizeof P);
+    uint8_t global[0x70] = {};
+    std::memcpy(global + 0x50, a.g50, 8);
+    std::memcpy(global + 0x60, a.c, 8);
+    const float thr[2] = {0.5f, 0.5f}, k = 0.8f;
+    CHECK(hl_math_cloth_bend(3, P, data, cons, thr, &k, global, nullptr) == 1);
+    bend_reference(3, Q, data, cons, a.threshold, a.k, a.c, a.g50);
+    CHECK(std::memcmp(P, Q, sizeof P) == 0);
+}
+
+void cloth_link() {
+    // a chain of five particles, four links (one repeated), against the pass written out plainly
+    float P[20], Q[20];
+    uint8_t data[80] = {}, cons[60] = {};
+    for (int i = 0; i < 5; i++) {
+        P[4 * i] = 0.4f * i;
+        P[4 * i + 1] = (i & 1) ? 0.3f : -0.2f;
+        P[4 * i + 2] = 0.05f * i * i;
+        P[4 * i + 3] = 2.0f;
+        const float w = 0.25f + 0.125f * i;
+        std::memcpy(data + 16 * i + 4, &w, 4);
+    }
+    const uint16_t pairs[5][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {1, 2}};
+    for (int n = 0; n < 5; n++) {
+        const float rest = 0.35f, w = 0.9f;
+        std::memcpy(cons + 12 * n, pairs[n], 4);
+        std::memcpy(cons + 12 * n + 4, &rest, 4);
+        std::memcpy(cons + 12 * n + 8, &w, 4);
+    }
+    std::memcpy(Q, P, sizeof P);
+    CHECK(hl_math_cloth_link(5, P, data, cons, 0.7f, nullptr) == 1);
+    auto f = [](const uint8_t* p, size_t off) { float v; std::memcpy(&v, p + off, 4); return v; };
+    for (int n = 0; n < 5; n++) {
+        float* a = Q + 4 * pairs[n][0];
+        float* b = Q + 4 * pairs[n][1];
+        float d[4];
+        for (int l = 0; l < 4; l++) d[l] = b[l] - a[l];
+        const float l2 = (d[0] * d[0] + d[1] * d[1]) + d[2] * d[2];
+        const float r = math::f32(math::rsqrte_bits(math::bits(l2)));
+        const float inv = r * (float)((3.0 - (double)l2 * (double)(r * r)) / 2.0);
+        const float t = (((l2 * inv) - f(cons, 12 * n + 4)) * f(cons, 12 * n + 8)) * 0.7f;
+        const float wa = f(data, 16 * pairs[n][0] + 4), wb = f(data, 16 * pairs[n][1] + 4);
+        for (int l = 0; l < 4; l++) {
+            const float dn = (d[l] * inv) * t;
+            a[l] = a[l] + dn * wa;
+        }
+        for (int l = 0; l < 4; l++) {
+            const float dn = (d[l] * inv) * t;
+            b[l] = b[l] - dn * wb;
+        }
+    }
+    CHECK(std::memcmp(P, Q, sizeof P) == 0);
+    // a coincident pair: the inverse length is 0, the particles stay where they are
+    std::memcpy(P + 4, P, 16);
+    std::memcpy(Q, P, sizeof P);
+    CHECK(hl_math_cloth_link(1, P, data, cons, 0.7f, nullptr) == 1 && std::memcmp(P, Q, 32) == 0);
+    // an infinity: declined, every particle put back
+    P[4 * 4] = std::numeric_limits<float>::infinity();
+    std::memcpy(Q, P, sizeof P);
+    CHECK(hl_math_cloth_link(5, P, data, cons, 0.7f, nullptr) == 0 && std::memcmp(P, Q, sizeof P) == 0);
+}
+
 }   // namespace
 
 int main() {
@@ -1003,6 +1221,9 @@ int main() {
     motion_step_still();
     motion_step_moving();
     motion_step_declines();
+    motion_stages();
+    cloth_bend();
+    cloth_link();
     std::puts("math: ok");
     return 0;
 }

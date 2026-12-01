@@ -9877,7 +9877,7 @@ It ran every stage on the pool in the castle scene, but one run of four stalled:
 
 **When a player would use it:** For a bug report or a measurement: set it only when a maintainer asks, and keep the log, dump or numbers it writes.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_math.c:198`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_math.c:209`.
 
 #### `HL_MATH_LOG` - diagnostic
 
@@ -9887,7 +9887,7 @@ The game gets the translated results only. Counts and the first mismatches, with
 
 **When a player would use it:** For a bug report or a measurement: set it only when a maintainer asks, and keep the log, dump or numbers it writes.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_math.c:201`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_math.c:212`.
 
 #### `HL_MEM_DROP_CHECK` - diagnostic
 
@@ -10509,17 +10509,17 @@ Native under HL_MATH=1: zero mismatches over full runs in the three scenes the b
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_math.c:198`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_math.c:209`.
 
 #### `HL_MATH_UNITS` - developer
 
-undocumented: host/hl_math.c:202 reads it as a text value: `chosen = getenv("HL_MATH_UNITS");`. No comment in the source says what it changes.
+undocumented: host/hl_math.c:213 reads it as a text value: `chosen = getenv("HL_MATH_UNITS");`. No comment in the source says what it changes.
 
 **Values:** text. **Default:** unset.
 
 **When a player would use it:** Not for players: an internal experiment or A/B switch, changed only by a developer.
 
-**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_math.c:202`.
+**Set it:** In `hookshot_env.txt`, or in the environment. **Read at:** `host/hl_math.c:213`.
 
 #### `HL_MEM_ACCOUNT` - developer
 

@@ -62,13 +62,36 @@ typedef struct {
     int n_path;             /* 0 none, 1 within the threshold, 2 W scaled, 3 W zeroed, 4 W and V zeroed */
     int moving;
     int body_flag;          /* 0x1000 or 0 */
-    int still_record;       /* the deactivation's zero case */
+    int still_record;       /* the deactivation's zero case: the motion's previous V and W all zero */
     float cell_pos[4];
     int32_t acc[4];
     int decline;
 } hl_math_motion_plan;
 int hl_math_motion_step(const void *motion, const void *a, const void *b, const void *data, const void *global,
                         hl_math_motion_plan *plan);
+
+/* The same step cut where the function may call the integration modifier (hl/math/MotionStep.h): first = steps 1 to 5
+   (mid gets the clamped differences, the new velocities, r times Q0 as four-lane vectors, and the records' flags), second
+   = steps 6 to 9 and the cell position from the new velocities nv / nw as the modifier left them (motion = the motion's
+   bytes as the function reads them then). Each computes with the Guard first and, when it gives up and ex is given, again
+   with the translation's exact operations: 1 the fast path, 2 the exact one, 0 declined (only without ex). */
+typedef struct {
+    void *ctx;                                                   /* (the guest thread's context) */
+    uint32_t (*f32)(void *ctx, int op, uint32_t a, uint32_t b);  /* op: 0 add, 1 sub, 2 mul, 3 div, 4 sqrt */
+    uint64_t (*add64)(void *ctx, uint64_t a, uint64_t b);
+    int fz;                                                      /* FPCR.FZ */
+} hl_math_exact;
+typedef struct {
+    float cv[4], cw[4], nv[4], nw[4], rq0[4];
+    int clamp_v, clamp_w, modifier, n_path;
+} hl_math_motion_mid;
+int hl_math_motion_first(const void *motion, const void *a, const void *b, const void *data, const void *global,
+                         const hl_math_exact *ex, hl_math_motion_mid *mid);
+int hl_math_motion_second(const void *motion, const void *a, const void *b, const void *data, const void *global,
+                          const hl_math_motion_mid *mid, const float nv[4], const float nw[4], const hl_math_exact *ex,
+                          hl_math_motion_plan *plan);
+/* the accumulators' four lanes from the cell position as read back after the lookup and C.x (same returns) */
+int hl_math_cell_lanes(const float pos[4], float cx, const hl_math_exact *ex, int32_t acc[4]);
 
 /* 0x817472e0, the support point of a small vertex set: set = the vertex array's header (relative offset, count), dir = the
    direction (4 floats), t = the guest's constants (read by the OS layer), out = 16 bytes: the vertex and its index word.
@@ -83,6 +106,16 @@ typedef struct {
 int hl_math_support_point(const void *set, const void *dir, const hl_math_support_tables *t, void *out);
 /* 0x817036a0: the placement of b (x2) relative to a (x1), both precise transforms (76 bytes); out = 80 bytes */
 int hl_math_relative_transform(const void *a, const void *b, void *out);
+
+/* 0x81c7f880, one pass of a cloth's bend constraints (hl/math/Cloth.h): count = w0, particles = x1 (changed in place),
+   data = x2, constraints = x3, threshold = x4 (two floats), k = x5 (a float), global = the physics module's global
+   object. Returns 1; or, without ex (hl_math_exact above), 0 with every particle as it was when a value is outside the
+   Guard's rules (with ex such a pass is made again with the translation's exact operations). */
+int hl_math_cloth_bend(int32_t count, void *particles, const void *data, const void *constraints, const void *threshold,
+                       const void *k, const void *global, const hl_math_exact *ex);
+/* 0x81c86720's loop, one pass of a cloth's link constraints (hl/math/Cloth.h), k the stiffness; returns as above */
+int hl_math_cloth_link(int32_t count, void *particles, const void *data, const void *constraints, float k,
+                       const hl_math_exact *ex);
 
 /* The calling thread's reason the last declining kernel gave up (hl::math::Why: 0 none; see hl/math/Exact.h), cleared
    by the call; values gets the operation's operands and result (bits). */

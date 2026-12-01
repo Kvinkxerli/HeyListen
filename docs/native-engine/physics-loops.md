@@ -10,7 +10,8 @@ only.
 Status of this document: **sections 1, 2 (solver and narrow phase) and 4 are written; in section 6, U1 and U2 are
 specified completely, and U3 too (second session); the cloth loops, the ranked list of every unit and the scheduling
 study are partly written. What is left is listed in section 7. Section 8 says what is native now (U1, U2 and two
-kernels of the actor stage, checked bit for bit in the game).**
+kernels of the actor stage, checked bit for bit in the game); sections 9.6 and 14 add subIntegrateLastStep whole and
+two Havok Cloth loops (stream PHYS1).**
 
 Conventions, as in `critical-jobs.md`: **read** (established from the lifted code or the data), **likely** (shape plus
 strong context), **guess**. "J" is the sampled job-group chain in ms a frame (mean of three runs, 5.80 ms in all),
@@ -726,12 +727,14 @@ bits are `h << 16`, `rs(x)` the integer step `0x5f375a86 - (bits(x) >> 1)` taken
    a.z q.x, a.y q.x - a.x q.y) (each the difference of two products). `N = (q'x² + q'y²) + (q'z² + w'²)`, `q'' = q' /
    sqrt(N)` (4 lanes). Centre of mass: `com_k += (double)x_k` (binary64 add of the widened float), stored +16, +24, +32;
    then the orientation +0.
-10. **Deactivation** (when the context's +8 object +0xdb8 is set: the bit field at `*(T +0x4b8)`): when A +24 is zero and
-    the motion moves, and the previous W (M +56, +60, +52, read before step 8) and dW (after step 3) are all zero, the byte
-    +11 of the motion's 16-byte deactivation
-    record (`(*(I +0x88))[id >> 6] + (id & 63) · 16`) is cleared; otherwise `0x81830268(record, motion, properties (T +0x30
-    -> + M123 · 68), &previous W, a stack temporary)` (a leaf of 850 lifted lines: reads the motion, writes the record) and,
-    when it returns non-zero, bit `first + i` of the bit field is set (plain read, or, write).
+10. **Deactivation** (when the context's +8 object +0xdb8 is set: the bit field at `*(*(T +0x4b8))`): when A +24 is zero
+    and the motion moves, the byte +11 of the motion's 16-byte deactivation record (`(*(I +0x88))[id >> 6] + (id & 63) ·
+    16`) is cleared if the motion's previous V and W (M +40, +44, +48 and +56, +60, +52, read before step 8; the
+    compares flush subnormals under FZ) are all zero, and nothing happens otherwise; in every other case (A +24 set, or
+    the motion still) `0x81830268(record, motion, properties (T +0x30 -> + M123 · 68), &previous W (x, y, z, z on the
+    frame), the squared step pair (fp - 0x58))` runs (a leaf of 850 lifted lines: reads the motion, writes the record)
+    and, when it returns non-zero, bit `first + i` of the bit field is set (plain read, or, write). (Read again in the
+    third stream: the first reading had the zero test on dW and the call in the other branch.)
 11. **Cell.** `P = ((float)com.x, (float)com.y, (float)com.z, 0)`; `cell = (I +0x18)->vtable[+0x28](obj, &P, cache)` (9.5,
     #5; the cache is a 0x130-byte block on the frame, set up on the first motion by vtable[+0x20](obj, substep, count,
     cache) when its first word is 0xff). If M92 != 0xff and differs from `cell`: a **cell record** (9.4). If `*(T +0x4d8)`
@@ -780,64 +783,68 @@ With x7 not zero (not `0x8182f860`'s calls) the function also closes and reopens
 chunk to the x7 array. No lock is taken by the function itself (the listener bits are atomic ORs; "locks" in 2.1's
 summary were these and the dealer's atomic add).
 
-### 9.6 The check of the motions' step, and the paths' histogram (unit `sil`)
+### 9.6 Native: the whole function (unit `sil`, stream PHYS1)
 
-The native step of one motion (9.3, steps 1 to 9 and the cell position of step 11) is `hl::math::motion_step`
-(`hl/math/MotionStep.h`, `src/math/MotionStep.cpp`; the layouts in `hl/bridge/MathBridge.h`: the solver step data, the
-velocity entries, the globals' new fields; the C surface `hl_math_motion_step`). It declines on values outside the
-exactness rules and on the modifier's path. Its bridge in `engine/host/hl_math.c` (`run_sil`, gate `0x8182dc20`) is a
-check only: with `HL_MATH_CHECK=1` (unit `sil`) every call from `0x8182f860` (return address `0x8182f958`, x7 = 0) copies
-the motions of slots `first .. first + count - 1` at entry, runs the translated function for real, then compares each
-motion's 128 bytes with the native step's and walks the records the call appended to the writer at T +0x520 (two clamp
-records and a cell record per motion at most, in that order; a cell record's new cell, from the lookup the native side
-does not answer, is taken as written). Motions with a callback (their M124 | 2 meets a list's mask) or a declined step
-are counted and not compared, and the records after them are not walked. Nothing is native: the unit has no native mode
-yet (9.7).
+`subIntegrateLastStep` is native for the solver task's calls (`0x8182f860`'s: return address `0x8182f958`, x7 = 0):
+`run_sil` / `sil_native` in `engine/host/hl_math.c`, the motion's arithmetic in `hl/math/MotionStep.h` (now two stages,
+below). Nothing is left to the translation inside such a call: the driver follows the function's order and calls every
+callee as the guest does, from a frame laid out as the guest's (0x530 bytes below the caller's stack pointer: the cell
+cache at +0x1c0 with its two inline arrays, the work-range chunk at +0x1a0, the modifier's three vectors at +0x130 /
++0x180 / +0x190, the previous W at +0x170, the squared step pair at fp - 0x58), with the guest's return addresses:
 
-The first run found two mistakes of the first reading, both corrected in 9.3 and the code: steps 2 to 4 run only with A
-+24 set, and the maxima's squares overflow. Results after them, PC 3050, build of `a0981ea`, `HL_MATH_CHECK=1
-HL_MATH_UNITS=sil`, full 110 s runs (the last report of each run):
+1. entry: the phive timer `0x800430a0` when P is not zero; the deactivation bit field; the step pair squared (stored
+   for the deactivation check); the cache and chunk set up as the guest's;
+2. for each chunk the dealer `0x8170901c` gives, for each motion: the cell set-up (cache word still 0xff), stage one
+   of the step (`motion_first`: steps 1 to 5), the clamp records (the allocator `0x816ef7bc` while the block is full),
+   the integration modifier (its three vectors on the frame, read back), stage two (`motion_second`: steps 6 to 9 and
+   the cell position, from the motion as read after the modifier but the damping halves from before it, as the guest
+   loads them), the motion's stores (+40 .. +87 and +94 always, +0 .. +39 when it moves), the deactivation (9.3 step
+   10), the cell lookup, the cell record, the accumulators (from the position read back from the frame), then each body
+   of the ring: listener bits (atomic ORs), the body's flags at +0x5c, u3 (`0x817d9d80` through its gate: native
+   itself), the body's cache entry;
+3. exit: the cell cache's arrays freed to `*0x84cb8168` when the set-up or lookup allocated them, the timer's exit
+   `0x800431c8`. Registers: x29, x30, sp as on entry; the callee-saved ones are never touched (the callees keep them).
 
-| scene | calls | x7 path (another caller, left) | motions | compared | declined: modifier | declined: values | mismatches (motions / records) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| castle-move | 3,673 | 608 | 173,771 | 159,823 | 13,661 | 287 | 0 / 0 |
-| kokiri-idle | 3,787 | 492 | 180,769 | 168,827 | 11,574 | 368 | 0 / 0 |
-| hyrule-walk | 2,308 | 505 | 93,740 | 84,454 | 8,712 | 574 | 0 / 0 |
+**Exactness without declines.** Each stage computes with the Guard first; when a value falls outside its rules the
+stage is computed again with the translation's own operations: the runtime's soft-float bodies (`recomp_fpe_add32`,
+`_sub32`, `_fma32` with a signed-zero addend for FMUL, `_div32`, `_sqrt32`, `_add64`, on the calling thread's FPCR and
+FPSR), and, for what the native side does itself, Arm's flush-to-zero rules (FMIN / FMAX, compares and the widening
+flush subnormal inputs under FZ; a narrowing below 2^-126 before rounding gives a signed zero; FCVTZS of NaN is 0).
+Every operand order is the guest's, so NaN payloads propagate as Arm's. A call therefore never gives up after it
+started writing; it is declined (the translation runs) only before anything is written: the other callers and the
+stream-range path (x7), an FPCR with a bit other than FZ, Havok's profiler switched on (`*(*0x84cb83b0)`), a motion
+callback list with a non-zero mask (none in the scenes), a count outside 1 .. 4096.
 
-(hyrule-walk's last report is from earlier in its run than the others'.) The same check on the main PC (build of
-`48749bd`), full runs:
+**Corrections to 9.3 found on the way**: the deactivation's zero case (step 10, rewritten); the n path is taken in the
+game (with A +24 set: every motion with the modifier also has n bits); lane 3 of the V-shaped vectors (the float at +12)
+reaches the modifier and is computed for it.
 
-| scene | calls | x7 path | motions | compared | declined: modifier | declined: values | mismatches (motions / records) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| castle-move | 6,961 | 589 | 341,061 | 313,480 | 27,160 | 421 | 0 / 0 |
-| kokiri-idle | 9,443 | 649 | 431,093 | 393,503 | 35,685 | 1,905 | 0 / 0 |
-| hyrule-walk | 9,071 | 668 | 412,052 | 376,295 | 32,338 | 3,419 | 0 / 0 |
+### 9.7 The check and its results
 
-**The paths' histogram** (the same in the three
-scenes): every call has a profiler holder P (so `0x800430a0` / `0x800431c8` run on every call), about one call in six
-comes with x7 (the stream-range path, from the other caller); deactivation and the cell accumulators are on in every
-call; no motion meets a callback list (the masks are 0); A +24 is set on 7-8% of the motions and each of them has the
-integration modifier (`0x818f2b2c`), so **the clamps and the n path were never taken**; 55-72% of the motions move,
-the deactivation's zero case is 40-55%; cell records are rare (about 300 a run, at the start), the writer's block never
-filled. Values declined (0.1-0.8%): squares of velocities near 1e-23 that underflow (Arm flushes them under FZ). FPCR was
-FZ only in every call. The indirect targets seen: cell set-up `0x8190ac00`, lookup `0x8190ad60`, modifier `0x818f2b2c`.
+`HL_MATH_CHECK=1 HL_MATH_UNITS=sil` replays each call: the bytes it may write are copied (the range's motions, each
+motion's deactivation record, every body of every ring and its cache entry, the deactivation bit words of the range,
+the thread's three stream blocks, the writer's fields, the caller's work-range object); the native driver runs (the
+timer hooks left out); its results are kept and the entry state put back; the translation runs for real on it; both
+results are compared byte for byte, and the translation's stay. The accumulators are compared per cell the native run
+added to (logged, and the additions taken off before the translation runs): the table of one thread sits beside the
+other threads' (1 KB apart), so copying and putting back a fixed span raced with them (the first check build's only
+mismatches, 31 of 1,983 calls, were that). The listener bits are atomic ORs of the same bits on both sides and are not
+put back. A call that takes a new stream block is not compared (counted: none in the runs).
 
-### 9.7 What a native `subIntegrateLastStep` needs (not built)
+Results, main PC, build `ph1c` (`HL_MATH_CHECK=1 HL_MATH_UNITS=sil,bend`), full 100 s runs, the last report of each run
+(calls and comparisons from the unit's counters, the motions' classes from the histogram line of about the same moment):
 
-The check covers each motion's step and the clamp and cell records, byte for byte. A native answer of the whole
-function also writes what the check does not compare yet: the bodies' flags (+0x5c), their cache entries, the listener
-bits, the deactivation bits and records (through `0x81830268`), the cell accumulators, U3's results, and it must call,
-in the guest's order, the profiler hooks (every call has P), the cell set-up and lookup (`0x8190ac00`, `0x8190ad60`,
-every motion), the deactivation check, the modifier for the 8% of motions with one (or decline those calls), the block
-allocator and the frees of the cell cache. Its check therefore has to replay: run the translation for real while gates
-on those callees record their arguments and results, then run the native driver on the entry copies against the
-recording and compare every write. That driver and its check are the next step; until they exist the unit stays a
-check (`validated` 0), nothing of it is native.
+| scene | calls | x7 path (left to the translation) | calls compared | motions | exact path (stage one / two) | with the modifier | cell records | mismatches |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| castle-move | 13,173 | 144 | 13,029 | 116,641 | 26 / 712 | 30,902 | 169 | 0 |
+| kokiri-idle | 14,504 | 144 | 14,360 | 106,970 | 5 / 0 | 50,249 | 157 | 0 |
+| hyrule-walk | 14,085 | 144 | 13,941 | 211,867 | 16 / 7 | 58,083 | 171 | 0 |
+| Market (market-spin, save market-mid) | 14,927 | 2,543 | 12,384 | 699,087 | 83 / 613 | 65,148 | 601 | 0 |
 
-The build with the gate (`5fe0855`, defaults: the five validated units native, `sil` off) passed the validation runs on
-the main PC (`build/s5/valid.sh`, tag `s7cv`): the three scenes ran to the end (112 s), no crash, game speed ratio 59.73
-(kokiri-idle), 60.06 (castle-move), 60.06 (hyrule-walk); the last shots of each scene look right. Memory: game RAM 2.6 /
-3.1 / 3.0 GB, process RAM 6.0 / 7.0 / 6.7 GB (kokiri-idle / castle-move / hyrule-walk).
+An earlier castle-move run of the same check (build `ph1b`) compared 15,315 calls with no mismatch. No call was declined
+for its FPCR (FZ alone in every call), the profiler or a callback mask; no call took a new stream block. The clamps were
+never taken (the maxima are large); the n path runs on every motion with the modifier. `sil` is validated: native by
+default (`HL_MATH=1`), with u3 inside it native too.
 
 ## 10. The contact solver's `solveJacobians` `0x8177b2a0` (stream 7, third session: partial)
 
@@ -1030,3 +1037,91 @@ unit: 6 to 8 days with its check (a plan-then-apply form like U3's: the native s
 record and the list entries it appends; the OS layer writes or compares them; declined whenever the modifier list matches).
 The wrapper `0x8177b020` could be taken whole instead (153 instructions, one allocator call), which avoids reproducing its
 size rule twice.
+
+## 14. Havok Cloth (stream PHYS1)
+
+The pilot's sample of the Market (build rf1f, 20 s, all threads) puts cloth at 65 % of the physics time, so the cloth
+leaves come before the contact solver: `0x81c7f880` 8.9 % of physics, `0x81c86720` 7.5 %, `0x81b5a3c0` 7.3 %,
+`0x81b38800` 6.3 %, `0x81b8c000` 4.4 %, `0x81c7d2e0` 4.2 %, `0x81c7bd00` 2.7 %. Their arithmetic is plain binary32 with
+Arm's reciprocal square-root estimate and step (`Guard::rsqrte`, `Guard::rsqrts` in `hl/math/Exact.h`): FRSQRTE of a
+positive normal is read from the significand's top bits (a 1,024-entry table built at first use by the architecture's
+search for the largest b with a b^2 < 2^28, and the exponent halved toward minus infinity), as the runtime's
+`recomp_fp_estimate`; FRSQRTS is the fused 3 - a b halved, through the Guard's fused rule (exact but on a binary32
+midpoint of an inexact binary64 sum).
+
+### 14.1 Bend constraints `0x81c7f880` (unit `bend`)
+
+A leaf of 167 instructions, called directly (`0x81c7ecc0`): one pass over a cloth's bend constraints, each moving four
+particles in place, in order (the next constraint reads them moved). w0 = the count, x1 = the particles (float4), x2 =
+16 bytes a particle (the float at +4 its weight), x3 = the constraints (32 bytes: six floats r0 .. r5, then the 16-bit
+indices a, b, c, d), x4 = a threshold pair, x5 = the stiffness k; G +0x60 and +0x50 two pairs C and g50.
+
+Per constraint, from the four particles (each operation separately rounded; vectors lane by lane):
+`e1 = a - c`, `e2 = d - c`, `e3 = b - c`; two triangle normals as lane-rotated cross products, `n_l = e2_l e1_r(l) - e1_l
+e2_r(l)` and `m_l = e3_l e2_r(l) - e2_l e3_r(l)` with r = (1, 2, 0); their square lengths `(n1² + n2²) + n0²` and `m0² + (m1²
++ m2²)` and inverse lengths (`r · step(L, r²)` with r = FRSQRTE(L), 0 when L is not above the largest subnormal); the
+normals scaled and summed lane-rotated (`s_l = n_r(l) i1 + m_r(l) i2`), made unit by the same inverse length; the shared
+edge's square length `e2z² + (e2x² + e2y²)`; per pair lane j: `q2_j = (len1 len2) (C_j / Le)` (0 when Le's exponent field
+is 0), `t = q2_j r5`, the gain `sel_j = t² > thr_j ? g50_j : r4 k`; the bend vector `D = ((nh q2) r5) + (((a r0 + b r1) +
+c r2) + d r3)` (q2 and the gains by pair lanes (0, 1, 0, 1)); then `a += ((r0 sel) w_a) D`, `b += D ((sel r1) w_b)`, `c
++= D ((sel r2) w_c)`, `d = D ((sel r3) w_d) + d`, each particle read again before its move (indices may repeat).
+
+Native: `hl::math::bend_apply` (`hl/math/Cloth.h`), in place, with an undo log: when a value falls outside the Guard's
+rules every particle written is put back and the pass is made again with the translation's exact operations
+(`hl/math/Ops.h`, as `sil`'s stages; FRSQRTE and FRSQRTS through the runtime's `recomp_fp_estimate` and
+`recomp_fpe_rsqrts32`). The game's cloths hold a quiet NaN (0x7fc00000) in some particles' fourth lane: the first check
+build, Guard only, declined 10 to 20 % of the passes for it (`input-nan-inf`), all of which the exact path now takes. Check (`HL_MATH_CHECK=1`, unit `bend`): the native pass runs,
+its results for the touched particles are kept, the particles put back, the translation runs for real, and each touched
+particle's 16 bytes are compared.
+
+
+### 14.2 Link constraints `0x81c86720` (unit `link`)
+
+401 instructions, reached through the constraint set's virtual "apply" only (answered: `HL_ANSWER`). s0 = the stiffness k
+(nothing is done unless k is above zero, NaN included in "above"); x0 = the constraint set (+0x28 the constraints, 12
+bytes each: the particles' 16-bit indices a, b, the rest length at +4, a weight at +8; +0x30 their count); x1 = the
+simulation data (+0x20 the particles, +0x18 -> +0x40 the particles' data, the weight at +4 as for bend). Around the loop
+the function takes the thread's Havok context (`tpidr +0x20`, made by `0x816e1700` on first use), times itself with its
+phive timer (context +0x3e0: `0x800430a0` at entry, `0x800431c8` by a tail call at exit) and, with Havok's profiler on,
+writes monitor records.
+
+Per constraint, in order: `d = b - a` (four lanes), `L = (dx² + dy²) + dz²`, `i = r · step(L, r²)` with r = FRSQRTE(L) (0
+when L is not above the largest subnormal), `len = L i`, `t = ((len - rest) w) k`, `n = (d i) t`, then `a += n w_a` and
+`b = b - n w_b` (b read again after a's move).
+
+Native: `hl::math::link_apply`, in place with the undo log and the exact fallback as bend; the OS layer (`run_link`)
+runs the loop first and then the timer's two calls with the guest's arguments and return addresses (so the phive timer
+measures an empty interval: it is profiling data, nothing the game's state depends on); declined before anything: no
+Havok context on the thread yet, the profiler on, an FPCR with a bit other than FZ. Check: as bend (the touched
+particles compared after the translation ran whole).
+
+Results (main PC, build `ph1d`, `HL_MATH_CHECK=1 HL_MATH_UNITS=bend,link`, full 100 s runs, the last report of each run):
+
+| scene | bend calls compared | link calls (compared) | mismatches |
+|---|---:|---:|---:|
+| castle-move | 58,397 | 128,923 (128,921) | 0 |
+| kokiri-idle | 90,470 | 202,305 (202,303) | 0 |
+| hyrule-walk | 125,057 | 268,795 (268,794) | 0 |
+| Market (market-spin, save market-mid) | 157,322 | 346,031 (346,029) | 0 |
+
+(The link calls not compared are those whose stiffness is not above zero: the function returns at once and the
+translation is left to do so.) No call was declined, for its FPCR (FZ alone in every call) or anything else. An earlier
+build (`ph1c`, the Guard alone) compared 87,598 / 89,228 / 109,478 / 158,132 bend calls in the four scenes with no
+mismatch. Two castle-move runs of the `ph1d` check never reached play (one held at the title, one stopped by the
+harness's watchdog with an empty log); the castle-move runs before and after them, checked and native, played normally;
+it is noted here, not explained. Both units are validated: native by default.
+
+Validation with every validated unit native (main PC, build `ph1d`, `HL_MATH_UNITS=u2,affine,u1,sphere,u3,sil,support,
+relxf,bend,link`, tag `ph-v2`): the three scenes ran to the end (101 s), no crash, game speed ratio 60.1 / 60.0 / 59.8 in
+their last seconds; in castle-move sil answered 12,426 calls natively (the x7 ones left), bend 92,895 and link 204,111
+(all); the last shots look right (Link's cloth, the forest, the HUD; nothing black, missing or torn). The same with
+`sil` alone among the new units (tag `ph-v1`, defaults of `ph1d`) in the three scenes and the Market: no crash, the
+Market's last shot right.
+
+### 14.3 Next
+
+In the pilot's order: `0x81b5a3c0` (4,803 instructions: collide and solve, `_iterateCollidables`), then `0x81b38800`
+(a first reading, not checked: Havok's profiler around one loop, the particles' boxes: per particle with a flag or a non-zero weight, `p` and the
+point `q + 1.5 (p - q)` and `q + 0.5 (p - q)` (q the previous position) folded into two FMIN / FMAX boxes, the second only
+for particles whose word has its sign bit; then the boxes grown by a radius; a third unit of the same shape as `link`),
+`0x81b8c000`, `0x81c7d2e0`, `0x81c7bd00`. The contact solver (section 10) comes after the cloth leaves.

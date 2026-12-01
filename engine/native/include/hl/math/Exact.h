@@ -51,6 +51,29 @@ inline bool ordinary(double d) {
 inline bool big(float f) { return (bits(f) & 0x7fffffffu) - 0x00800001u < 0x7effffffu; }
 inline bool big(double d) { return (bits(d) & 0x7fffffffffffffffull) - 0x0010000000000001ull < 0x7fdfffffffffffffull; }
 
+// Arm's FRSQRTE of a positive normal binary32 (no FEAT_RPRES): the significand's top bits (eight, nine for an odd biased
+// exponent, the last one set) give a in 1/512 or 1/256 steps; b is the largest of 512..1023 with a b^2 < 2^28; the
+// estimate's eight fraction bits are (b + 1) / 2, its exponent (126 - e) / 2 rounded toward minus infinity, unbiased.
+inline uint32_t rsqrte_bits(uint32_t x) {
+    static const auto table = [] {
+        struct T { uint8_t v[1024]; } t{};
+        for (uint32_t a = 0; a < 1024; a++) {
+            uint32_t lo = 512, hi = 1024;
+            while (lo + 1 < hi) {
+                const uint32_t mid = (lo + hi) / 2;
+                if ((uint64_t)a * mid * mid < (1ull << 28)) lo = mid;
+                else hi = mid;
+            }
+            t.v[a] = (uint8_t)((lo + 1) / 2);
+        }
+        return t;
+    }();
+    const uint32_t e = (x >> 23) & 255u, m = 0x800000u | (x & 0x7fffffu);
+    const uint32_t a = (e & 1u) ? 2u * (m >> 16) + 1u : 2u * ((m >> 15) | 1u);
+    const int neg = 126 - (int)e, o = neg >= 0 ? neg / 2 : -((-neg + 1) / 2);
+    return ((uint32_t)(o + 127) << 23) | ((uint32_t)table.v[a & 1023] << 15);
+}
+
 // Why a Guard gave up first (the rule and the kind of value), for the counters of what the kernels decline.
 enum class Why : uint8_t {
     none,
@@ -66,6 +89,7 @@ enum class Why : uint8_t {
     sqrt_range,       // a square root of a negative, subnormal or non-finite value
     narrow_tiny,      // a binary64 narrowed to a non-zero binary32 at or below the smallest normal
     narrow_overflow,  // a binary64 narrowed to an infinite or NaN binary32
+    est_range,        // a reciprocal square-root estimate of a value that is not a positive normal
     count
 };
 
@@ -163,6 +187,15 @@ struct Guard {
         if (!(is_zero(a) || (big(a) && !(bits(a) & 0x80000000u)))) fail(Why::sqrt_range, bits(a), 0, 0);
         return std::sqrt(a);
     }
+    // FRSQRTE: of a positive normal (its estimate is then a positive normal too)
+    float rsqrte(float a) {
+        const uint32_t x = bits(a);
+        if (x >> 31 || ((x >> 23) & 255u) - 1u >= 254u) fail(Why::est_range, x, 0, 0);
+        return f32(rsqrte_bits(x));
+    }
+    // FRSQRTS: (3 - a b) / 2 rounded once; as the fused 3 - a b (fma above, its midpoint rule included) halved, which is
+    // exact while the result is a normal (the fused sum's range test and the product's below hold it so)
+    float rsqrts(float a, float b) { return mul(fma(3.0f, f32(bits(a) ^ 0x80000000u), b), 0.5f); }
     // FCVT double -> single, to nearest: a zero is fine (Arm with or without FZ gives the same signed zero)
     float narrow(double d) {
         const float t = (float)d;

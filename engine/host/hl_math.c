@@ -13,10 +13,15 @@
                          called directly: HL_GATE; it writes through pointers it computes (run_body)
      support 0x817472e0  the support point of a 1 to n vertex set along a direction (narrow phase), called directly (a thunk
                          tail-calls it): HL_GATE; its answer is 16 bytes
+     bend    0x81c7f880  one pass of Havok Cloth's bend constraints, particles moved in place, called directly: HL_GATE
+                         (run_bend)
+     link    0x81c86720  one pass of Havok Cloth's link constraints (the loop native, the phive timer around it called as the
+                         guest does), reached through a pointer: HL_ANSWER (run_link)
      relxf   0x817036a0  the placement of one precise transform relative to another (narrow phase), called directly:
                          HL_GATE; its answer is 80 bytes
-     sil     0x8182dc20  subIntegrateLastStep (u3's caller), called directly: HL_GATE; a check of its motions' steps and
-                         records only, with the paths' histogram (run_sil): nothing native yet, not validated
+     sil     0x8182dc20  subIntegrateLastStep (u3's caller), called directly: HL_GATE; the whole function for the solver
+                         task's calls, its callees called as the guest calls them (run_sil, sil_native); its check
+                         replays the call on the entry state and compares every byte it may write
    A call takes the native path only when the thread's guest FPCR has no bit but FZ set and the kernel finds every value
    ordinary (hl/math/Exact.h); otherwise ("declined") the translated function runs, as before.
 
@@ -48,11 +53,11 @@ enum { LOG_FIRST = 10, SNAP = 512, SPANS = 6 };
 
 typedef struct { uint64_t at; uint32_t n; } Span;   /* guest bytes a call reads, logged with a mismatch */
 
-enum { WHYS = 13, BODY_DECLINES = 6, OTHER_SHAPES = 8 };
+enum { WHYS = 14, BODY_DECLINES = 6, OTHER_SHAPES = 8 };
 /* (hl::math::Why and hl::math::BodyDecline, in their order) */
 static const char *const why_name[WHYS] = {"none", "input-nan-inf", "input-subnormal", "sum-tiny", "sum-overflow",
                                            "mul-underflow", "mul-overflow", "fma-midpoint", "fma-range", "div-range",
-                                           "sqrt-range", "narrow-tiny", "narrow-overflow"};
+                                           "sqrt-range", "narrow-tiny", "narrow-overflow", "est-range"};
 static const char *const body_decline_name[BODY_DECLINES] = {"none", "values", "shape", "cast", "no-ctx", "block-full"};
 
 typedef struct {
@@ -149,11 +154,13 @@ static int relxf_inputs(const Ctx *c, Span *s) {
     return 2;
 }
 
-extern volatile int hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0;
-enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, UNITS };
+extern volatile int hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0;
+enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, UNITS };
 /* validated: HL_MATH_CHECK=1 over full runs of kokiri-idle, castle-move and hyrule-walk (PC 3050, 2026-11-13) compared
    0.95 M (u2), 27 M (affine), 2.0 M (u1), 1.9 M (sphere) calls with no mismatch (physics-loops.md section 8); u3 over
-   the three scenes on the main PC (2026-11-14): 1.01 M calls compared, no mismatch */
+   the three scenes on the main PC (2026-11-14): 1.01 M calls compared, no mismatch; sil (the whole function, replayed)
+   over castle-move, kokiri-idle, hyrule-walk and the Market on the main PC (2026-12-01): 53,714 calls compared, no mismatch; bend and link
+   (Havok Cloth) over the same four: 431,246 and 946,047 calls compared, no mismatch */
 static Unit units[UNITS] = {
     [U2] = {.name = "u2", .guest = 0x81a040bcULL, .validated = 1, .native = u2_native, .out_at = u2_out,
             .inputs = u2_inputs},
@@ -165,14 +172,18 @@ static Unit units[UNITS] = {
                 .inputs = sphere_inputs, .gate = &hl_gate_on_800a8400},
     /* (writes through pointers it computes: run_body below, not run) */
     [U3] = {.name = "u3", .guest = 0x817d9d80ULL, .validated = 1, .gate = &hl_gate_on_817d9d80},
-    /* (a check only for now: run_sil below) */
-    [SIL] = {.name = "sil", .guest = 0x8182dc20ULL, .gate = &hl_gate_on_8182dc20},
+    /* (the whole function: run_sil below) */
+    [SIL] = {.name = "sil", .guest = 0x8182dc20ULL, .validated = 1, .gate = &hl_gate_on_8182dc20},
     /* (the narrow-phase leaves of physics-loops.md section 12: HL_MATH_CHECK clean in kokiri-idle, castle-move and
        hyrule-walk on the PC 3050, 2026-11-17: 1.8 M support and 0.18 M relxf calls compared, no mismatch) */
     [SUPPORT] = {.name = "support", .guest = 0x817472e0ULL, .validated = 1, .out_len = 16, .native = support_native, .out_at = support_out,
                  .inputs = support_inputs, .gate = &hl_gate_on_817472e0},
     [RELXF] = {.name = "relxf", .guest = 0x817036a0ULL, .validated = 1, .out_len = 80, .native = relxf_native, .out_at = relxf_out,
                .inputs = relxf_inputs, .gate = &hl_gate_on_817036a0},
+    /* (Havok Cloth's bend constraints: in place, run_bend below) */
+    [BEND] = {.name = "bend", .guest = 0x81c7f880ULL, .validated = 1, .gate = &hl_gate_on_81c7f880},
+    /* (Havok Cloth's link constraints, reached through a pointer: run_link below) */
+    [LINK] = {.name = "link", .guest = 0x81c86720ULL, .validated = 1},
 };
 
 /* ---- switches ---- */
@@ -487,24 +498,36 @@ static int run_body(Unit *u, Ctx *c) {
 }
 
 /* ---- sil: 0x8182dc20, subIntegrateLastStep (physics-loops.md 9) ----
-   For now a check only (HL_MATH_CHECK=1, unit "sil"): the native step of each motion (hl_math_motion_step) is computed
-   from copies taken at entry, the translated function runs for real, then each motion's 128 bytes and the records the
-   function appended to the writer at T +0x520 are compared with what the native steps say. The cell lookup is not
-   native: a cell record's new cell is taken as written, its other fields are compared. The counts make the paths'
-   histogram the native version's cut is chosen from. Calls of the other callers (or with x7, the stream-range path)
-   are counted and left alone: their range object may be shared between threads. */
-#define SIL_RETURN 0x8182f958ULL   /* (the return address of 0x8182f860's call, the solver task's path) */
+   The native driver of the whole function for the solver task's calls (0x8182f860's: return address 0x8182f958, x7 0),
+   in the guest's order: each motion's step is native (hl_math_motion_first / _second: the Guard, or the translation's
+   exact operations when a value is outside its rules, so a call never gives up half-way), the records it appends are
+   written here, and every function it calls is called as the guest calls it, from a frame laid out as the guest's
+   (0x530 bytes below the caller's stack pointer, the cell cache, the chunk and the temporaries at the guest's offsets):
+   the profiler hooks, the work-range dealer, the cell set-up and lookup, the integration modifier, the deactivation
+   check, the block allocator, u3 (0x817d9d80, native itself) and the frees of the cell cache. Declined (the translation
+   runs), before anything is written: the other callers and the stream-range path (x7), an FPCR with a bit but FZ, Havok's
+   own profiler switched on, a motion callback list with a mask, a count out of range.
+   The check (HL_MATH_CHECK=1, unit "sil") replays: the bytes the function may write are copied, the native driver runs
+   (the profiler hooks left out; the accumulator cells it adds to are logged, the table being one of several threads'
+   tables side by side), its results are kept and the entry state put back (the logged additions taken off), the
+   translation runs for real on it and both results are compared byte for byte; the translation's stay. The listener
+   bits (atomic ORs of the same bits) are not put back. A call that took a new stream block is not compared (counted). */
+#define SIL_RETURN 0x8182f958ULL       /* (the return address of 0x8182f860's call, the solver task's path) */
+#define SIL_PROFILER_FLAG 0x84cb83b0ULL /* (a pointer to Havok's profiler switch, a byte) */
+#define SIL_ALLOCATOR 0x84cb8168ULL     /* (a pointer to the heap object the cell cache's arrays are freed to) */
+#define SIL_NAME_IN 0x83cd977aULL       /* (the phive timer's names, at entry and exit) */
+#define SIL_NAME_OUT 0x83d0a419ULL
+#define SIL_FRAME 0x530u                /* (the guest's frame: 0xa0 of saved registers, then 0x490) */
 enum { SIL_MAX = 4096 };
 enum {
-    H_CALLS, H_OTHER_CALLER, H_X7, H_PROFILER, H_FPCR, H_BIG, H_MOTIONS, H_DECLINE_VALUES, H_DECLINE_MODIFIER,
-    H_CALLBACKS, H_CLAMP_V, H_CLAMP_W, H_N1, H_N2, H_N3, H_N4, H_BIT5, H_MOVING, H_DEACT, H_STILL, H_CELL_RECORD,
-    H_ACC, H_NEW_BLOCK, H_RECORDS_UNSURE, H_COMPARED, H_MISMATCH_MOTION, H_MISMATCH_RECORD, H_COUNT
+    H_CALLS, H_OTHER_CALLER, H_FPCR, H_PROFILER_ON, H_CALLBACK_MASK, H_BIG, H_NATIVE, H_MOTIONS, H_EXACT_A, H_EXACT_B,
+    H_MODIFIER, H_CLAMP_V, H_CLAMP_W, H_N_PATH, H_BIT5, H_MOVING, H_DEACT_CALL, H_DEACT_ZERO, H_CELL_RECORD, H_NEW_BLOCK,
+    H_PROFILER_RACE, H_COMPARED, H_CHECK_SKIPPED, H_MISMATCH, H_COUNT
 };
 static const char *const sil_name[H_COUNT] = {
-    "calls", "other-caller", "x7", "profiler", "fpcr", "big", "motions", "decline-values", "decline-modifier",
-    "callbacks", "clamp-v", "clamp-w", "n-within", "n-scaled", "n-w-zero", "n-wv-zero", "bit5", "moving", "deact-on",
-    "still-record", "cell-record", "acc-on", "new-block", "records-unsure", "compared", "mismatch-motion",
-    "mismatch-record"};
+    "calls", "other-caller", "fpcr", "profiler-on", "callback-mask", "big", "native", "motions", "exact-a", "exact-b",
+    "modifier", "clamp-v", "clamp-w", "n-path", "bit5", "moving", "deact-call", "deact-zero", "cell-record",
+    "new-block", "profiler-race", "compared", "check-skipped", "mismatches"};
 static volatile LONG64 sil_hist[H_COUNT];
 static volatile LONG sil_logged, sil_targets_logged;
 static void sil_count(int h) { InterlockedIncrement64(&sil_hist[h]); }
@@ -518,164 +541,786 @@ static void sil_report(void) {
     hos_log("hl math: sil:%s", line);
 }
 
-static void sil_mismatch(const char *what, int i, uint64_t at, const uint8_t *theirs, const uint8_t *mine, int n,
-                         const uint8_t *before) {
-    if (InterlockedIncrement(&sil_logged) > LOG_FIRST) return;
-    char a[400], b[400], h[400];
-    for (int off = 0; off < n; off += 64) {
-        const int k = n - off < 64 ? n - off : 64;
-        if (mine && !memcmp(theirs + off, mine + off, k)) continue;
-        hex(a, sizeof a, theirs + off, k);
-        if (mine) hex(b, sizeof b, mine + off, k);
-        hos_log("hl math: sil MISMATCH %s (motion %d at %#llx) +%d: translated %s / native %s", what, i,
-                (unsigned long long)at, off, a, mine ? b : "-");
-        if (before) {
-            hex(h, sizeof h, before + off, k);
-            hos_log("hl math: sil   before %s", h);
-        }
+/* the translation's exact operations, on the calling guest thread's context (hl_math_exact) */
+static uint32_t sil_f32(void *ctx, int op, uint32_t a, uint32_t b) {
+    Ctx *c = (Ctx *)ctx;
+    switch (op) {
+    case 0: return (uint32_t)recomp_fpe_add32(c, a, b);
+    case 1: return (uint32_t)recomp_fpe_sub32(c, a, b);
+    case 2: return (uint32_t)recomp_fpe_fma32(c, a, b, (a ^ b) & 0x80000000u);   /* (FMUL, as the translation's fallback) */
+    case 3: return (uint32_t)recomp_fpe_div32(c, a, b);
+    case 5: return (uint32_t)recomp_fp_estimate(c, a, 32, 1);   /* (FRSQRTE) */
+    case 6: return (uint32_t)recomp_fpe_rsqrts32(c, a, b);      /* (FRSQRTS: (3 - a b) / 2, one rounding) */
+    default: return (uint32_t)recomp_fpe_sqrt32(c, a);
     }
 }
+static uint64_t sil_add64(void *ctx, uint64_t a, uint64_t b) { return recomp_fpe_add64((Ctx *)ctx, a, b); }
+
+/* (the check's log of the accumulator cells a native run added to: they are known only from the lookups) */
+enum { SIL_ACC_LOG = 8192 };
+typedef struct {
+    int n;
+    struct { uint64_t at; uint64_t add[4]; } e[SIL_ACC_LOG];
+    uint64_t after[SIL_ACC_LOG][4];
+} SilAccLog;
 
 typedef struct {
-    uint64_t at;          /* the motion's guest address */
-    uint8_t before[128];
-} SilMotion;
+    Ctx *c;
+    uint64_t sp, fp;        /* the guest frame */
+    uint64_t T, I, D, G, P;
+} Sil;
+
+/* a guest call from the frame, with the guest's return address */
+static uint64_t sil_call(Sil *s, uint64_t fn, uint64_t ret) {
+    Ctx *c = s->c;
+    c->x[31] = s->sp;
+    c->x[29] = s->fp;
+    c->x[30] = ret;
+    a64_icall(c, fn);
+    return c->x[0];
+}
+static uint64_t sil_vcall(Sil *s, uint64_t obj, uint32_t slot, uint64_t ret) {
+    s->c->x[0] = obj;
+    return sil_call(s, G64(G64(obj) + slot), ret);
+}
+static void put32(uint64_t at, uint32_t v) { memcpy(GP(at), &v, 4); }
+static void put64(uint64_t at, uint64_t v) { memcpy(GP(at), &v, 8); }
+
+/* the writer at T +0x520: a block with room for a 32-byte record (the allocator while it is full); the record's address */
+static uint64_t sil_record(Sil *s, uint64_t ret) {
+    uint64_t block = G64(s->T + 0x520);
+    uint32_t h = G32(block);
+    if ((h & 0xffff) >= 0xfc0) {
+        const uint64_t heap = G64(s->T + 0x4e0);
+        do {
+            s->c->x[0] = s->T + 0x520;
+            s->c->x[1] = heap;
+            block = sil_call(s, 0x816ef7bcULL, ret);
+            h = G32(block);
+        } while ((h & 0xffff) > 0xfbf);
+        sil_count(H_NEW_BLOCK);
+    }
+    put32(block, h + 0x10020);
+    HOS_WRITTEN(GP(block), 4);
+    const uint64_t at = block + (h & 0xffff) + 0x20;
+    HOS_WRITTEN(GP(at), 18);
+    return at;
+}
+static void sil_clamp_record(Sil *s, uint32_t id, uint32_t kind, uint64_t ret) {
+    const uint64_t at = sil_record(s, ret);
+    put32(at, 0x03000020u);
+    put64(at + 4, 0x00ffffff00000006ull);
+    put32(at + 12, id);
+    put32(at + 16, kind);
+}
+
+/* the whole function, natively; the preconditions are the caller's (run_sil). profiler 0: the phive timer hooks left
+   out (the check's replay) */
+static void sil_native(Ctx *c, int profiler, SilAccLog *log) {
+    const uint64_t sp0 = c->x[31], fp0 = c->x[29], lr0 = c->x[30];
+    Sil s = {.c = c, .sp = sp0 - SIL_FRAME, .fp = sp0 - 0x60, .T = c->x[0], .I = c->x[1], .P = G64(sp0)};
+    const uint64_t T = s.T, I = s.I, sp = s.sp, obj = c->x[6];
+    const uint32_t substep = (uint32_t)c->x[2] & 0xff, count = (uint32_t)c->x[4], w5 = (uint32_t)c->x[5];
+    const int32_t first = (int32_t)c->x[3];
+    s.D = G64(I + 0x10);
+    s.G = G64(BOX_BIAS_PTR);
+    const hl_math_exact ex = {.ctx = c, .f32 = sil_f32, .add64 = sil_add64, .fz = (c->fpcr & FPCR_FZ) != 0};
+
+    /* entry: the phive timer, the deactivation bit field, the squared step pair at fp - 0x58, the cell cache, the chunk */
+    const int timed = s.P != 0;
+    if (timed && profiler) {
+        c->x[0] = s.P;
+        c->x[1] = SIL_NAME_IN;
+        c->x[2] = SIL_NAME_IN + 0x12;
+        sil_call(&s, 0x800430a0ULL, 0x8182dd80ULL);
+    }
+    const uint64_t bits = G64(G64(T + 8) + 0xdb8) ? G64(G64(T + 0x4b8)) : 0;
+    {
+        uint32_t t[2];
+        memcpy(t, GP(s.D + 0x60), 8);
+        for (int k = 0; k < 2; k++) t[k] = sil_f32(c, 2, t[k], t[k]);
+        memcpy(GP(sp + 0x478), t, 8);
+    }
+    const uint64_t acc_table = G64(T + 0x4d8);
+    const uint64_t va = G64(I + 0x68) + (uint64_t)(int64_t)first * 32, vb = G64(I + 0x80) + (uint64_t)(int64_t)first * 32;
+    const uint64_t cache = sp + 0x1c0;
+    put64(cache, 0xff);
+    put64(cache + 8, cache + 0x18);
+    put32(cache + 0x10, 0);
+    put32(cache + 0x14, 0x80000020u);
+    put64(cache + 0x120, cache + 0x130);
+    put64(cache + 0x128, 0x8000000800000000ull);
+    put64(sp + 0x1a0, obj);
+    put64(sp + 0x1a8, 0);
+    put32(sp + 0x1b0, 0);
+    put32(sp + 0x1b4, w5);
+    float cx;
+    memcpy(&cx, GP(s.G + 0x60), 4);
+
+    uint32_t end = 0, i = 0;
+    for (;;) {
+        if (!(end > i)) {
+            if (!obj) break;
+            c->x[0] = obj;
+            c->x[1] = sp + 0x1a0;
+            if ((int32_t)sil_call(&s, 0x8170901cULL, 0x8182df40ULL) < 0) break;
+            i = G32(sp + 0x1a8);
+        }
+        if (G32(cache) == 0xff) {
+            c->x[1] = substep;
+            c->x[2] = count;
+            c->x[3] = cache;
+            sil_vcall(&s, G64(I + 0x18), 0x20, 0x8182e264ULL);
+        }
+        sil_count(H_MOTIONS);
+        const uint64_t A = va + (uint64_t)i * 32, B = vb + (uint64_t)i * 32;
+        const uint64_t a24 = G64(A + 24);
+        const uint32_t b28 = G32(B + 28), id = b28 >> 8;
+        const uint64_t M = G64(G64(G64(I + 0x50) + 0x10) + ((b28 >> 11) & 0x1ffff8)) + (uint64_t)(id & 63) * 128;
+        uint8_t mcopy[128];
+        memcpy(mcopy, GP(M), 128);
+
+        /* steps 1 to 5, the clamp records */
+        hl_math_motion_mid mid;
+        if (hl_math_motion_first(mcopy, GP(A), GP(B), GP(s.D), GP(s.G), &ex, &mid) == 2) sil_count(H_EXACT_A);
+        if (mid.clamp_v) sil_count(H_CLAMP_V), sil_clamp_record(&s, id, 0, 0x8182e40cULL);
+        if (mid.clamp_w) sil_count(H_CLAMP_W), sil_clamp_record(&s, id, 1, 0x8182e6ccULL);
+        if (mid.n_path) sil_count(H_N_PATH);
+        float nv[4], nw[4];
+        memcpy(nv, mid.nv, 16);
+        memcpy(nw, mid.nw, 16);
+        if (mid.modifier) {   /* (it gets r Q0, nW and nV on the frame and may change the last two) */
+            sil_count(H_MODIFIER);
+            memcpy(GP(sp + 0x130), mid.rq0, 16);
+            memcpy(GP(sp + 0x190), nw, 16);
+            memcpy(GP(sp + 0x180), nv, 16);
+            c->x[1] = M;
+            c->x[2] = s.D;
+            c->x[3] = sp + 0x130;
+            c->x[4] = sp + 0x190;
+            c->x[5] = sp + 0x180;
+            c->x[6] = T;
+            c->x[7] = 0;
+            sil_vcall(&s, G64(G64(T + 8) + 0xd70), 0x28, 0x8182e7c0ULL);
+            memcpy(nw, GP(sp + 0x190), 16);
+            memcpy(nv, GP(sp + 0x180), 16);
+            /* (the motion as the function reads it from here on; the damping halves were read before the call) */
+            uint8_t damp[8];
+            memcpy(damp, mcopy + 112, 8);
+            memcpy(mcopy, GP(M), 128);
+            memcpy(mcopy + 112, damp, 8);
+        }
+
+        /* steps 6 to 9: the motion's stores */
+        hl_math_motion_plan plan;
+        if (hl_math_motion_second(mcopy, GP(A), GP(B), GP(s.D), GP(s.G), &mid, nv, nw, &ex, &plan) == 2)
+            sil_count(H_EXACT_B);
+        if (plan.body_flag) sil_count(H_BIT5);
+        if (plan.moving) sil_count(H_MOVING);
+        uint8_t *m = (uint8_t *)GP(M);
+        const int lo = plan.moving ? 0 : 40;
+        memcpy(m + lo, plan.motion + lo, 88 - lo);
+        memcpy(m + 94, plan.motion + 94, 2);
+        HOS_WRITTEN(m + lo, 96 - lo);
+
+        /* 10. deactivation */
+        if (bits) {
+            const uint64_t rec = G64(G64(I + 0x88) + ((b28 >> 11) & 0x1ffff8)) + (uint64_t)(id & 63) * 16;
+            if (!a24 && plan.moving) {
+                if (plan.still_record) {
+                    *(uint8_t *)GP(rec + 11) = 0;
+                    HOS_WRITTEN(GP(rec + 11), 1);
+                    sil_count(H_DEACT_ZERO);
+                }
+            } else {
+                uint8_t w[16];   /* (the previous W, lanes x, y, z, z) */
+                memcpy(w, mcopy + 56, 8);
+                memcpy(w + 8, mcopy + 52, 4);
+                memcpy(w + 12, mcopy + 52, 4);
+                memcpy(GP(sp + 0x170), w, 16);
+                c->x[0] = rec;
+                c->x[1] = M;
+                c->x[2] = G64(T + 0x30) + (uint64_t)mcopy[123] * 68;
+                c->x[3] = sp + 0x170;
+                c->x[4] = s.fp - 0x58;
+                sil_count(H_DEACT_CALL);
+                if ((uint32_t)sil_call(&s, 0x81830268ULL, 0x8182eab4ULL)) {
+                    const int32_t bit = (int32_t)(i + (uint32_t)first);
+                    const uint64_t word = bits + (uint64_t)(int64_t)(bit >> 5) * 4;
+                    put32(word, G32(word) | (1u << (bit & 31)));
+                    HOS_WRITTEN(GP(word), 4);
+                }
+            }
+        }
+
+        /* 11. the cell: lookup, record, accumulators */
+        memcpy(GP(sp + 0x130), plan.cell_pos, 16);
+        c->x[1] = sp + 0x130;
+        c->x[2] = cache;
+        const uint32_t cell = (uint32_t)sil_vcall(&s, G64(I + 0x18), 0x28, 0x8182eb20ULL);
+        const uint8_t old = *(const uint8_t *)GP(M + 0x5c);
+        if (old != 0xff && cell != old) {
+            sil_count(H_CELL_RECORD);
+            const uint32_t first_body = G32(M + 0x60);
+            const uint64_t at = sil_record(&s, 0x8182eb6cULL);
+            put64(at, 0x03000020ull);
+            put32(at + 8, first_body);
+            put32(at + 12, id);
+            *(uint8_t *)GP(at + 16) = old;
+            *(uint8_t *)GP(at + 17) = (uint8_t)cell;
+        }
+        if (acc_table) {
+            float pos[4];
+            int32_t lane[4];
+            memcpy(pos, GP(sp + 0x130), 16);
+            hl_math_cell_lanes(pos, cx, &ex, lane);
+            const uint32_t wgt = (uint32_t)*(const uint8_t *)GP(M + 0x5d) * *(const uint8_t *)GP(I + (a24 ? 0x98 : 0x99));
+            const uint64_t e = acc_table + (uint64_t)(int64_t)(int32_t)cell * 32;
+            uint64_t add[4];
+            for (int k = 0; k < 4; k++) {
+                add[k] = (uint64_t)(int64_t)(int32_t)((uint32_t)lane[k] * wgt);
+                put64(e + 8 * k, G64(e + 8 * k) + add[k]);
+            }
+            HOS_WRITTEN(GP(e), 32);
+            if (log && log->n < SIL_ACC_LOG) {
+                log->e[log->n].at = e;
+                memcpy(log->e[log->n].add, add, 32);
+                log->n++;
+            }
+        }
+
+        /* 12. the bodies of the motion's ring */
+        const uint16_t flags = (uint16_t)((plan.moving ? 0x400 : 0) | plan.body_flag);
+        uint32_t w20 = G32(M + 0x60);
+        do {
+            const uint32_t b = w20 & 0xffffff;
+            const uint64_t world = G64(I + 0x48);
+            const uint64_t body = G64(G64(world + 0x20) + (uint64_t)(b / 42) * 8) + (uint64_t)(b % 42) * 192;
+            if (!(*(const uint8_t *)GP(body + 0x8c) & 1)) {
+                const int64_t n = (int32_t)G32(world + 0x500);
+                const uint64_t list = G64(world + 0x4f8);
+                for (int64_t j = 0; j < n; j++) {
+                    volatile LONG64 *word = (volatile LONG64 *)GP(G64(G64(list + (uint64_t)j * 8)) + (uint64_t)(b >> 6) * 8);
+                    InterlockedOr64(word, (LONG64)(1ull << (w20 & 63)));
+                    HOS_WRITTEN((void *)word, 8);
+                }
+            }
+            uint16_t f;
+            memcpy(&f, GP(body + 0x5c), 2);
+            f = (uint16_t)(flags | ((f >> 9) & 0x20));
+            memcpy(GP(body + 0x5c), &f, 2);
+            HOS_WRITTEN(GP(body + 0x5c), 2);
+            c->x[0] = T;
+            c->x[1] = s.D;
+            c->x[2] = G64(T + 0x10) + (uint64_t)*(const uint8_t *)GP(body + 0x8d) * 104;
+            c->x[3] = I + 0x20;
+            c->x[4] = body;
+            c->x[5] = M;
+            sil_call(&s, units[U3].guest, 0x8182ecb8ULL);
+            const uint64_t ce = G64(G64(T + 0x4e8) + (uint64_t)(b >> 8) * 8) + (uint64_t)(w20 & 0xff) * 32;
+            put32(ce + 12, 0);
+            put64(ce + 16, 0);
+            HOS_WRITTEN(GP(ce + 12), 12);
+            w20 = G32(body + 0x84);
+        } while (w20 != G32(M + 0x60));
+        i++;
+        end = G32(sp + 0x1ac);
+    }
+
+    /* exit: the cell cache's arrays freed when they were allocated, the phive timer */
+    {
+        const uint64_t heap = G64(SIL_ALLOCATOR);
+        const uint32_t cap2 = G32(cache + 0x12c);
+        put32(cache + 0x128, 0);
+        if (!(cap2 & 0x80000000u) && G64(cache + 0x120)) {
+            c->x[1] = G64(cache + 0x120);
+            c->x[2] = (uint64_t)cap2 * 48;
+            sil_vcall(&s, heap, 0x20, 0x8182f168ULL);
+        }
+        const uint32_t cap1 = G32(cache + 0x14);
+        put64(cache + 0x120, 0);
+        put32(cache + 0x12c, 0x80000000u);
+        put32(cache + 0x10, 0);
+        if (!(cap1 & 0x80000000u) && G64(cache + 8)) {
+            c->x[1] = G64(cache + 8);
+            c->x[2] = (uint64_t)cap1 * 8;
+            sil_vcall(&s, heap, 0x20, 0x8182f1a0ULL);
+        }
+    }
+    if (timed && profiler) {
+        if (*(const uint8_t *)GP(G64(SIL_PROFILER_FLAG)) && G64(s.P + 0x70))
+            sil_count(H_PROFILER_RACE);   /* (switched on during the call: its monitor records are left out) */
+        c->x[0] = s.P;
+        c->x[1] = SIL_NAME_OUT;
+        c->x[2] = SIL_NAME_OUT + 2;
+        sil_call(&s, 0x800431c8ULL, 0x8182f288ULL);
+    }
+    c->x[31] = sp0;
+    c->x[29] = fp0;
+    c->x[30] = lr0;
+    c->fpsr |= FPSR_IXC;
+}
+
+/* ---- the check's replay: the bytes the function may write ---- */
+typedef struct {
+    uint64_t at;
+    uint32_t n, kind;
+    uint8_t *before, *after;
+} SilRegion;
+enum { R_MOTION, R_BODY, R_CACHE, R_DEACT, R_BITS, R_ACC, R_BLOCK, R_RANGE, R_WRITER, R_KINDS };
+static const char *const region_name[R_KINDS] = {"motion", "body", "body cache", "deactivation record", "deactivation bits",
+                                                 "accumulators", "stream block", "range object", "writer"};
+typedef struct {
+    SilRegion *r;
+    int n, cap;
+} SilRegions;
+static void region_add(SilRegions *rs, uint64_t at, uint32_t n, int kind) {
+    if (!at || !n) return;
+    if (rs->n == rs->cap) {
+        rs->cap = rs->cap ? rs->cap * 2 : 256;
+        rs->r = (SilRegion *)realloc(rs->r, sizeof(SilRegion) * rs->cap);
+    }
+    SilRegion *r = &rs->r[rs->n++];
+    r->at = at;
+    r->n = n;
+    r->kind = (uint32_t)kind;
+    r->before = (uint8_t *)malloc(n);
+    r->after = (uint8_t *)malloc(n);
+    memcpy(r->before, GP(at), n);
+}
+static void regions_free(SilRegions *rs) {
+    for (int i = 0; i < rs->n; i++) free(rs->r[i].before), free(rs->r[i].after);
+    free(rs->r);
+}
+static uint64_t sil_block2(uint64_t T) {
+    const int64_t index = (int8_t)*(const uint8_t *)GP(G64(T + 1888) + 677);
+    const uint64_t entries = G64(T + 1896);
+    if (index == -1 || !entries) return 0;
+    return G64(G64(entries + (uint64_t)(int64_t)(int32_t)((int32_t)index * 80) + 32));
+}
+
+/* (the registers only: a whole context copied back could undo what other threads asked of this one) */
+typedef struct {
+    uint64_t x[32], vreg[32][2], fpsr;
+    uint8_t n, z, c, v;
+} SilRegs;
+static void regs_save(SilRegs *r, const Ctx *c) {
+    memcpy(r->x, c->x, sizeof r->x);
+    memcpy(r->vreg, c->vreg, sizeof r->vreg);
+    r->fpsr = c->fpsr;
+    r->n = c->n, r->z = c->z, r->c = c->c, r->v = c->v;
+}
+static void regs_load(Ctx *c, const SilRegs *r) {
+    memcpy(c->x, r->x, sizeof r->x);
+    memcpy(c->vreg, r->vreg, sizeof r->vreg);
+    c->fpsr = r->fpsr;
+    c->n = r->n, c->z = r->z, c->c = r->c, c->v = r->v;
+}
+
+static void sil_check(Unit *u, Ctx *c) {
+    const uint64_t T = c->x[0], I = c->x[1];
+    const int32_t first = (int32_t)c->x[3];
+    const uint32_t count = (uint32_t)c->x[4];
+    const uint64_t vb = G64(I + 0x80) + (uint64_t)(int64_t)first * 32;
+    const uint64_t bits = G64(G64(T + 8) + 0xdb8) ? G64(G64(T + 0x4b8)) : 0;
+    static _Thread_local SilAccLog *log;
+    if (!log && !(log = (SilAccLog *)malloc(sizeof *log))) {
+        bypass = 1;
+        u->translated(c);
+        bypass = 0;
+        return;
+    }
+    SilRegions rs = {0};
+    for (uint32_t i = 0; i < count; i++) {
+        const uint32_t b28 = G32(vb + (uint64_t)i * 32 + 28), id = b28 >> 8;
+        const uint64_t M = G64(G64(G64(I + 0x50) + 0x10) + ((b28 >> 11) & 0x1ffff8)) + (uint64_t)(id & 63) * 128;
+        region_add(&rs, M, 128, R_MOTION);
+        if (bits) region_add(&rs, G64(G64(I + 0x88) + ((b28 >> 11) & 0x1ffff8)) + (uint64_t)(id & 63) * 16, 16, R_DEACT);
+        uint32_t w20 = G32(M + 0x60);
+        int guard = 0;
+        do {
+            const uint32_t b = w20 & 0xffffff;
+            const uint64_t body = G64(G64(G64(I + 0x48) + 0x20) + (uint64_t)(b / 42) * 8) + (uint64_t)(b % 42) * 192;
+            region_add(&rs, body, 192, R_BODY);
+            region_add(&rs, G64(G64(T + 0x4e8) + (uint64_t)(b >> 8) * 8) + (uint64_t)(w20 & 0xff) * 32, 32, R_CACHE);
+            w20 = G32(body + 0x84);
+        } while (w20 != G32(M + 0x60) && ++guard < 4096);
+    }
+    if (bits && count) {
+        const int32_t lo = first >> 5, hi = (int32_t)(first + (int32_t)count - 1) >> 5;
+        region_add(&rs, bits + (uint64_t)(int64_t)lo * 4, (uint32_t)(hi - lo + 1) * 4, R_BITS);
+    }
+    const uint64_t blk0 = G64(T + 0x520), blk1 = G64(T + 1568), blk2 = sil_block2(T);
+    region_add(&rs, blk0, 4096, R_BLOCK);
+    if (blk1 != blk0) region_add(&rs, blk1, 4096, R_BLOCK);
+    if (blk2 != blk0 && blk2 != blk1) region_add(&rs, blk2, 4096, R_BLOCK);
+    region_add(&rs, c->x[6], 0x4a0 + 4 * 64, R_RANGE);
+    region_add(&rs, T + 0x520, 0x20, R_WRITER);
+
+    /* the native driver first (the phive timer left out), the accumulator cells it adds to logged */
+    log->n = 0;
+    SilRegs entry;
+    regs_save(&entry, c);
+    sil_native(c, 0, log);
+    if (G64(T + 0x520) != blk0 || G64(T + 1568) != blk1 || sil_block2(T) != blk2) {
+        sil_count(H_CHECK_SKIPPED);   /* (a new stream block: the native results stay) */
+        regions_free(&rs);
+        return;
+    }
+    for (int k = 0; k < rs.n; k++) {
+        SilRegion *r = &rs.r[k];
+        memcpy(r->after, GP(r->at), r->n);
+        memcpy(GP(r->at), r->before, r->n);
+    }
+    for (int k = 0; k < log->n; k++) memcpy(log->after[k], GP(log->e[k].at), 32);
+    for (int k = log->n; k-- > 0;)
+        for (int j = 0; j < 4; j++) put64(log->e[k].at + 8 * j, G64(log->e[k].at + 8 * j) - log->e[k].add[j]);
+
+    /* then the translation, for real, on the entry state; its results stay */
+    regs_load(c, &entry);
+    bypass = 1;
+    u->translated(c);
+    bypass = 0;
+    if (G64(T + 0x520) != blk0 || G64(T + 1568) != blk1 || sil_block2(T) != blk2) {
+        sil_count(H_CHECK_SKIPPED);
+        regions_free(&rs);
+        return;
+    }
+    InterlockedIncrement64(&u->compared);
+    sil_count(H_COMPARED);
+    int bad = 0;
+    for (int k = 0; k < rs.n + log->n; k++) {
+        const int acc = k >= rs.n;
+        SilRegion tmp, *r = &tmp;
+        if (acc) {   /* (an accumulator cell: compared at its last native addition, with the value after the whole call) */
+            const int e = k - rs.n;
+            int last = e;
+            for (int f = e + 1; f < log->n; f++)
+                if (log->e[f].at == log->e[e].at) last = f;
+            if (last != e) continue;
+            tmp.at = log->e[e].at;
+            tmp.n = 32;
+            tmp.kind = R_ACC;
+            tmp.after = (uint8_t *)log->after[e];
+            tmp.before = tmp.after;
+        } else
+            r = &rs.r[k];
+        const uint8_t *now = (const uint8_t *)GP(r->at);
+        if (!memcmp(now, r->after, r->n)) continue;
+        if (!bad++) {
+            sil_count(H_MISMATCH);
+            InterlockedIncrement64(&u->mismatches);
+        }
+        if (InterlockedIncrement(&sil_logged) <= LOG_FIRST) {
+            int off = 0;
+            while (off < (int)r->n && now[off] == r->after[off]) off++;
+            off &= ~15;
+            char a[200], b[200], h[200];
+            const int len = (int)r->n - off < 32 ? (int)r->n - off : 32;
+            hex(a, sizeof a, now + off, len);
+            hex(b, sizeof b, r->after + off, len);
+            hex(h, sizeof h, r->before + off, len);
+            hos_log("hl math: sil MISMATCH %s at %#llx +%d (call first %d count %u): translated %s / native %s / before %s",
+                    region_name[r->kind], (unsigned long long)r->at, off, first, count, a, b, acc ? "-" : h);
+        }
+    }
+    regions_free(&rs);
+}
 
 static int run_sil(Unit *u, Ctx *c) {
     if (bypass) return 0;
     if (started != 1) start();
-    if (!u->check_on) return 0;
+    if (!u->native_on && !u->check_on) return 0;
     InterlockedIncrement64(&u->calls);
     sil_count(H_CALLS);
     InterlockedOr(&u->fpcr_or, (LONG)c->fpcr);
     InterlockedAnd(&u->fpcr_and, (LONG)c->fpcr);
-    {
+    if (log_on) {
         static volatile LONG once;
         if (!InterlockedExchange(&once, 1)) atexit(sil_report);
         static volatile LONG64 last;
         const int64_t now = hos_now_ns(), was = last;
         if (now - was >= 10000000000LL && InterlockedCompareExchange64(&last, now, was) == was) sil_report();
     }
-    if (G64(c->x[31])) sil_count(H_PROFILER);
-    if (c->x[7]) sil_count(H_X7);
+    /* what is declined, before anything is written */
     if (c->x[30] != SIL_RETURN || c->x[7]) {
         sil_count(H_OTHER_CALLER);
         return 0;
     }
     if (c->fpcr & ~FPCR_FZ) {
         sil_count(H_FPCR);
+        InterlockedIncrement64(&u->declined_fpcr);
         return 0;
     }
-    const uint64_t T = c->x[0], I = c->x[1];
-    const int32_t first = (int32_t)c->x[3], count = (int32_t)c->x[4];
+    if (*(const uint8_t *)GP(G64(SIL_PROFILER_FLAG))) {
+        sil_count(H_PROFILER_ON);
+        InterlockedIncrement64(&u->declined_inputs);
+        return 0;
+    }
+    const uint64_t T = c->x[0], lists = G64(T + 0x40);
+    if (G64(lists + 0x1210) || G64(lists + 0x1320)) {
+        sil_count(H_CALLBACK_MASK);
+        InterlockedIncrement64(&u->declined_inputs);
+        return 0;
+    }
+    const int32_t count = (int32_t)c->x[4];
     if (count <= 0 || count > SIL_MAX) {
         sil_count(H_BIG);
+        InterlockedIncrement64(&u->declined_inputs);
         return 0;
     }
-    const uint64_t D = G64(I + 0x10), G = G64(BOX_BIAS_PTR);
-    const uint64_t pages = G64(G64(I + 0x50) + 0x10);
-    const uint64_t va = G64(I + 0x68) + (uint64_t)(int64_t)first * 32, vb = G64(I + 0x80) + (uint64_t)(int64_t)first * 32;
-    /* (allocated by the threads that run the solver only: a thread-local array would be in every thread's block) */
-    static _Thread_local SilMotion *snap;
-    if (!snap && !(snap = (SilMotion *)malloc(sizeof(SilMotion) * SIL_MAX))) return 0;
-    for (int i = 0; i < count; i++) {
-        const uint32_t id = G32(vb + (uint64_t)i * 32 + 28) >> 8;
-        snap[i].at = G64(pages + (uint64_t)(id >> 6) * 8) + (uint64_t)(id & 63) * 128;
-        memcpy(snap[i].before, GP(snap[i].at), 128);
-    }
-    const uint64_t lists = G64(T + 0x40);
-    const uint64_t mask1 = G64(lists + 0x1210), mask2 = G64(lists + 0x1320);
-    const int deact = G64(G64(T + 8) + 0xdb8) != 0 && G64(T + 0x4b8) != 0;
-    const int acc = G64(T + 0x4d8) != 0;
-    const uint64_t block0 = G64(T + 0x520);
-    const uint32_t used0 = G32(block0) & 0xffff;
     if (InterlockedIncrement(&sil_targets_logged) == 1) {
-        const uint64_t cells = G64(I + 0x18), mod = G64(G64(T + 8) + 0xd70);
-        hos_log("hl math: sil: cell set-up %#llx, lookup %#llx; modifier %#llx; callback masks %#llx %#llx; deactivation %d;"
-                " accumulators %d; listeners %d",
+        const uint64_t I = c->x[1], cells = G64(I + 0x18), mod = G64(G64(T + 8) + 0xd70);
+        hos_log("hl math: sil: cell set-up %#llx, lookup %#llx; modifier %#llx; deactivation %d; accumulators %d;"
+                " listeners %d",
                 (unsigned long long)G64(G64(cells) + 0x20), (unsigned long long)G64(G64(cells) + 0x28),
-                (unsigned long long)(mod ? G64(G64(mod) + 0x28) : 0), (unsigned long long)mask1,
-                (unsigned long long)mask2, deact, acc, (int)G32(G64(I + 0x48) + 0x500));
+                (unsigned long long)(mod ? G64(G64(mod) + 0x28) : 0), G64(G64(T + 8) + 0xdb8) != 0,
+                G64(T + 0x4d8) != 0, (int)G32(G64(I + 0x48) + 0x500));
     }
+    if (u->check_on) {
+        sil_check(u, c);
+        return 1;
+    }
+    sil_native(c, 1, NULL);
+    sil_count(H_NATIVE);
+    InterlockedIncrement64(&u->answered);
+    return 1;
+}
 
+/* ---- bend: 0x81c7f880, one pass of a cloth's bend constraints (physics-loops.md 14.1) ----
+   A leaf: it moves the cloth's particles in place, four a constraint, in order. The native pass writes in place too;
+   when a value is outside the Guard's rules it puts every particle back and makes the pass again with the translation's
+   exact operations (hl/math/Ops.h: the game's cloths hold a quiet NaN in their particles' fourth lane).
+   The check runs the native pass, keeps what it left in the particles it touched, puts them back, runs the translation
+   for real and compares those particles' 16 bytes. */
+static int run_bend(Unit *u, Ctx *c) {
+    if (bypass) return 0;
+    if (started != 1) start();
+    if (!u->native_on && !u->check_on) return 0;
+    InterlockedIncrement64(&u->calls);
+    InterlockedOr(&u->fpcr_or, (LONG)c->fpcr);
+    InterlockedAnd(&u->fpcr_and, (LONG)c->fpcr);
+    if (log_on) {
+        static volatile LONG once;
+        if (!InterlockedExchange(&once, 1)) atexit(report_at_exit);
+        report(0);
+    }
+    if (c->fpcr & ~FPCR_FZ) {
+        InterlockedIncrement64(&u->declined_fpcr);
+        return 0;
+    }
+    const int32_t count = (int32_t)c->x[0];
+    if (count < 1) return 0;
+    const uint64_t particles = c->x[1], cons = c->x[3];
+    uint8_t *P = (uint8_t *)GP(particles);
+    static _Thread_local uint8_t *snap;
+    static _Thread_local size_t snap_cap;
+    if (u->check_on) {   /* (the touched particles before: index, then 16 bytes, for each of the 4 count indices) */
+        const size_t need = (size_t)count * 4 * 20;
+        if (need > snap_cap) {
+            free(snap);
+            snap = (uint8_t *)malloc(need * 2);
+            snap_cap = snap ? need * 2 : 0;
+            if (!snap) return 0;
+        }
+        for (int32_t n = 0; n < count; n++)
+            for (int j = 0; j < 4; j++) {
+                const uint32_t ix = *(const uint16_t *)GP(cons + 32 * (uint64_t)n + 24 + 2 * j);
+                uint8_t *s = snap + ((size_t)n * 4 + j) * 20;
+                memcpy(s, &ix, 4);
+                memcpy(s + 4, P + 16 * (size_t)ix, 16);
+            }
+    }
+    const hl_math_exact ex = {.ctx = c, .f32 = sil_f32, .add64 = sil_add64, .fz = (c->fpcr & FPCR_FZ) != 0};
+    if (!hl_math_cloth_bend(count, P, GP(c->x[2]), GP(cons), GP(c->x[4]), GP(c->x[5]), GP(G64(BOX_BIAS_PTR)), &ex)) {
+        InterlockedIncrement64(&u->declined_inputs);
+        count_why(u);
+        return 0;
+    }
+    if (!u->check_on) {
+        c->fpsr |= FPSR_IXC;
+        InterlockedIncrement64(&u->answered);
+        return 1;
+    }
+    /* the check: the native results kept beside the snapshot, the particles put back, the translation for real */
+    static _Thread_local uint8_t *mine;
+    static _Thread_local size_t mine_cap;
+    const size_t total = (size_t)count * 4;
+    if (total * 16 > mine_cap) {
+        free(mine);
+        mine = (uint8_t *)malloc(total * 32);
+        mine_cap = mine ? total * 32 : 0;
+        if (!mine) return 0;   /* (the native results stay: they are the ones the check would compare) */
+    }
+    for (size_t e = 0; e < total; e++) {
+        uint32_t ix;
+        memcpy(&ix, snap + e * 20, 4);
+        memcpy(mine + e * 16, P + 16 * (size_t)ix, 16);
+    }
+    for (size_t e = total; e-- > 0;) {
+        uint32_t ix;
+        memcpy(&ix, snap + e * 20, 4);
+        memcpy(P + 16 * (size_t)ix, snap + e * 20 + 4, 16);
+    }
     bypass = 1;
     u->translated(c);
     bypass = 0;
     InterlockedIncrement64(&u->compared);
-
-    /* the records, in order: per motion a V clamp, a W clamp, then maybe a cell record */
-    const uint64_t block1 = G64(T + 0x520);
-    const uint8_t *blk = (const uint8_t *)GP(block1);
-    int sure = block1 == block0;
-    if (!sure) sil_count(H_NEW_BLOCK);
-    uint32_t at = 32 + used0;
-    const uint32_t end = 32 + (G32(block1) & 0xffff);
-    for (int i = 0; i < count; i++) {
-        const uint8_t *before = snap[i].before;
-        const uint32_t id = G32(vb + (uint64_t)i * 32 + 28) >> 8;
-        sil_count(H_MOTIONS);
-        if (deact) sil_count(H_DEACT);
-        if (acc) sil_count(H_ACC);
-        uint32_t m124;
-        memcpy(&m124, before + 124, 4);
-        if (((uint64_t)(m124 | 2) & mask1) || ((uint64_t)(m124 | 2) & mask2)) {
-            sil_count(H_CALLBACKS);
-            if (sure) sil_count(H_RECORDS_UNSURE);
-            sure = 0;
-            continue;
-        }
-        hl_math_motion_plan plan;
-        if (!hl_math_motion_step(before, GP(va + (uint64_t)i * 32), GP(vb + (uint64_t)i * 32), GP(D), GP(G), &plan)) {
-            sil_count(plan.decline == 2 ? H_DECLINE_MODIFIER : H_DECLINE_VALUES);
-            if (plan.decline != 2) count_why(u);
-            if (sure) sil_count(H_RECORDS_UNSURE);
-            sure = 0;
-            continue;
-        }
-        sil_count(H_COMPARED);
-        if (plan.clamp_v) sil_count(H_CLAMP_V);
-        if (plan.clamp_w) sil_count(H_CLAMP_W);
-        if (plan.n_path) sil_count(H_N1 + plan.n_path - 1);
-        if (plan.body_flag) sil_count(H_BIT5);
-        if (plan.moving) sil_count(H_MOVING);
-        if (plan.still_record && deact) sil_count(H_STILL);
-        const uint8_t *now = (const uint8_t *)GP(snap[i].at);
-        if (memcmp(now, plan.motion, 128)) {
-            sil_count(H_MISMATCH_MOTION);
-            InterlockedIncrement64(&u->mismatches);
-            sil_mismatch("motion", i, snap[i].at, now, plan.motion, 128, before);
-        }
-        if (!sure) continue;
-        for (int kind = 0; kind < 2; kind++) {
-            if (!(kind ? plan.clamp_w : plan.clamp_v)) continue;
-            const uint32_t want[5] = {0x03000020u, 6, 0x00ffffffu, id, (uint32_t)kind};
-            if (at + 20 > end || memcmp(blk + at, want, 20)) {
-                sil_count(H_MISMATCH_RECORD);
-                InterlockedIncrement64(&u->mismatches);
-                sil_mismatch(kind ? "clamp record W" : "clamp record V", i, block1 + at, blk + at, (const uint8_t *)want,
-                             20, NULL);
-                sure = 0;
-                break;
-            }
-            at += 32;
-        }
-        if (!sure) continue;
-        uint32_t want[4] = {0x03000020u, 0, 0, id};
-        memcpy(&want[2], before + 96, 4);
-        if (before[92] != 0xff && at + 18 <= end && !memcmp(blk + at, want, 16) && blk[at + 16] == before[92]) {
-            sil_count(H_CELL_RECORD);
-            at += 32;
-        }
-    }
-    if (sure && at != end) {
-        sil_count(H_MISMATCH_RECORD);
+    for (size_t e = 0; e < total; e++) {
+        uint32_t ix;
+        memcpy(&ix, snap + e * 20, 4);
+        if (!memcmp(P + 16 * (size_t)ix, mine + e * 16, 16)) continue;
+        /* (a particle touched again later holds the later value on both sides: compare each at its last touch) */
+        int later = 0;
+        for (size_t f = e + 1; f < total && !later; f++) later = !memcmp(snap + f * 20, &ix, 4);
+        if (later) continue;
         InterlockedIncrement64(&u->mismatches);
-        if (InterlockedIncrement(&sil_logged) <= LOG_FIRST)
-            hos_log("hl math: sil MISMATCH the records end at +%u in block %#llx, the native steps' at +%u", end,
-                    (unsigned long long)block1, at);
+        if (InterlockedIncrement(&u->logged) <= LOG_FIRST) {
+            char a[64], b[64], h[64];
+            hex(a, sizeof a, P + 16 * (size_t)ix, 16);
+            hex(b, sizeof b, mine + e * 16, 16);
+            hex(h, sizeof h, snap + e * 20 + 4, 16);
+            hos_log("hl math: bend MISMATCH particle %u (constraint %d of %d), fpcr %#llx: translated %s / native %s / before %s",
+                    ix, (int)(e / 4), count, (unsigned long long)c->fpcr, a, b, h);
+        }
+        break;
     }
     return 1;
 }
+
+/* ---- link: 0x81c86720, one pass of a cloth's standard link constraints (physics-loops.md 14.2) ----
+   Reached through the constraint set's virtual "apply" (HL_ANSWER). s0 the stiffness (none above zero: nothing is
+   done), x0 the constraint set (+0x28 the constraints, +0x30 their count), x1 the simulation data (+0x20 the particles,
+   +0x18 -> +0x40 the particles' data). Around its loop the function times itself with the phive timer of the thread's
+   Havok context (`tpidr +0x20` -> +0x3e0) and, with Havok's profiler on, writes monitor records: the native answer runs
+   the loop first (it puts every particle back when a value is outside the rules, and the translation then runs whole),
+   then the timer's two calls with the guest's arguments; declined before anything: no Havok context on the thread yet
+   (the function makes it), the profiler on, an FPCR with a bit but FZ. The check runs the native loop, keeps the touched
+   particles, puts them back, runs the translation whole for real, compares the particles' 16 bytes. */
+#define LINK_NAME_IN 0x83dd9798ULL
+static int run_link(Unit *u, Ctx *c) {
+    if (bypass) return 0;
+    if (started != 1) start();
+    if (!u->native_on && !u->check_on) return 0;
+    InterlockedIncrement64(&u->calls);
+    InterlockedOr(&u->fpcr_or, (LONG)c->fpcr);
+    InterlockedAnd(&u->fpcr_and, (LONG)c->fpcr);
+    if (log_on) {
+        static volatile LONG once;
+        if (!InterlockedExchange(&once, 1)) atexit(report_at_exit);
+        report(0);
+    }
+    if (c->fpcr & ~FPCR_FZ) {
+        InterlockedIncrement64(&u->declined_fpcr);
+        return 0;
+    }
+    uint32_t kb;
+    memcpy(&kb, c->vreg[0], 4);
+    float k;
+    memcpy(&k, &kb, 4);
+    const int nan = (kb & 0x7fffffffu) > 0x7f800000u;
+    const uint32_t kf = (c->fpcr & FPCR_FZ) && !(kb & 0x7f800000u) ? (kb & 0x80000000u) : kb;   /* (FZ: the compare flushes) */
+    float kz;
+    memcpy(&kz, &kf, 4);
+    if (!nan && !(kz > 0.0f)) return 0;   /* (nothing to do: the translation returns at once; let it) */
+    const uint64_t ctx = G64(c->tpidr_el0 + 0x20);
+    if (!ctx || *(const uint8_t *)GP(G64(SIL_PROFILER_FLAG))) {
+        InterlockedIncrement64(&u->declined_inputs);
+        return 0;
+    }
+    const uint64_t set = c->x[0], sim = c->x[1];
+    const int32_t count = (int32_t)G32(set + 0x30);
+    const uint64_t cons = G64(set + 0x28), particles = G64(sim + 0x20), data = G64(G64(sim + 0x18) + 0x40);
+    uint8_t *P = (uint8_t *)GP(particles);
+    static _Thread_local uint8_t *snap, *mine;
+    static _Thread_local size_t cap;
+    const size_t total = count > 0 ? (size_t)count * 2 : 0;
+    if (u->check_on) {
+        if (total * 20 > cap) {
+            free(snap), free(mine);
+            snap = (uint8_t *)malloc(total * 40);
+            mine = (uint8_t *)malloc(total * 32);
+            cap = snap && mine ? total * 40 / 2 : 0;
+            if (!cap) return 0;
+        }
+        for (size_t e = 0; e < total; e++) {
+            const uint32_t ix = *(const uint16_t *)GP(cons + 12 * (uint64_t)(e / 2) + 2 * (e & 1));
+            memcpy(snap + e * 20, &ix, 4);
+            memcpy(snap + e * 20 + 4, P + 16 * (size_t)ix, 16);
+        }
+    }
+    const hl_math_exact ex = {.ctx = c, .f32 = sil_f32, .add64 = sil_add64, .fz = (c->fpcr & FPCR_FZ) != 0};
+    if (count > 0 && !hl_math_cloth_link(count, P, GP(data), GP(cons), k, &ex)) {
+        InterlockedIncrement64(&u->declined_inputs);
+        count_why(u);
+        return 0;
+    }
+    if (u->check_on) {
+        for (size_t e = 0; e < total; e++) {
+            uint32_t ix;
+            memcpy(&ix, snap + e * 20, 4);
+            memcpy(mine + e * 16, P + 16 * (size_t)ix, 16);
+        }
+        for (size_t e = total; e-- > 0;) {
+            uint32_t ix;
+            memcpy(&ix, snap + e * 20, 4);
+            memcpy(P + 16 * (size_t)ix, snap + e * 20 + 4, 16);
+        }
+        bypass = 1;
+        u->translated(c);
+        bypass = 0;
+        InterlockedIncrement64(&u->compared);
+        for (size_t e = 0; e < total; e++) {
+            uint32_t ix;
+            memcpy(&ix, snap + e * 20, 4);
+            if (!memcmp(P + 16 * (size_t)ix, mine + e * 16, 16)) continue;
+            InterlockedIncrement64(&u->mismatches);
+            if (InterlockedIncrement(&u->logged) <= LOG_FIRST) {
+                char a[64], b[64], h[64];
+                hex(a, sizeof a, P + 16 * (size_t)ix, 16);
+                hex(b, sizeof b, mine + e * 16, 16);
+                hex(h, sizeof h, snap + e * 20 + 4, 16);
+                hos_log("hl math: link MISMATCH particle %u (constraint %d of %d), fpcr %#llx: translated %s / native %s / before %s",
+                        ix, (int)(e / 2), count, (unsigned long long)c->fpcr, a, b, h);
+            }
+            break;
+        }
+        return 1;
+    }
+    /* the phive timer around the loop, as the guest calls it (its frame 0x60 below the caller's stack pointer) */
+    const uint64_t P_ = G64(ctx + 0x3e0);
+    if (P_) {
+        const uint64_t sp0 = c->x[31], fp0 = c->x[29], lr0 = c->x[30];
+        c->x[31] = sp0 - 0x60;
+        c->x[29] = sp0 - 0x50;
+        c->x[30] = 0x81c86880ULL;
+        c->x[0] = P_;
+        c->x[1] = LINK_NAME_IN;
+        c->x[2] = LINK_NAME_IN + 0x1b;
+        a64_icall(c, 0x800430a0ULL);
+        c->x[31] = sp0;   /* (the exit is a tail call: from the caller's frame, returning to the caller) */
+        c->x[29] = fp0;
+        c->x[30] = lr0;
+        c->x[0] = P_;
+        c->x[1] = SIL_NAME_OUT;
+        c->x[2] = SIL_NAME_OUT + 2;
+        a64_icall(c, 0x800431c8ULL);
+        c->x[31] = sp0;
+        c->x[29] = fp0;
+        c->x[30] = lr0;
+    }
+    c->fpsr |= FPSR_IXC;
+    InterlockedIncrement64(&u->answered);
+    return 1;
+}
+static int link_on(void) {
+    start();
+    return units[LINK].native_on || units[LINK].check_on;
+}
+static void link_answer(Ctx *A64_NOESC c) {
+    if (!run_link(&units[LINK], c)) units[LINK].translated(c);
+}
+HL_ANSWER(0x81c86720ULL, link_answer, link_on, "one pass of a cloth's link constraints")
 
 static int u2_on(void) {
     start();
@@ -692,6 +1337,7 @@ HL_GATE(800a8400, "42b7877d24ec9c57") { return run(&units[SPHERE], c); }
 HL_GATE(817d9d80, "fff55648d2f990a0") { return run_body(&units[U3], c); }
 HL_GATE(8182dc20, "34e889a38dac6751") { return run_sil(&units[SIL], c); }
 HL_GATE(817036a0, "b55701fae919e72f") { return run(&units[RELXF], c); }
+HL_GATE(81c7f880, "19080c61db3e646a") { return run_bend(&units[BEND], c); }
 
 /* (reached through a thunk that tail-calls it directly, f_81743538, and not through the answer table: a gate) */
 HL_GATE(817472e0, "94e7125010797ae2") { return run(&units[SUPPORT], c); }
