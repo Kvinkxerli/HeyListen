@@ -78,6 +78,8 @@ struct Options {
     int gyro_inv_y = 0;   // the motion aim's vertical turned around
     int gyro_deadzone = 1;   // the motion's deadzone: 0 tight, 1 standard (the console's default), 2 loose
     int prompts = 0;      // the button icons: 0 Auto (the controller), 1 Switch, 2 Xbox, 3 PS4, 4 PS5, 5 Steam Deck, 6 Keyboard (host/prompts.c)
+    int aniso = 0;        // (RENDER1, ported from Longshot's row) Anisotropic filtering: 0 Game's own, 1 2x, 2 4x, 3 8x, 4 16x (vk_draw.cpp aniso_override). Read once, at the start; saved as anisotropic_filtering; RX_VK_ANISO over it
+    int shadow_res = 0;   // (RENDER1) Shadow resolution: 0 Auto (the game's, half on a card of 4.5 GB or less), 1 Game's, 2 Half, 3 Quarter, 4 Eighth, each way (vk_texture.cpp, RX_VK_SHADOW_SHIFT). Read when the map is made; saved as shadow_resolution
     int tex_low = 0;      // (HeyListen) Texture resolution: 0 High (every level of the game's textures), 1 Low (large ones lose their top level, 4x smaller; vk_texture.cpp, tex_low.h). Read once, at the start; saved as texture_resolution; RX_VK_TEX_LOW over it
     int robust = 0;       // bounds-checked buffer access: 0 Auto (on), 1 Off, 2 On (gpu/vk/vk_main.cpp; RX_VK_ROBUST)
     int descriptor_reuse = 0;  // a draw keeps its descriptors through other slots' registrations (gpu/vk/vk_draw.cpp; RX_VK_DESC_SLOTGEN)

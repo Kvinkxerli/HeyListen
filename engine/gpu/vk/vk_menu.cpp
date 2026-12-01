@@ -731,6 +731,26 @@ MENU_HINTS(hn_tex_res, 0,
            "Every level of the game's textures: the sharpest picture, and the most video memory.",
            "The largest textures lose their top level, a quarter of their size: about 30-40% less video memory in Hyrule Field and "
            "the Market, for cards of 6 GB and less that run out of it (missing icons and text, noise). Rendered images are not touched.")
+const char* tx_aniso(int v) {
+    static const char* t[] = {"Game's", "2x", "4x", "8x", "16x"};
+    return t[std::min(std::max(v, 0), 4)];
+}
+MENU_HINTS(hn_aniso, 0,
+           "The game's own filtering: the console's, 1x or 2x depending on the texture.",
+           "At least 2x anisotropic filtering on textures that filter between mip levels.",
+           "At least 4x: ground and walls seen at a slant keep more detail, for a little GPU time.",
+           "At least 8x: sharper at a slant, a little more GPU time.",
+           "At least 16x: the sharpest slanted surfaces; the card's limit if it is lower.")
+const char* tx_shadow_res(int v) {
+    static const char* t[] = {"Auto", "Game's", "Half", "Quarter", "Eighth"};
+    return t[std::min(std::max(v, 0), 4)];
+}
+MENU_HINTS(hn_shadow_res, 0,
+           "Today's behaviour: the game's own sun shadow map, and half the size each way on a card of 4.5 GB of video memory or less.",
+           "The game's own sun shadow map (12288 texels a side, 288 MB of video memory) whatever the card.",
+           "Half the size each way: a quarter of the memory and of the shadow pass's pixels; the shadows' edges are a little softer.",
+           "A quarter of the size each way: 18 MB; the shadows are visibly coarser.",
+           "An eighth of the size each way: the smallest; blocky shadows, for the smallest cards.")
 const char* tx_preset(int v) {
     static const char* t[] = {"Custom", "Lowest (integrated GPU)", "Minimum (4GB)", "Low (6GB)", "Balanced (8GB)", "High (12GB)", "Ultra (16GB+)"};
     return t[std::min(std::max(v, 0), 6)];
@@ -1106,6 +1126,13 @@ Row rows[] = {
     {TAB_GRAPHICS, "Texture resolution", &opts.tex_low, 0, 1, 1, tx_tex_res,
      "How sharp the game's large textures are. Low keeps cards with little video memory inside it. Applies after a restart.",
      hn_tex_res, true, true},
+    {TAB_GRAPHICS, "Anisotropic filtering", &opts.aniso, 0, 4, 1, tx_aniso,
+     "How sharp textures stay when seen at a slant. Game's keeps the console's filtering. Applies after a restart; RX_VK_ANISO in the environment wins over it.",
+     hn_aniso, true, true},
+    {TAB_GRAPHICS, "Shadow resolution", &opts.shadow_res, 0, 4, 1, tx_shadow_res,
+     "The size of the sun's shadow map. Auto and Game's are the game's own size (Auto halves it on a card of 4.5 GB or less). Applies after a restart; "
+     "RX_VK_SHADOW_SHIFT in the environment wins over it.",
+     hn_shadow_res, true, true},
 
     // Gameplay
     {TAB_GAMEPLAY, "FPS counter", &opts.show_fps, 0, 2, 1, tx_perf,

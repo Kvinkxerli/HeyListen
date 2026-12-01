@@ -2770,7 +2770,11 @@ VkSamplerAddressMode wrap(uint8_t w) {
 // get at least n-times anisotropic filtering (the game's value if it asks for more; the device's limit if n is above it): surfaces seen
 // at a slant keep their detail, for some GPU time. Part of every sampler's key below, so no cached sampler is one made for another n
 uint32_t aniso_override() {
-    static const uint32_t n = getenv("RX_VK_ANISO") ? (uint32_t)std::clamp(atoi(getenv("RX_VK_ANISO")), 0, 16) : 0u;
+    static const uint32_t n = [] {
+        if (getenv("RX_VK_ANISO")) return (uint32_t)std::clamp(atoi(getenv("RX_VK_ANISO")), 0, 16);
+        static const uint32_t rows[] = {0u, 2u, 4u, 8u, 16u};   // (RENDER1: the Anisotropic filtering row's steps)
+        return rows[std::clamp(opts.aniso, 0, 4)];
+    }();
     return n;
 }
 /// compare: the shader reads depth with a reference (a sampler without one cannot compare)

@@ -3204,6 +3204,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         // or less gets the map at half size each way (288 -> 72 MB; the shadows' edges a little softer); RX_VK_SHADOW_SHIFT=0 keeps it whole)
         static const uint32_t shift = [] {
             if (const char* e = getenv("RX_VK_SHADOW_SHIFT")) return (uint32_t)std::clamp(atoi(e), 0, 3);
+            if (opts.shadow_res >= 1) return (uint32_t)std::clamp(opts.shadow_res - 1, 0, 3);   // (RENDER1: the Shadow resolution row; 0 is Auto, below)
             const uint64_t vram = device_vram_bytes();
             const bool small = dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && vram && vram <= (4608ull << 20);
             if (small) logf("vk: the sun's shadow map at half size each way by default (%llu MB of VRAM: 4.5 GB or less; RX_VK_SHADOW_SHIFT=0: whole)",
