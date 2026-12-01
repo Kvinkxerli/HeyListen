@@ -1271,6 +1271,80 @@ void cloth_bendlink() {
     CHECK(hl_math_cloth_bendlink(5, P, data, cons, 0.7f, global, nullptr) == 0 && std::memcmp(P, Q, sizeof P) == 0);
 }
 
+void cloth_range() {
+    // four particles kept near anchors under a transform, the four kinds (plain or weighted, scaled or not), against the
+    // pass written out plainly; g50 = (0, 0) (the pull's ceiling), a bias of (0.01, 0, -0.02, 0)
+    float P0[16], anchors[12];
+    for (int i = 0; i < 4; i++) {
+        P0[4 * i] = 0.5f * i;
+        P0[4 * i + 1] = (i & 1) ? 0.7f : -0.3f;
+        P0[4 * i + 2] = 0.1f * i * i;
+        P0[4 * i + 3] = std::numeric_limits<float>::quiet_NaN();
+    }
+    for (int i = 0; i < 3; i++) {
+        anchors[4 * i] = 0.1f * i;
+        anchors[4 * i + 1] = 0.2f;
+        anchors[4 * i + 2] = -0.1f * i;
+        anchors[4 * i + 3] = 1.0f;
+    }
+    const float m[16] = {0.9f, 0.1f, 0.0f, 0.0f, -0.1f, 0.9f, 0.05f, 0.0f, 0.0f, -0.05f, 1.0f, 0.0f, 0.2f, 0.1f, -0.3f, 1.0f};
+    uint8_t cons[100] = {};
+    const uint16_t pairs[5][2] = {{0, 1}, {1, 0}, {2, 2}, {3, 1}, {1, 2}};
+    for (int n = 0; n < 5; n++) {
+        const float r[4] = {0.05f + 0.3f * n, 0.0f, 0.0f, 0.6f};   // radius at +4, weight at +16 (20-byte kind)
+        std::memcpy(cons + 20 * n, pairs[n], 4);
+        std::memcpy(cons + 20 * n + 4, r, 4);
+        std::memcpy(cons + 20 * n + 16, r + 3, 4);
+    }
+    uint8_t global[0x280] = {};
+    const float bias[4] = {0.01f, 0.0f, -0.02f, 0.0f};
+    std::memcpy(global + 0x270, bias, 16);
+    auto f = [](const uint8_t* p, size_t off) { float v; std::memcpy(&v, p + off, 4); return v; };
+    for (int kind = 0; kind < 4; kind++) {
+        const bool weighted = kind & 1, scaled = kind & 2;
+        float P[16], Q[16];
+        std::memcpy(P, P0, sizeof P);
+        std::memcpy(Q, P0, sizeof Q);
+        const float s = 0.8f, k0 = 0.9f, k1 = 0.5f;
+        // (the 16-byte kind reads the same records at a 16-byte stride: rebuild them so)
+        uint8_t c16[80] = {};
+        for (int n = 0; n < 5; n++) std::memcpy(c16 + 16 * n, cons + 20 * n, 8);
+        const uint8_t* cs = weighted ? cons : c16;
+        const size_t size = weighted ? 20 : 16;
+        hl_math_range r = {5, weighted, P, cs, anchors, 16, m, scaled, s, k0, k1, global};
+        CHECK(hl_math_cloth_range(&r, nullptr) == 1);
+        const float k = k0 * k1;
+        for (int n = 0; n < 5; n++) {
+            const uint8_t* c = cs + size * n;
+            float* p = Q + 4 * pairs[n][0];
+            const float* an = anchors + 4 * pairs[n][1];
+            float d[4];
+            for (int l = 0; l < 4; l++) {
+                const float w = ((m[12 + l] + m[l] * an[0]) + m[4 + l] * an[1]) + m[8 + l] * an[2];
+                d[l] = bias[l] + (p[l] - w);
+            }
+            const float l2 = (d[0] * d[0] + d[1] * d[1]) + d[2] * d[2];
+            const float e = math::f32(math::rsqrte_bits(math::bits(l2)));
+            const float inv = e * (float)((3.0 - (double)l2 * (double)(e * e)) / 2.0);
+            const float len = l2 * inv;
+            const float rad = scaled ? s * f(c, 4) : f(c, 4);
+            const float kk = weighted ? k * f(c, 16) : k;
+            const float t = math::fmin((rad - len) * kk, 0.0f);
+            for (int l = 0; l < 4; l++) p[l] = p[l] + (d[l] * inv) * t;
+        }
+        for (int i = 0; i < 4; i++) CHECK(std::memcmp(P + 4 * i, Q + 4 * i, 12) == 0 && P[4 * i + 3] != P[4 * i + 3]);
+    }
+    // an infinity in the transform: declined, every particle put back
+    {
+        float P[16], mm[16];
+        std::memcpy(P, P0, sizeof P);
+        std::memcpy(mm, m, sizeof mm);
+        mm[12] = std::numeric_limits<float>::infinity();
+        hl_math_range r = {5, 1, P, cons, anchors, 16, mm, 0, 0.0f, 1.0f, 1.0f, global};
+        CHECK(hl_math_cloth_range(&r, nullptr) == 0 && std::memcmp(P, P0, sizeof P) == 0);
+    }
+}
+
 void cloth_box() {
     // five particles: weights 0 / non-zero, words 0 / set / sign bit; a quiet NaN in some fourth lanes
     float P[20], Q[20];
@@ -1502,6 +1576,7 @@ int main() {
     cloth_bend();
     cloth_link();
     cloth_bendlink();
+    cloth_range();
     cloth_box();
     vector_blocks();
     motion_fast_matches_the_step();

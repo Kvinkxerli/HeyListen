@@ -21,6 +21,8 @@
                          directly: HL_GATE (run_clothbox)
      bendlink 0x81c7d2e0 one pass of Havok Cloth's bend link constraints (link's pattern: run_linkset), reached through a
                          pointer: HL_ANSWER
+     range   0x81c7bd00  one pass of Havok Cloth's local range constraints, particles moved in place, called directly:
+                         HL_GATE (run_range)
      relxf   0x817036a0  the placement of one precise transform relative to another (narrow phase), called directly:
                          HL_GATE; its answer is 80 bytes
      sil     0x8182dc20  subIntegrateLastStep (u3's caller), called directly: HL_GATE; the whole function for the solver
@@ -160,15 +162,15 @@ static int relxf_inputs(const Ctx *c, Span *s) {
     return 2;
 }
 
-extern volatile int hl_gate_on_81b38800, hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0;
-enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, UNITS };
+extern volatile int hl_gate_on_81c7bd00, hl_gate_on_81b38800, hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0;
+enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, UNITS };
 /* validated: HL_MATH_CHECK=1 over full runs of kokiri-idle, castle-move and hyrule-walk (PC 3050, 2026-11-13) compared
    0.95 M (u2), 27 M (affine), 2.0 M (u1), 1.9 M (sphere) calls with no mismatch (physics-loops.md section 8); u3 over
    the three scenes on the main PC (2026-11-14): 1.01 M calls compared, no mismatch; sil (the whole function, replayed)
    over castle-move, kokiri-idle, hyrule-walk and the Market on the main PC (2026-12-01): 53,714 calls compared, no mismatch; bend and link
    (Havok Cloth) over the same four: 431,246 and 946,047 calls compared, no mismatch;
    clothbox over the same four (build ph1g): 829,207 calls, no mismatch; bendlink (build ph2a, Kokiri with the village
-   save): no mismatch (physics-loops.md 14.5) */
+   save): no mismatch (physics-loops.md 14.5); range (build ph2c): no mismatch (14.6) */
 static Unit units[UNITS] = {
     [U2] = {.name = "u2", .guest = 0x81a040bcULL, .validated = 1, .native = u2_native, .out_at = u2_out,
             .inputs = u2_inputs},
@@ -196,6 +198,8 @@ static Unit units[UNITS] = {
     [CLOTHBOX] = {.name = "clothbox", .guest = 0x81b38800ULL, .validated = 1, .gate = &hl_gate_on_81b38800},
     /* (Havok Cloth's bend link constraints, reached through a pointer: run_bendlink, the link pattern) */
     [BENDLINK] = {.name = "bendlink", .guest = 0x81c7d2e0ULL, .validated = 1},
+    /* (Havok Cloth's local range constraints: in place, run_range) */
+    [RANGE] = {.name = "range", .guest = 0x81c7bd00ULL, .validated = 1, .gate = &hl_gate_on_81c7bd00},
 };
 
 /* ---- switches ---- */
@@ -1519,6 +1523,108 @@ static int run_clothbox(Unit *u, Ctx *c) {
     return 1;
 }
 
+/* ---- range: 0x81c7bd00, one pass of a cloth's local range constraints (physics-loops.md 14.6) ----
+   Called directly; a leaf (no call, no timer). x0 the constraint set (+0x6c its stiffness; +0x28 / +0x30 the 16-byte
+   constraints and their count; when that count is 0, +0x38 / +0x40 the 20-byte weighted ones), x1 the particles, x3 the
+   anchors' object (+0x18 the anchors, +0x24 a byte: bytes an anchor; +0x90 .. +0xcf the transform's four columns), x4 a
+   pointer to the caller's factor (a float), x5 a scale object or 0 (+0x18 .. +0x20 three floats: the radius is scaled
+   by the first unless all three are 1.0). The check is bend's: the touched particles compared after the translation. */
+static int run_range(Unit *u, Ctx *c) {
+    if (bypass) return 0;
+    if (started != 1) start();
+    if (!u->native_on && !u->check_on) return 0;
+    InterlockedIncrement64(&u->calls);
+    InterlockedOr(&u->fpcr_or, (LONG)c->fpcr);
+    InterlockedAnd(&u->fpcr_and, (LONG)c->fpcr);
+    if (log_on) {
+        static volatile LONG once;
+        if (!InterlockedExchange(&once, 1)) atexit(report_at_exit);
+        report(0);
+    }
+    if (c->fpcr & ~FPCR_FZ) {
+        InterlockedIncrement64(&u->declined_fpcr);
+        return 0;
+    }
+    const uint64_t obj = c->x[0], an = c->x[3], sc = c->x[5];
+    const int32_t n16 = (int32_t)G32(obj + 0x30);
+    const int weighted = n16 == 0;
+    const int32_t count = weighted ? (int32_t)G32(obj + 0x40) : n16;
+    if (count < 0) {   /* (the guest's loop would run to the end of the address space) */
+        InterlockedIncrement64(&u->declined_inputs);
+        return 0;
+    }
+    if (count == 0) return 0;   /* (nothing written: the translation returns at once; let it) */
+    const uint64_t cons = G64(obj + (weighted ? 0x38 : 0x28));
+    const uint32_t size = weighted ? 20 : 16;
+    float k0, k1, s3[3] = {0, 0, 0};
+    memcpy(&k0, GP(obj + 0x6c), 4);
+    memcpy(&k1, GP(c->x[4]), 4);
+    if (sc) memcpy(s3, GP(sc + 0x18), 12);
+    hl_math_range r = {.count = count, .weighted = weighted, .particles = GP(c->x[1]), .constraints = GP(cons),
+                       .anchors = GP(G64(an + 0x18)), .stride = *(const uint8_t *)GP(an + 0x24), .m = GP(an + 0x90),
+                       .scaled = sc && !(s3[0] == 1.0f && s3[1] == 1.0f && s3[2] == 1.0f), .s = s3[0], .k0 = k0, .k1 = k1,
+                       .global = GP(G64(BOX_BIAS_PTR))};
+    uint8_t *P = (uint8_t *)GP(c->x[1]);
+    static _Thread_local uint8_t *snap, *mine;
+    static _Thread_local size_t cap;
+    if (u->check_on) {   /* (the touched particles before: index, then 16 bytes) */
+        if ((size_t)count * 20 > cap) {
+            free(snap), free(mine);
+            snap = (uint8_t *)malloc((size_t)count * 40);
+            mine = (uint8_t *)malloc((size_t)count * 32);
+            cap = snap && mine ? (size_t)count * 40 : 0;
+            if (!cap) return 0;
+        }
+        for (int32_t n = 0; n < count; n++) {
+            const uint32_t ix = *(const uint16_t *)GP(cons + (uint64_t)size * n);
+            memcpy(snap + (size_t)n * 20, &ix, 4);
+            memcpy(snap + (size_t)n * 20 + 4, P + 16 * (size_t)ix, 16);
+        }
+    }
+    const hl_math_exact ex = {.ctx = c, .f32 = sil_f32, .add64 = sil_add64, .fz = (c->fpcr & FPCR_FZ) != 0};
+    if (!hl_math_cloth_range(&r, &ex)) {
+        InterlockedIncrement64(&u->declined_inputs);
+        count_why(u);
+        return 0;
+    }
+    if (!u->check_on) {
+        c->fpsr |= FPSR_IXC;
+        InterlockedIncrement64(&u->answered);
+        return 1;
+    }
+    for (int32_t e = 0; e < count; e++) {
+        uint32_t ix;
+        memcpy(&ix, snap + (size_t)e * 20, 4);
+        memcpy(mine + (size_t)e * 16, P + 16 * (size_t)ix, 16);
+    }
+    for (int32_t e = count; e-- > 0;) {
+        uint32_t ix;
+        memcpy(&ix, snap + (size_t)e * 20, 4);
+        memcpy(P + 16 * (size_t)ix, snap + (size_t)e * 20 + 4, 16);
+    }
+    bypass = 1;
+    u->translated(c);
+    bypass = 0;
+    InterlockedIncrement64(&u->compared);
+    for (int32_t e = 0; e < count; e++) {
+        uint32_t ix;
+        memcpy(&ix, snap + (size_t)e * 20, 4);
+        if (!memcmp(P + 16 * (size_t)ix, mine + (size_t)e * 16, 16)) continue;
+        InterlockedIncrement64(&u->mismatches);
+        if (InterlockedIncrement(&u->logged) <= LOG_FIRST) {
+            char a[64], b[64], h[64];
+            hex(a, sizeof a, P + 16 * (size_t)ix, 16);
+            hex(b, sizeof b, mine + (size_t)e * 16, 16);
+            hex(h, sizeof h, snap + (size_t)e * 20 + 4, 16);
+            hos_log("hl math: range MISMATCH particle %u (constraint %d of %d, %s, %s), fpcr %#llx: translated %s / native %s / "
+                    "before %s", ix, e, count, weighted ? "weighted" : "plain", r.scaled ? "scaled" : "unscaled",
+                    (unsigned long long)c->fpcr, a, b, h);
+        }
+        break;
+    }
+    return 1;
+}
+
 /* ---- HL_MATH_PROBE_CLOTH=1: what Havok Cloth's collide and solve (0x81b5a3c0) is called with (a measurement) ----
    Gates on 0x81b5a3c0 and on 0x81b8c000 that only count and let the translation run: calls a second of each; the mode
    (w5) and the three flags (bit 0 of w1, w3, w4) by call; the particle count the candidate scan walks (the simulation
@@ -1590,6 +1696,7 @@ HL_GATE(81c7f880, "19080c61db3e646a") { return timed(&units[BEND], c, run_bend);
 HL_GATE(81b5a3c0, "f96f0ef08f86608d") { return run_probe_cloth(c); }
 HL_GATE(81b8c000, "fca024621d3048d8") { return run_probe_solver(c); }
 HL_GATE(81b38800, "aa5fe1163300bd2c") { return timed(&units[CLOTHBOX], c, run_clothbox); }
+HL_GATE(81c7bd00, "f1d6033f419bd56d") { return timed(&units[RANGE], c, run_range); }
 
 /* (reached through a thunk that tail-calls it directly, f_81743538, and not through the answer table: a gate) */
 HL_GATE(817472e0, "94e7125010797ae2") { return timed(&units[SUPPORT], c, run); }

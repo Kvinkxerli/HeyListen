@@ -343,6 +343,27 @@ extern "C" int hl_math_cloth_bendlink(int32_t count, void* particles, const void
     return math::bendlink_apply(a) ? 1 : 0;
 }
 
+extern "C" int hl_math_cloth_range(const hl_math_range* r, const hl_math_exact* ex) {
+    const auto* g = static_cast<const uint8_t*>(r->global);
+    math::RangeArgs a;
+    a.count = r->count;
+    a.weighted = r->weighted != 0;
+    a.particles = static_cast<float*>(r->particles);
+    a.constraints = static_cast<const uint8_t*>(r->constraints);
+    a.anchors = static_cast<const uint8_t*>(r->anchors);
+    a.stride = r->stride;
+    std::memcpy(a.m, r->m, sizeof a.m);
+    a.scaled = r->scaled != 0;
+    a.s = r->s;
+    a.k0 = r->k0;
+    a.k1 = r->k1;
+    std::memcpy(a.bias, g + 0x270, 16);
+    std::memcpy(a.g50, g + 0x50, 8);
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    a.slow = ex ? &host : nullptr;
+    return math::range_apply(a) ? 1 : 0;
+}
+
 extern "C" int hl_math_last_why(uint64_t values[3]) {
     const int w = (int)math::last_why;
     math::last_why = math::Why::none;

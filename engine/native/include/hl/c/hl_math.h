@@ -132,6 +132,24 @@ int hl_math_cloth_link(int32_t count, void *particles, const void *data, const v
 int hl_math_cloth_bendlink(int32_t count, void *particles, const void *data, const void *constraints, float k,
                            const void *global, const hl_math_exact *ex);
 
+/* 0x81c7bd00, one pass of a cloth's local range constraints (hl/math/Cloth.h RangeArgs): the set's constraints (count;
+   weighted: the 20-byte kind), the particles (changed in place), the anchors (stride bytes an anchor) and the transform's
+   four columns m, scaled and s (the radius factor), k0 and k1 the stiffness's two factors, global the physics module's
+   global object (its float4 at +0x270, its pair at +0x50); returns as hl_math_cloth_bend */
+typedef struct {
+    int32_t count;
+    int weighted;
+    void *particles;
+    const void *constraints;
+    const void *anchors;
+    uint32_t stride;
+    const void *m;
+    int scaled;
+    float s, k0, k1;
+    const void *global;
+} hl_math_range;
+int hl_math_cloth_range(const hl_math_range *r, const hl_math_exact *ex);
+
 /* The calling thread's reason the last declining kernel gave up (hl::math::Why: 0 none; see hl/math/Exact.h), cleared
    by the call; values gets the operation's operands and result (bits). */
 int hl_math_last_why(uint64_t values[3]);

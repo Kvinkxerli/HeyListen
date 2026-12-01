@@ -1232,6 +1232,46 @@ translated 18,216 (335,616 calls): **0.58**. Validation with bendlink native bes
 `p2av` for Kokiri with the save): the scenes ran to the end, no crash, game speed ratio 60.2 / 60.0 / 59.7 (castle-move,
 hyrule-walk, Market), 59.6 in Kokiri. Native by default.
 
+### 14.6 Local range constraints `0x81c7bd00` (unit `range`, stream PHYS2)
+
+253 instructions, a leaf (no call, no timer), called directly by `0x81c67fa0` (`HL_GATE`). The map's "eight loops" are
+four (each loop has two heads in the lifted text): one per kind of constraint. x0 the constraint set (+0x6c its
+stiffness; +0x28 the 16-byte constraints and +0x30 their count; +0x38 the 20-byte weighted ones and +0x40 their count:
+the second array is walked only when the first count is 0), x1 the particles, x3 the anchors' object (+0x18 the
+anchors, +0x24 a byte, the bytes an anchor takes; +0x90 .. +0xcf a transform's four columns M0 .. M3), x4 a pointer to
+the caller's factor f, x5 a scale object or 0. The radius is scaled when x5 is not 0 and its three floats at +0x18,
++0x1c, +0x20 are not all 1.0 (by the first, s, taken as +0 when below zero).
+
+`k = stiffness f`. Per constraint, in order (16 bytes: the particle's index i, the anchor's index j, the radius r at +4;
+the weighted kind adds a weight at +16): the anchor A at `anchors + stride j`, `w = ((M3 + M0 A.x) + M1 A.y) + M2 A.z`
+(four lanes), `d = bias + (p_i - w)` (bias: the globals' float4 at +0x270), `L = (dx² + dy²) + dz²`, `i` the inverse
+length (FRSQRTE and one step, 0 when L is not above the largest subnormal), `len = L i`; `r' = s' r` when scaled;
+`K = k` or, weighted, `k · weight`; by pair lane `t_j = FMIN((r' - len) K, g50_j)` (a pull, never a push); then `p_i =
+p_i + (d i) t` (pair lanes 0, 1, 0, 1). The particle's fourth lane is carried (a NaN stays a NaN).
+
+Native: `hl::math::range_apply` (`hl/math/Cloth.h`), the cloth's blocks, undo log and exact fallback; `run_range` in
+`engine/host/hl_math.c`: declined before anything for an FPCR with a bit but FZ or a negative count; the check is
+bend's (the touched particles compared after the translation ran whole).
+
+Results (main PC, build `ph2c`, `HL_MATH_CHECK=1 HL_MATH_UNITS=range`, full runs, the last report; Kokiri with the
+village-centre save):
+
+| scene | range calls (compared) | mismatches |
+|---|---:|---:|
+| castle-move | 171,280 (171,279) | 0 |
+| kokiri-idle, save kokiri-village | 156,421 (156,420) | 0 |
+| hyrule-walk | 229,717 (229,716) | 0 |
+| Market (market-spin, save market-mid) | 241,867 (241,864) | 0 |
+
+(The calls not compared have no constraint in either array: the translation returns at once.) No call was declined.
+Cost (`HL_MATH_TIME=1`, the Market, one run a side): native 8,112 ticks a call (257,536 calls), translated 19,678
+(283,197 calls): **0.41**. Validation with range native beside every validated unit and bendlink (tag `p2cn`, the four
+scenes): no crash, game speed ratio 60.1 / 60.1 / 60.2 / 60.0. Native by default.
+
+A note on the gate: the lifted text of `f_81c7bd00` in this build's lift hashes `f1d6033f419bd56d`, not what the frozen
+copy `gamemap/gen-snapshot` gives (`5f3942528236acda`); the first build (`ph2b`) was left ungated by
+`hl_gates.py` and the gate went in with the hash of the build's own lift (`ph2c`).
+
 ## 15. What the native units save (measure, stream PHYS1)
 
 Two measures of the Market (save market-mid, scene market-spin, main PC), each one run a side; no fps table.

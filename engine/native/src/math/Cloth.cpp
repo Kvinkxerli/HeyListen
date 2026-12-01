@@ -171,6 +171,39 @@ bool bendlink_vec(Block& b, const BendLinkArgs& a) {
     return b.ok();
 }
 
+bool range_vec(Block& b, const RangeArgs& a) {
+    float* P = a.particles;
+    const F4 k = splat(lane0(b.mul(splat(a.k0), splat(a.k1), kL1)));
+    const F4 g50 = pair(a.g50[0], a.g50[1]), bias = load4(a.bias);
+    const F4 m0 = load4(a.m), m1 = load4(a.m + 4), m2 = load4(a.m + 8), m3 = load4(a.m + 12);
+    F4 r_scale = _mm_setzero_ps();
+    if (a.scaled) {   // (FCMP with zero, FCSEL on "less than": a negative s gives +0; NaN stays)
+        const F4 s = splat(a.s);
+        b.gt(_mm_setzero_ps(), s, kL1);   // (under FZ a subnormal s gives up)
+        r_scale = a.s < 0.0f ? _mm_setzero_ps() : s;
+    }
+    const size_t size = a.weighted ? 20 : 16;
+    for (int32_t n = 0; n < a.count; n++) {
+        const uint8_t* rec = a.constraints + size * (size_t)n;
+        uint16_t ix[2];
+        std::memcpy(ix, rec, 4);
+        const F4 an = load4((const float*)(a.anchors + (size_t)a.stride * ix[1]));
+        const F4 w = b.add(b.add(b.add(m3, b.mul(m0, bcast<0>(an))), b.mul(m1, bcast<1>(an))), b.mul(m2, bcast<2>(an)));
+        const F4 p = load4(P + 4 * (size_t)ix[0]);
+        const F4 d = b.add(bias, b.sub(p, w));
+        const F4 sq = b.mul(d, d, kL3);
+        const F4 l2 = b.add(b.add(bcast<0>(sq), bcast<1>(sq), kL1), bcast<2>(sq), kL1);
+        const F4 inv = vinv_sqrt(b, l2);
+        const F4 len = b.mul(l2, inv, kL1);
+        F4 r = splat(field(rec, 4));
+        if (a.scaled) r = b.mul(r_scale, r, kL1);
+        const F4 kk = a.weighted ? b.mul(k, splat(field(rec, 16)), kL1) : k;
+        const F4 t = b.min(b.mul(b.sub(bcast<0>(r), len, kL2), bcast<0>(kk), kL2), g50, kL2);
+        vstore(P, ix[0], b.add(p, b.mul(b.mul(d, inv), t)));
+    }
+    return b.ok();
+}
+
 bool box_vec(Block& b, const ClothBoxArgs& a, float out[6][4]) {
     const F4 big = load4(a.big), neg = _mm_xor_ps(big, _mm_set1_ps(-0.0f));
     F4 bx[6] = {big, neg, big, neg, big, neg};
@@ -373,6 +406,44 @@ template <class G> bool bendlink_pass(G& g, const BendLinkArgs& a) {
     return g.ok;
 }
 
+// 0x81c7bd00: one pass of the local range constraints (RangeArgs), in order
+template <class G> bool range_pass(G& g, const RangeArgs& a) {
+    float* P = a.particles;
+    const float k = g.mul(g.in(a.k0), g.in(a.k1));
+    float rs = 0.0f;
+    if (a.scaled) rs = g.gt(0.0f, a.s) ? 0.0f : g.in(a.s);
+    const size_t size = a.weighted ? 20 : 16;
+    for (int32_t n = 0; n < a.count && g.ok; n++) {
+        const uint8_t* rec = a.constraints + size * (size_t)n;
+        uint16_t ix[2];
+        std::memcpy(ix, rec, 4);
+        const uint32_t ia = ix[0];
+        float an[4];
+        std::memcpy(an, a.anchors + (size_t)a.stride * ix[1], 16);
+        const V4 p = load(P, ia);
+        float d[4];
+        for (int l = 0; l < 4; l++) {
+            const float w = g.add(g.add(g.add(g.in(a.m[12 + l]), g.mul(g.in(a.m[l]), g.in(an[0]))), g.mul(g.in(a.m[4 + l]), g.in(an[1]))),
+                                  g.mul(g.in(a.m[8 + l]), g.in(an[2])));
+            d[l] = g.add(g.in(a.bias[l]), g.sub(g.in(p.v[l]), w));
+        }
+        const float l2 = g.add(g.add(g.mul(d[0], d[0]), g.mul(d[1], d[1])), g.mul(d[2], d[2]));
+        const float inv = inv_sqrt(g, l2);
+        const float len = g.mul(l2, inv);
+        float r = g.in(field(rec, 4));
+        if (a.scaled) r = g.mul(rs, r);
+        const float kk = a.weighted ? g.mul(k, g.in(field(rec, 16))) : k;
+        float t[2];
+        for (int j = 0; j < 2; j++) t[j] = g.min(g.mul(g.sub(r, len), kk), g.in(a.g50[j]));
+        V4 x;
+        for (int l = 0; l < 4; l++) x.v[l] = g.add(p.v[l], g.mul(g.mul(d[l], inv), t[l & 1]));
+        if (!g.ok) break;
+        undo_log.push_back({ia, p});
+        std::memcpy(P + 4 * (size_t)ia, x.v, 16);
+    }
+    return g.ok;
+}
+
 }   // namespace
 
 namespace {
@@ -435,6 +506,10 @@ bool link_apply(const LinkArgs& a) {
 bool bendlink_apply(const BendLinkArgs& a) {
     return run_pass(a.particles, a.slow, [&](Block& b) { return bendlink_vec(b, a); },
                     [&](auto& g) { return bendlink_pass(g, a); });
+}
+
+bool range_apply(const RangeArgs& a) {
+    return run_pass(a.particles, a.slow, [&](Block& b) { return range_vec(b, a); }, [&](auto& g) { return range_pass(g, a); });
 }
 
 }   // namespace hl::math

@@ -57,6 +57,30 @@ struct BendLinkArgs {
 };
 bool bendlink_apply(const BendLinkArgs& a);
 
+// 0x81c7bd00: one pass of the local range constraints, in order: each keeps a particle within a radius of an anchor
+// point carried by a transform. One of two arrays: constraints (16 bytes: the particle's and the anchor's 16-bit indices,
+// the radius at +4) or, when their count is 0, the weighted ones (20 bytes: the same, the stiffness's weight at +16).
+// anchors: an anchor's 16 bytes at stride * its index; m: the transform's four columns (16 floats); scaled: the radius is
+// first multiplied by s (a negative s taken as 0); k: the set's stiffness times the caller's factor (the guest's product,
+// done here); bias: the physics globals' float4 at +0x270 added to each particle's offset; g50 their pair at +0x50 (the
+// ceiling of the pull). Declines as bend_apply.
+struct RangeArgs {
+    int32_t count;
+    bool weighted;
+    float* particles;
+    const uint8_t* constraints;
+    const uint8_t* anchors;
+    uint32_t stride;
+    float m[16];
+    bool scaled;
+    float s;
+    float k0, k1;   // the set's stiffness and the caller's factor (k = k0 k1)
+    float bias[4];
+    float g50[2];
+    const ExactHost* slow = nullptr;
+};
+bool range_apply(const RangeArgs& a);
+
 // 0x81b38800's loop: the boxes of a cloth's particles. p, q: the particles' positions and previous positions (float4);
 // words: a 32-bit word a particle (0: the particle counts for the second and third boxes only with a non-zero weight;
 // the sign bit: it counts for the third box too); data: the weights as above; big: the starting bound; r: the radius the
