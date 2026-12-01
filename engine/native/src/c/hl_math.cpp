@@ -283,6 +283,24 @@ extern "C" int hl_math_cloth_bend(int32_t count, void* particles, const void* da
     return math::bend_apply(a) ? 1 : 0;
 }
 
+extern "C" int hl_math_cloth_box(int32_t count, const void* p, const void* q, const void* words, const void* data,
+                                 const void* big, float r, const hl_math_exact* ex, void* out) {
+    math::ClothBoxArgs a;
+    a.count = count;
+    a.p = static_cast<const float*>(p);
+    a.q = static_cast<const float*>(q);
+    a.words = static_cast<const uint32_t*>(words);
+    a.data = static_cast<const uint8_t*>(data);
+    std::memcpy(a.big, big, 16);
+    a.r = r;
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    a.slow = ex ? &host : nullptr;
+    float b[6][4];
+    if (!math::cloth_box(a, b)) return 0;
+    std::memcpy(out, b, sizeof b);
+    return 1;
+}
+
 extern "C" int hl_math_cloth_link(int32_t count, void* particles, const void* data, const void* constraints, float k,
                                   const hl_math_exact* ex) {
     math::LinkArgs a;

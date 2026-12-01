@@ -17,6 +17,8 @@
                          (run_bend)
      link    0x81c86720  one pass of Havok Cloth's link constraints (the loop native, the phive timer around it called as the
                          guest does), reached through a pointer: HL_ANSWER (run_link)
+     clothbox 0x81b38800 a cloth's three particle boxes (the phive timer around the loop called as the guest does), called
+                         directly: HL_GATE (run_clothbox)
      relxf   0x817036a0  the placement of one precise transform relative to another (narrow phase), called directly:
                          HL_GATE; its answer is 80 bytes
      sil     0x8182dc20  subIntegrateLastStep (u3's caller), called directly: HL_GATE; the whole function for the solver
@@ -34,6 +36,7 @@
                       it wrote. The game gets the translated results only. Counts and the first mismatches, with their
                       inputs and both outputs, go to the log
      HL_MATH_LOG=1    the counters every 10 s (always with the check)
+     HL_MATH_TIME=1   every unit's gate up and each call timed whole, native or translated (a measurement: timed())
    The counters also say which FPCR values the calls came with (the open question of physics-loops.md 4.1). */
 #include "hl_host.h"
 #include "hl/c/hl_math.h"
@@ -154,13 +157,14 @@ static int relxf_inputs(const Ctx *c, Span *s) {
     return 2;
 }
 
-extern volatile int hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0;
-enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, UNITS };
+extern volatile int hl_gate_on_81b38800, hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0;
+enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, UNITS };
 /* validated: HL_MATH_CHECK=1 over full runs of kokiri-idle, castle-move and hyrule-walk (PC 3050, 2026-11-13) compared
    0.95 M (u2), 27 M (affine), 2.0 M (u1), 1.9 M (sphere) calls with no mismatch (physics-loops.md section 8); u3 over
    the three scenes on the main PC (2026-11-14): 1.01 M calls compared, no mismatch; sil (the whole function, replayed)
    over castle-move, kokiri-idle, hyrule-walk and the Market on the main PC (2026-12-01): 53,714 calls compared, no mismatch; bend and link
-   (Havok Cloth) over the same four: 431,246 and 946,047 calls compared, no mismatch */
+   (Havok Cloth) over the same four: 431,246 and 946,047 calls compared, no mismatch;
+   clothbox over the same four (build ph1g): 829,207 calls, no mismatch */
 static Unit units[UNITS] = {
     [U2] = {.name = "u2", .guest = 0x81a040bcULL, .validated = 1, .native = u2_native, .out_at = u2_out,
             .inputs = u2_inputs},
@@ -184,10 +188,50 @@ static Unit units[UNITS] = {
     [BEND] = {.name = "bend", .guest = 0x81c7f880ULL, .validated = 1, .gate = &hl_gate_on_81c7f880},
     /* (Havok Cloth's link constraints, reached through a pointer: run_link below) */
     [LINK] = {.name = "link", .guest = 0x81c86720ULL, .validated = 1},
+    /* (Havok Cloth's particle boxes: run_clothbox below) */
+    [CLOTHBOX] = {.name = "clothbox", .guest = 0x81b38800ULL, .validated = 1, .gate = &hl_gate_on_81b38800},
 };
 
 /* ---- switches ---- */
 static int mode = HL_MATH_DEFAULT, check = 0, log_on = 0;
+static _Thread_local int bypass;   /* the check is running the translated function on this thread: its gate says 0 */
+/* ---- HL_MATH_TIME=1: what a unit's call costs, native or translated (a measurement, off by default) ----
+   Every unit's gate (or answer) is up; a call is timed whole (time stamp counter) from the gate's entry to its return: a
+   unit answered natively counts in "native", a unit that is off (or a call it declined) runs the translated function
+   under the gate and counts in "translated". Counts and mean ticks every 10 s with the other counters. One run with the
+   units native and one with HL_MATH_UNITS naming none of them give the two sides on the same calls. */
+static int time_on;
+static volatile LONG64 t_calls[UNITS][2], t_ticks[UNITS][2];
+static void time_report(void) {
+    for (int i = 0; i < UNITS; i++) {
+        if (!t_calls[i][0] && !t_calls[i][1]) continue;
+        hos_log("hl math time: %s: native %lld calls, %.0f ticks a call; translated %lld calls, %.0f ticks a call",
+                units[i].name, (long long)t_calls[i][0], t_calls[i][0] ? (double)t_ticks[i][0] / t_calls[i][0] : 0.0,
+                (long long)t_calls[i][1], t_calls[i][1] ? (double)t_ticks[i][1] / t_calls[i][1] : 0.0);
+    }
+}
+static int timed(Unit *u, Ctx *c, int (*f)(Unit *, Ctx *)) {
+    if (!time_on) return f(u, c);
+    if (bypass) return 0;
+    const uint64_t t0 = __builtin_ia32_rdtsc();
+    int side = 0;
+    if (!f(u, c)) {
+        bypass = 1;
+        u->translated(c);
+        bypass = 0;
+        side = 1;
+    }
+    const uint64_t t1 = __builtin_ia32_rdtsc();
+    const int i = (int)(u - units);
+    InterlockedIncrement64(&t_calls[i][side]);
+    InterlockedAdd64(&t_ticks[i][side], (LONG64)(t1 - t0));
+    static volatile LONG64 last;
+    const int64_t now = hos_now_ns(), was = last;
+    if (now - was >= 10000000000LL && InterlockedCompareExchange64(&last, now, was) == was) time_report();
+    return 1;
+}
+
+
 static const char *chosen;   /* HL_MATH_UNITS */
 
 static int listed(const char *list, const char *name) {
@@ -211,13 +255,17 @@ __attribute__((constructor)) static void hl_math_switches(void) {
     check = k && atoi(k) == 1;
     log_on = check || getenv("HL_MATH_LOG") != NULL;
     chosen = getenv("HL_MATH_UNITS");
+    {
+        const char *t = getenv("HL_MATH_TIME");   /* (1: every unit's call timed, native or translated: timed() below) */
+        time_on = t && atoi(t) == 1;
+    }
     if (chosen && !chosen[0]) chosen = NULL;
     for (int i = 0; i < UNITS; i++) {
         Unit *u = &units[i];
         u->check_on = check && (!chosen || listed(chosen, u->name));
         u->native_on = !check && mode != 0 && (chosen ? listed(chosen, u->name) : u->validated);
         u->fpcr_and = -1;
-        if (u->gate) *u->gate = u->native_on || u->check_on;
+        if (u->gate) *u->gate = u->native_on || u->check_on || time_on;
     }
 }
 
@@ -235,7 +283,7 @@ static void start(void) {
     for (int i = 0; i < UNITS; i++) {
         Unit *u = &units[i];
         if (!supported || !(u->translated = hl_translated(u->guest))) u->native_on = u->check_on = 0;
-        if (u->gate) *u->gate = u->native_on || u->check_on;
+        if (u->gate) *u->gate = u->native_on || u->check_on || (time_on && u->translated);
         n += snprintf(line + n, sizeof line - n, " %s %s;", u->name, u->check_on ? "checked" : u->native_on ? "native" : "off");
     }
     if (!supported) snprintf(line + n, sizeof line - n, " (not the build the native engine's addresses are of)");
@@ -292,7 +340,6 @@ static void hex(char *to, size_t cap, const uint8_t *p, size_t n) {
 }
 
 /* ---- one call ---- */
-static _Thread_local int bypass;   /* the check is running the translated function on this thread: its gate says 0 */
 
 /* The check: native answer computed (mine), the translated function run for real, the 32 bytes at out compared. */
 static void compare(Unit *u, Ctx *c, uint64_t out, const uint8_t *mine) {
@@ -1315,29 +1362,125 @@ static int run_link(Unit *u, Ctx *c) {
 }
 static int link_on(void) {
     start();
-    return units[LINK].native_on || units[LINK].check_on;
+    return units[LINK].native_on || units[LINK].check_on || time_on;
 }
 static void link_answer(Ctx *A64_NOESC c) {
-    if (!run_link(&units[LINK], c)) units[LINK].translated(c);
+    if (!timed(&units[LINK], c, run_link)) units[LINK].translated(c);
 }
 HL_ANSWER(0x81c86720ULL, link_answer, link_on, "one pass of a cloth's link constraints")
 
+/* ---- clothbox: 0x81b38800, a cloth's three particle boxes (physics-loops.md 14.3) ----
+   Called directly. x0 the cloth object: +0x18 the simulation data (+0x40 the particles' data, +0xe8 a word a particle,
+   +0x194 a default radius record), +0x20 the particles, +0x28 their count, +0x30 their previous positions, +0x2d8 a radius
+   record (none: the default), the radius at the record's +0x14; the boxes stored at +0x60 .. +0xc0. The global object's
+   +0x250 is the starting bound. Around its loop the function times itself with the phive timer of the thread's Havok
+   context, as link: the native answer calls the timer's entry, computes the boxes (never giving up: the exact operations
+   take what the Guard does not; quiet NaN lanes are carried as Arm carries them), stores them, calls the timer's exit;
+   declined before anything as link. The check computes the boxes natively, runs the translation for real and compares
+   the 96 bytes it stores. */
+#define CLOTHBOX_NAME_IN 0x83d65167ULL
+static const int clothbox_at[6] = {0x60, 0x70, 0x80, 0x90, 0xb0, 0xc0};
+static int run_clothbox(Unit *u, Ctx *c) {
+    if (bypass) return 0;
+    if (started != 1) start();
+    if (!u->native_on && !u->check_on) return 0;
+    InterlockedIncrement64(&u->calls);
+    InterlockedOr(&u->fpcr_or, (LONG)c->fpcr);
+    InterlockedAnd(&u->fpcr_and, (LONG)c->fpcr);
+    if (log_on) {
+        static volatile LONG once;
+        if (!InterlockedExchange(&once, 1)) atexit(report_at_exit);
+        report(0);
+    }
+    if (c->fpcr & ~FPCR_FZ) {
+        InterlockedIncrement64(&u->declined_fpcr);
+        return 0;
+    }
+    const uint64_t ctx = G64(c->tpidr_el0 + 0x20);
+    if (!ctx || *(const uint8_t *)GP(G64(SIL_PROFILER_FLAG))) {
+        InterlockedIncrement64(&u->declined_inputs);
+        return 0;
+    }
+    const uint64_t obj = c->x[0], sim = G64(obj + 0x18);
+    const uint64_t rec = G64(obj + 0x2d8) ? G64(obj + 0x2d8) : sim + 0x194;
+    float r;
+    memcpy(&r, GP(rec + 0x14), 4);
+    const int32_t count = (int32_t)G32(obj + 0x28);
+    const hl_math_exact ex = {.ctx = c, .f32 = sil_f32, .add64 = sil_add64, .fz = (c->fpcr & FPCR_FZ) != 0};
+    uint8_t box[96];
+    const uint64_t P_ = G64(ctx + 0x3e0);
+    const uint64_t sp0 = c->x[31], fp0 = c->x[29], lr0 = c->x[30];
+    if (u->check_on) {
+        hl_math_cloth_box(count, GP(G64(obj + 0x20)), GP(G64(obj + 0x30)), GP(G64(sim + 0xe8)), GP(G64(sim + 0x40)),
+                          GP(G64(BOX_BIAS_PTR) + 0x250), r, &ex, box);
+        bypass = 1;
+        u->translated(c);
+        bypass = 0;
+        InterlockedIncrement64(&u->compared);
+        for (int k = 0; k < 6; k++) {
+            const uint8_t *now = (const uint8_t *)GP(obj + clothbox_at[k]);
+            if (!memcmp(now, box + 16 * k, 16)) continue;
+            InterlockedIncrement64(&u->mismatches);
+            if (InterlockedIncrement(&u->logged) <= LOG_FIRST) {
+                char a[64], b[64];
+                hex(a, sizeof a, now, 16);
+                hex(b, sizeof b, box + 16 * k, 16);
+                hos_log("hl math: clothbox MISMATCH box %d (+%#x), %d particles, fpcr %#llx: translated %s / native %s", k,
+                        clothbox_at[k], count, (unsigned long long)c->fpcr, a, b);
+            }
+            break;
+        }
+        return 1;
+    }
+    if (P_) {   /* (the timer's entry, from the function's frame: 0x40 below the caller's stack pointer) */
+        c->x[31] = sp0 - 0x40;
+        c->x[29] = sp0 - 0x40;
+        c->x[30] = 0x81b38930ULL;
+        c->x[0] = P_;
+        c->x[1] = CLOTHBOX_NAME_IN;
+        c->x[2] = CLOTHBOX_NAME_IN + 0xe;
+        a64_icall(c, 0x800430a0ULL);
+        c->x[31] = sp0;
+        c->x[29] = fp0;
+        c->x[30] = lr0;
+    }
+    hl_math_cloth_box(count, GP(G64(obj + 0x20)), GP(G64(obj + 0x30)), GP(G64(sim + 0xe8)), GP(G64(sim + 0x40)),
+                      GP(G64(BOX_BIAS_PTR) + 0x250), r, &ex, box);
+    for (int k = 0; k < 6; k++) {
+        memcpy(GP(obj + clothbox_at[k]), box + 16 * k, 16);
+        HOS_WRITTEN(GP(obj + clothbox_at[k]), 16);
+    }
+    if (P_) {   /* (the exit is a tail call: from the caller's frame, returning to the caller) */
+        c->x[0] = P_;
+        c->x[1] = SIL_NAME_OUT;
+        c->x[2] = SIL_NAME_OUT + 2;
+        a64_icall(c, 0x800431c8ULL);
+        c->x[31] = sp0;
+        c->x[29] = fp0;
+        c->x[30] = lr0;
+    }
+    c->fpsr |= FPSR_IXC;
+    InterlockedIncrement64(&u->answered);
+    return 1;
+}
+
 static int u2_on(void) {
     start();
-    return units[U2].native_on || units[U2].check_on;
+    return units[U2].native_on || units[U2].check_on || time_on;
 }
 static void u2_answer(Ctx *A64_NOESC c) {
-    if (!run(&units[U2], c)) units[U2].translated(c);
+    if (!timed(&units[U2], c, run)) units[U2].translated(c);
 }
 HL_ANSWER(0x81a040bcULL, u2_answer, u2_on, "a body's world box from its oriented box")
 
-HL_GATE(80ba6d80, "fc814e67d0dad1eb") { return run(&units[AFFINE], c); }
-HL_GATE(81746440, "851bc99bf31be697") { return run(&units[U1], c); }
-HL_GATE(800a8400, "42b7877d24ec9c57") { return run(&units[SPHERE], c); }
-HL_GATE(817d9d80, "fff55648d2f990a0") { return run_body(&units[U3], c); }
-HL_GATE(8182dc20, "34e889a38dac6751") { return run_sil(&units[SIL], c); }
-HL_GATE(817036a0, "b55701fae919e72f") { return run(&units[RELXF], c); }
-HL_GATE(81c7f880, "19080c61db3e646a") { return run_bend(&units[BEND], c); }
+HL_GATE(80ba6d80, "fc814e67d0dad1eb") { return timed(&units[AFFINE], c, run); }
+HL_GATE(81746440, "851bc99bf31be697") { return timed(&units[U1], c, run); }
+HL_GATE(800a8400, "42b7877d24ec9c57") { return timed(&units[SPHERE], c, run); }
+HL_GATE(817d9d80, "fff55648d2f990a0") { return timed(&units[U3], c, run_body); }
+HL_GATE(8182dc20, "34e889a38dac6751") { return timed(&units[SIL], c, run_sil); }
+HL_GATE(817036a0, "b55701fae919e72f") { return timed(&units[RELXF], c, run); }
+HL_GATE(81c7f880, "19080c61db3e646a") { return timed(&units[BEND], c, run_bend); }
+HL_GATE(81b38800, "aa5fe1163300bd2c") { return timed(&units[CLOTHBOX], c, run_clothbox); }
 
 /* (reached through a thunk that tail-calls it directly, f_81743538, and not through the answer table: a gate) */
-HL_GATE(817472e0, "94e7125010797ae2") { return run(&units[SUPPORT], c); }
+HL_GATE(817472e0, "94e7125010797ae2") { return timed(&units[SUPPORT], c, run); }

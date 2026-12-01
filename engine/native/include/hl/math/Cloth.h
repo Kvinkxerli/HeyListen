@@ -43,6 +43,23 @@ struct LinkArgs {
 };
 bool link_apply(const LinkArgs& a);
 
+// 0x81b38800's loop: the boxes of a cloth's particles. p, q: the particles' positions and previous positions (float4);
+// words: a 32-bit word a particle (0: the particle counts for the second and third boxes only with a non-zero weight;
+// the sign bit: it counts for the third box too); data: the weights as above; big: the starting bound; r: the radius the
+// second and third boxes are grown by. out: the three boxes (minimum, maximum), each four floats: the particles, the
+// segments' points q + (p - q) / 2 and q + 3 (p - q) / 2 of the counted particles, the same of the marked ones.
+struct ClothBoxArgs {
+    int32_t count;
+    const float* p;
+    const float* q;
+    const uint32_t* words;
+    const uint8_t* data;
+    float big[4];
+    float r;
+    const ExactHost* slow = nullptr;
+};
+bool cloth_box(const ClothBoxArgs& a, float out[6][4]);
+
 }   // namespace hl::math
 
 #endif

@@ -2,7 +2,7 @@
  "schema": 1,
  "generated_by": "engine/scripts/list_switches.py",
  "scope": "C, C++ and headers under engine/ (engine/tests and vendored trees other than a64-kit excluded) and the Python the builder, the lifter and the scripts run: getenv, std::getenv, _wgetenv, the code's own env helpers and table-driven reads, and os.environ.",
- "count": 1669,
+ "count": 1670,
  "switches": [
   {
    "name": "A64_",
@@ -2389,7 +2389,7 @@
    "files": [
     {
      "path": "host/hl_math.c",
-     "line": 209
+     "line": 253
     }
    ],
    "default": "unset",
@@ -2410,7 +2410,7 @@
    "files": [
     {
      "path": "host/hl_math.c",
-     "line": 209
+     "line": 253
     }
    ],
    "default": "unset",
@@ -2431,13 +2431,34 @@
    "files": [
     {
      "path": "host/hl_math.c",
-     "line": 212
+     "line": 256
     }
    ],
    "default": "off (unset)",
    "values": "on or off (0, false, off, no and empty are off); the description names `1`",
-   "explanation": "The game gets the translated results only. Counts and the first mismatches, with their inputs and both outputs, go to the log HL_MATH_LOG=1 the counters every 10 s (always with the check) The counters also say which FPCR values the calls came with (the open question of physics-loops.md 4.1).",
-   "comment": "The game gets the translated results only. Counts and the first mismatches, with their inputs and both outputs, go to the log HL_MATH_LOG=1 the counters every 10 s (always with the check) The counters also say which FPCR values the calls came with (the open question of physics-loops.md 4.1).",
+   "explanation": "The game gets the translated results only. Counts and the first mismatches, with their inputs and both outputs, go to the log HL_MATH_LOG=1 the counters every 10 s (always with the check) HL_MATH_TIME=1 every unit's gate up and each call timed whole, native or translated (a measurement: timed()) The counters also say which FPCR values the calls came with (the open question of physics-loops.md 4.1).",
+   "comment": "The game gets the translated results only. Counts and the first mismatches, with their inputs and both outputs, go to the log HL_MATH_LOG=1 the counters every 10 s (always with the check) HL_MATH_TIME=1 every unit's gate up and each call timed whole, native or translated (a measurement: timed()) The counters also say which FPCR values the calls came with (the open question of physics-loops.md 4.1).",
+   "documented_in": null,
+   "source": "comment at host/hl_math.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_MATH_TIME",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_math.c",
+     "line": 259
+    }
+   ],
+   "default": "unset",
+   "values": "text (`1` named)",
+   "explanation": "The check is running the translated function on this thread: its gate says 0 ---- HL_MATH_TIME=1: what a unit's call costs, native or translated (a measurement, off by default) ---- Every unit's gate (or answer) is up; a call is timed whole (time stamp counter) from the gate's entry to its return: a unit answered natively counts in \"native\", a unit that is off (or a call it declined) runs the translated function under the gate and counts in \"translated\". Counts and mean ticks every 10 s with the other counters.",
+   "comment": "The check is running the translated function on this thread: its gate says 0 ---- HL_MATH_TIME=1: what a unit's call costs, native or translated (a measurement, off by default) ---- Every unit's gate (or answer) is up; a call is timed whole (time stamp counter) from the gate's entry to its return: a unit answered natively counts in \"native\", a unit that is off (or a call it declined) runs the translated function under the gate and counts in \"translated\". Counts and mean ticks every 10 s with the other counters.",
    "documented_in": null,
    "source": "comment at host/hl_math.c",
    "documented": true,
@@ -2452,12 +2473,12 @@
    "files": [
     {
      "path": "host/hl_math.c",
-     "line": 213
+     "line": 257
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hl_math.c:213 reads it as a text value: `chosen = getenv(\"HL_MATH_UNITS\");`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hl_math.c:257 reads it as a text value: `chosen = getenv(\"HL_MATH_UNITS\");`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",

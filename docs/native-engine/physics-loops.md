@@ -1070,7 +1070,11 @@ Native: `hl::math::bend_apply` (`hl/math/Cloth.h`), in place, with an undo log: 
 rules every particle written is put back and the pass is made again with the translation's exact operations
 (`hl/math/Ops.h`, as `sil`'s stages; FRSQRTE and FRSQRTS through the runtime's `recomp_fp_estimate` and
 `recomp_fpe_rsqrts32`). The game's cloths hold a quiet NaN (0x7fc00000) in some particles' fourth lane: the first check
-build, Guard only, declined 10 to 20 % of the passes for it (`input-nan-inf`), all of which the exact path now takes. Check (`HL_MATH_CHECK=1`, unit `bend`): the native pass runs,
+build, Guard only, declined 10 to 20 % of the passes for it (`input-nan-inf`). Taking those passes on the exact path
+(build `ph1e`) made bend native eight times dearer than its translation (section 15); since `ph1g` the fast path carries
+NaN operands as Arm does (`FastNaN` in `hl/math/Ops.h`: an operation with a NaN operand gives the first signalling NaN
+quieted, else the first quiet NaN, decided in code rather than left to x86's operand order), and the exact path is left
+for the Guard's other refusals. Check (`HL_MATH_CHECK=1`, unit `bend`): the native pass runs,
 its results for the touched particles are kept, the particles put back, the translation runs for real, and each touched
 particle's 16 bytes are compared.
 
@@ -1118,10 +1122,82 @@ their last seconds; in castle-move sil answered 12,426 calls natively (the x7 on
 `sil` alone among the new units (tag `ph-v1`, defaults of `ph1d`) in the three scenes and the Market: no crash, the
 Market's last shot right.
 
-### 14.3 Next
+### 14.3 Particle boxes `0x81b38800` (unit `clothbox`)
 
-In the pilot's order: `0x81b5a3c0` (4,803 instructions: collide and solve, `_iterateCollidables`), then `0x81b38800`
-(a first reading, not checked: Havok's profiler around one loop, the particles' boxes: per particle with a flag or a non-zero weight, `p` and the
-point `q + 1.5 (p - q)` and `q + 0.5 (p - q)` (q the previous position) folded into two FMIN / FMAX boxes, the second only
-for particles whose word has its sign bit; then the boxes grown by a radius; a third unit of the same shape as `link`),
-`0x81b8c000`, `0x81c7d2e0`, `0x81c7bd00`. The contact solver (section 10) comes after the cloth leaves.
+385 instructions, called directly. x0 = the cloth object: +0x18 the simulation data (+0x40 the particles' data, the
+weight at +4; +0xe8 a 32-bit word a particle; +0x194 a default radius record), +0x20 the particles, +0x28 their count,
++0x30 their previous positions, +0x2d8 a radius record (zero: the default), the radius at the record's +0x14; the global
+object's +0x250 is the starting bound. Around its loop the same Havok context, phive timer and monitor records as link.
+
+Three boxes, each started at (bound, -bound) by lanes: A over every particle's position p; for a particle whose word is
+not zero or whose weight is not zero, with q its previous position, the points `h = q + (p - q) 0.5` and `t = q + (p - q)
+1.5` go into box B (`min(min(B, h), t)`, the same for the maximum) and, when the word's sign bit is set, into box C too; A
+takes p after them. Then B and C are grown by the radius (maximum + r, minimum - r) and the six vectors are stored at +0x60
+(A min), +0x70, +0x80 (B min), +0x90, +0xb0 (C min), +0xc0. FMIN / FMAX are Arm's (a quiet NaN lane stays NaN).
+
+Native: `hl::math::cloth_box` with `FastNaN`, then the exact operations; nothing is written before the boxes are known, so
+the OS layer (`run_clothbox`) calls the timer's entry, stores the boxes, calls the timer's exit, in the guest's order.
+Check: the boxes computed natively, the translation run for real, the 96 bytes compared.
+
+Results (main PC, build `ph1g`, `HL_MATH_CHECK=1 HL_MATH_UNITS=bend,link,clothbox`, full runs, the last report):
+
+| scene | clothbox compared | bend compared | link calls (compared) | mismatches |
+|---|---:|---:|---:|---:|
+| castle-move | 121,250 | 72,329 | 159,621 (159,618) | 0 |
+| kokiri-idle | 139,963 | 83,910 | 187,530 (187,527) | 0 |
+| hyrule-walk | 217,850 | 130,609 | 280,609 (280,607) | 0 |
+| Market | 350,144 | 187,188 | 411,182 (411,181) | 0 |
+
+(bend and link checked again with the NaN-carrying fast path: no mismatch, no decline.) Validation with clothbox native beside every validated unit (build `ph1g`, tag `ph-v4`): the
+three scenes ran to the end, no crash, game speed ratio 60.2 / 60.0 / 59.9 in their last seconds, every clothbox call
+answered natively (189,472 / 136,207 / 216,231); the last shots look right. Native by default.
+
+### 14.4 Next
+
+In the pilot's order: `0x81b5a3c0` (4,803 instructions: collide and solve, `_iterateCollidables`), `0x81b8c000`,
+`0x81c7d2e0`, `0x81c7bd00`. The contact solver (section 10) comes after the cloth leaves.
+
+## 15. What the native units save (measure, stream PHYS1)
+
+Two measures of the Market (save market-mid, scene market-spin, main PC), each one run a side; no fps table.
+
+**All-thread samples** (`samp.sh`: 20 s in play, every thread; read with `physroots.py` and a per-unit count of the
+samples whose stack holds the unit's guest function or its native code). The two sides' captures differ in length (the
+main thread's samples: 1,400 against 514), so compare shares, not counts:
+
+| build, units | physics, share of the game threads' running samples | under `0x8182dc20` (sil) | under `0x81c7f880` (bend) | under `0x81c86720` (link; native: `run_link`) |
+|---|---:|---:|---:|---:|
+| `ph1e`, sil, bend, link translated (`HL_MATH_UNITS` without them; clothbox translated) | 17.6 % (1,353 of 7,698) | 19 (0.25 % of running) | 244 (3.2 %) | 120 (1.6 %) |
+| `ph1e`, the three native (bend's NaN passes on the exact path) | 25.7 % (4,663 of 18,110) | 70 (0.39 %) | 1,982 (10.9 %) | 880 (4.9 %) |
+| `ph1g`, the three and clothbox native (NaN carried on the fast path) | 14.1 % (2,733 of 19,377) | 74 (0.38 %) | 216 (1.1 %) | 136 (0.7 %) |
+
+The first native build made the cloth dearer, not cheaper: under bend, 1,276 of its 1,980 samples were in the runtime's
+soft-float multiply (`recomp_fpe_fma32`) and most of the rest in its other soft-float bodies: every pass of a cloth whose
+particles hold a NaN lane went to the exact path, a soft-float call per operation, where the translation's own
+fallback is per lane. Carrying NaN operands natively (`FastNaN`, 14.1) fixed it.
+
+**Each call timed** (`HL_MATH_TIME=1`, build `ph1g`: every unit's gate up, a call timed from the gate's entry to its
+return with the time stamp counter, native or translated; one run with the units native, one with them translated;
+ticks of the main PC's counter, the run's whole length):
+
+| unit | translated: ticks a call | native: ticks a call | native / translated |
+|---|---:|---:|---:|
+| bend `0x81c7f880` | 136,147 | 65,568 | 0.48 |
+| link `0x81c86720` | 27,558 | 19,230 | 0.70 |
+| clothbox `0x81b38800` | 24,431 | 7,710 | 0.32 |
+| sil `0x8182dc20`, the solver task's calls | about 351,000 (all calls 326,306, of them the stream-range calls 195,635) | 335,678 | 0.96 |
+| u3 `0x817d9d80` (inside sil, native in both runs) | | 3,256 | |
+
+**sil is not cheaper than its translation** (4 % at most, inside the noise of one run a side). Why: two thirds of a sil
+call is u3 alone, the same on both sides (native in both runs: about 70 bodies a call at 3,256 ticks: some
+230,000 ticks), and more goes to the guest callees (the deactivation check `0x81830268`, 850 lifted lines a motion; the
+cell lookup; the modifier). What is native in sil itself, the motions' arithmetic and the driver, is a part of the last third, and
+there the native code gains little: the Guard tests every scalar operation with its own compare and branch and computes
+the guest's four-lane vectors as three or four scalar operations, where the lifter's speculative blocks (`A64_BK`) run a
+whole run of four-lane SSE operations and test them once; the driver also copies each motion and its inputs into the
+step's structures twice. The cloth leaves gain because their loops are long and their translation goes per lane through
+the exact helpers on the NaN lanes. Before more units are written the same way: native code is a gain where the loop is
+long and the translation's blocks fail (NaN lanes, per-lane fallbacks) or calls stay native end to end; for short
+arithmetic the Guard's per-operation tests have to become block tests (four lanes at once, one test at the end of a
+run of operations, as `A64_BK`), and a unit like sil gains only once its callees (the deactivation check, the cell
+lookup) are native too.

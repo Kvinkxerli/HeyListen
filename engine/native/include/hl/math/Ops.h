@@ -48,6 +48,29 @@ struct Fast : Guard {
     bool above_subnormal(float a) { return in(a) > 0.0f; }
 };
 
+// Fast, with NaN operands carried as Arm carries them (FPCR.DN clear): an operation with a NaN operand gives the first
+// signalling NaN quieted, else the first quiet NaN; x86's choice when both are NaN, and the compiler's freedom to swap
+// the operands of a commutative operation, are not relied on. Ordinary operands keep the Guard's rules (a NaN can then
+// only come from a NaN operand: infinities and the range cases still give up). For loops whose data hold NaN lanes on
+// purpose (the cloths' particles keep a quiet NaN in their fourth lane).
+inline float arm_nan(float a, float b) {
+    const uint32_t x = bits(a), y = bits(b);
+    const bool xn = is_nan(a), yn = is_nan(b);
+    const bool xs = xn && !(x & 0x00400000u), ys = yn && !(y & 0x00400000u);
+    if (xs) return f32(x | 0x00400000u);
+    if (ys) return f32(y | 0x00400000u);
+    return f32((xn ? x : y) | 0x00400000u);
+}
+struct FastNaN : Fast {
+    float in(float a) { return is_nan(a) ? a : Fast::in(a); }
+    float add(float a, float b) { return is_nan(a) || is_nan(b) ? arm_nan(a, b) : Fast::add(a, b); }
+    float sub(float a, float b) { return is_nan(a) || is_nan(b) ? arm_nan(a, b) : Fast::sub(a, b); }
+    float mul(float a, float b) { return is_nan(a) || is_nan(b) ? arm_nan(a, b) : Fast::mul(a, b); }
+    float div(float a, float b) { return is_nan(a) || is_nan(b) ? arm_nan(a, b) : Fast::div(a, b); }
+    bool gt(float a, float b) { return in(a) > in(b); }
+    bool eqz(float a) { return in(a) == 0.0f; }
+};
+
 struct Slow {
     const ExactHost* h;
     bool ok = true;

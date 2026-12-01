@@ -1113,8 +1113,8 @@ void cloth_bend() {
     CHECK(math::bend_apply(a));
     bend_reference(3, Q, data, cons, a.threshold, a.k, a.c, a.g50);
     CHECK(std::memcmp(P, Q, sizeof P) == 0);
-    // a quiet NaN in every particle's fourth lane (as the game's cloths hold): the Guard gives up, the exact operations
-    // answer, and the first three lanes are the ones of the plain pass
+    // a quiet NaN in every particle's fourth lane (as the game's cloths hold): carried natively, the same with an exact
+    // host given, and the first three lanes are the ones of the plain pass
     {
         const math::ExactHost host{nullptr, test_f32, test_add64, false};
         float N[24];
@@ -1123,9 +1123,13 @@ void cloth_bend() {
         for (int i = 0; i < 6; i++) N[4 * i + 3] = std::numeric_limits<float>::quiet_NaN();
         math::BendArgs b = a;
         b.particles = N;
-        CHECK(!math::bend_apply(b));
+        CHECK(math::bend_apply(b));   // (carried natively, as Arm carries it)
+        float N2[24];
+        std::memcpy(N2, N, sizeof N2);
+        for (int i = 0; i < 24; i++) N[i] = Q[i];
+        for (int i = 0; i < 6; i++) N[4 * i + 3] = std::numeric_limits<float>::quiet_NaN();
         b.slow = &host;
-        CHECK(math::bend_apply(b));
+        CHECK(math::bend_apply(b) && std::memcmp(N, N2, sizeof N) == 0);
         math::bend_apply(a);
         for (int i = 0; i < 6; i++) CHECK(std::memcmp(N + 4 * i, P + 4 * i, 12) == 0 && N[4 * i + 3] != N[4 * i + 3]);
         std::memcpy(P, Q, sizeof P);
@@ -1199,6 +1203,56 @@ void cloth_link() {
     CHECK(hl_math_cloth_link(5, P, data, cons, 0.7f, nullptr) == 0 && std::memcmp(P, Q, sizeof P) == 0);
 }
 
+void cloth_box() {
+    // five particles: weights 0 / non-zero, words 0 / set / sign bit; a quiet NaN in some fourth lanes
+    float P[20], Q[20];
+    uint8_t data[80] = {};
+    const uint32_t words[5] = {0, 0, 1, 0x80000000u, 0x80000001u};
+    const float wt[5] = {0, 2, 0, 0, 1};
+    for (int i = 0; i < 5; i++) {
+        for (int l = 0; l < 4; l++) {
+            P[4 * i + l] = 0.5f * i - 0.25f * l + 0.125f;
+            Q[4 * i + l] = P[4 * i + l] - 0.1f * (l + 1) + 0.03f * i;
+        }
+        std::memcpy(data + 16 * i + 4, &wt[i], 4);
+    }
+    math::ClothBoxArgs a;
+    a.count = 5, a.p = P, a.q = Q, a.words = words, a.data = data, a.r = 0.25f;
+    for (int l = 0; l < 4; l++) a.big[l] = 1e30f;
+    float out[6][4];
+    CHECK(math::cloth_box(a, out));
+    float want[6][4];
+    for (int l = 0; l < 4; l++) {
+        float b[6] = {1e30f, -1e30f, 1e30f, -1e30f, 1e30f, -1e30f};
+        for (int i = 0; i < 5; i++) {
+            const float pp = P[4 * i + l], qq = Q[4 * i + l];
+            if (words[i] || wt[i] != 0) {
+                const float h = qq + (pp - qq) * 0.5f, t = qq + (pp - qq) * 1.5f;
+                b[2] = std::fmin(std::fmin(b[2], h), t), b[3] = std::fmax(std::fmax(b[3], h), t);
+                if (words[i] >> 31) b[4] = std::fmin(std::fmin(b[4], h), t), b[5] = std::fmax(std::fmax(b[5], h), t);
+            }
+            b[0] = std::fmin(b[0], pp), b[1] = std::fmax(b[1], pp);
+        }
+        want[0][l] = b[0], want[1][l] = b[1], want[2][l] = b[2] - 0.25f, want[3][l] = b[3] + 0.25f;
+        want[4][l] = b[4] - 0.25f, want[5][l] = b[5] + 0.25f;
+    }
+    CHECK(std::memcmp(out, want, sizeof want) == 0);
+    // a quiet NaN in the fourth lane of particle 1: the fast path carries it (Arm's FMIN / FMAX return it), the other
+    // lanes are unchanged
+    P[7] = std::numeric_limits<float>::quiet_NaN();
+    float nan_out[6][4];
+    CHECK(math::cloth_box(a, nan_out));
+    for (int k = 0; k < 6; k++)
+        CHECK(std::memcmp(nan_out[k], out[k], 12) == 0 && (k < 4 ? nan_out[k][3] != nan_out[k][3] : nan_out[k][3] == out[k][3]));
+    // an infinity is outside the rules: without an exact host, declined
+    P[0] = std::numeric_limits<float>::infinity();
+    CHECK(!math::cloth_box(a, nan_out));
+    // the NaN rule itself: the first signalling NaN quieted, else the first quiet NaN
+    CHECK(math::bits(math::arm_nan(math::f32(0x7fc00001u), math::f32(0x7f800002u))) == 0x7fc00002u);
+    CHECK(math::bits(math::arm_nan(math::f32(0xffc00001u), math::f32(0x7fc00002u))) == 0xffc00001u);
+    CHECK(math::bits(math::arm_nan(1.0f, math::f32(0x7f800003u))) == 0x7fc00003u);
+}
+
 }   // namespace
 
 int main() {
@@ -1224,6 +1278,7 @@ int main() {
     motion_stages();
     cloth_bend();
     cloth_link();
+    cloth_box();
     std::puts("math: ok");
     return 0;
 }

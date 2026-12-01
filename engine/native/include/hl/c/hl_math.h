@@ -113,6 +113,11 @@ int hl_math_relative_transform(const void *a, const void *b, void *out);
    Guard's rules (with ex such a pass is made again with the translation's exact operations). */
 int hl_math_cloth_bend(int32_t count, void *particles, const void *data, const void *constraints, const void *threshold,
                        const void *k, const void *global, const hl_math_exact *ex);
+/* 0x81b38800's loop, a cloth's three particle boxes (hl/math/Cloth.h): out = the 96 bytes the function stores at its
+   object's +0x60, +0x70, +0x80, +0x90, +0xb0, +0xc0 (A min, A max, B min, B max, C min, C max). Returns 1 (0 only without ex
+   and a value outside the rules). Nothing else is written. */
+int hl_math_cloth_box(int32_t count, const void *p, const void *q, const void *words, const void *data, const void *big,
+                      float r, const hl_math_exact *ex, void *out);
 /* 0x81c86720's loop, one pass of a cloth's link constraints (hl/math/Cloth.h), k the stiffness; returns as above */
 int hl_math_cloth_link(int32_t count, void *particles, const void *data, const void *constraints, float k,
                        const hl_math_exact *ex);

@@ -51,7 +51,7 @@ thread_local std::vector<Undo> undo_log;
 // operations (when the caller gave them; else false)
 template <class F> bool run_pass(float* P, const ExactHost* slow, F&& pass) {
     undo_log.clear();
-    Fast g;
+    FastNaN g;   // (the cloths' particles keep a quiet NaN in their fourth lane: carried as Arm carries it)
     if (pass(g)) return true;
     for (size_t i = undo_log.size(); i-- > 0;) std::memcpy(P + 4 * (size_t)undo_log[i].index, undo_log[i].before.v, 16);
     if (!slow) return false;
@@ -191,6 +191,55 @@ template <class G> bool link_pass(G& g, const LinkArgs& a) {
 }
 
 }   // namespace
+
+namespace {
+template <class G> bool box_pass(G& g, const ClothBoxArgs& a, float out[6][4]) {
+    float b[6][4];   // A min, A max, B min, B max, C min, C max
+    for (int l = 0; l < 4; l++) {
+        const float big = g.in(a.big[l]), neg = f32(bits(big) ^ 0x80000000u);
+        for (int k = 0; k < 6; k += 2) b[k][l] = big, b[k + 1][l] = neg;
+    }
+    for (int32_t i = 0; i < a.count && g.ok; i++) {
+        const float* p = a.p + 4 * (size_t)i;
+        const uint32_t w = a.words[i];
+        if (w != 0 || !g.eqz(field(a.data, 16 * (size_t)i + 4))) {
+            const float* q = a.q + 4 * (size_t)i;
+            for (int l = 0; l < 4; l++) {
+                const float qq = g.in(q[l]), d = g.sub(g.in(p[l]), qq);
+                const float h = g.add(qq, g.mul(d, 0.5f)), t = g.add(qq, g.mul(d, 1.5f));
+                b[2][l] = g.min(g.min(b[2][l], h), t);
+                b[3][l] = g.max(g.max(b[3][l], h), t);
+                if (w & 0x80000000u) {
+                    b[4][l] = g.min(g.min(b[4][l], h), t);
+                    b[5][l] = g.max(g.max(b[5][l], h), t);
+                }
+            }
+        }
+        for (int l = 0; l < 4; l++) {
+            const float pp = g.in(p[l]);
+            b[0][l] = g.min(b[0][l], pp);
+            b[1][l] = g.max(b[1][l], pp);
+        }
+    }
+    const float r = g.in(a.r);
+    for (int l = 0; l < 4; l++) {
+        b[3][l] = g.add(b[3][l], r);
+        b[2][l] = g.sub(b[2][l], r);
+        b[5][l] = g.add(b[5][l], r);
+        b[4][l] = g.sub(b[4][l], r);
+    }
+    if (g.ok) std::memcpy(out, b, sizeof b);
+    return g.ok;
+}
+}   // namespace
+
+bool cloth_box(const ClothBoxArgs& a, float out[6][4]) {
+    FastNaN g;
+    if (box_pass(g, a, out)) return true;
+    if (!a.slow) return false;
+    Slow s{a.slow};
+    return box_pass(s, a, out);
+}
 
 bool bend_apply(const BendArgs& a) {
     return run_pass(a.particles, a.slow, [&](auto& g) { return bend_pass(g, a); });
