@@ -12689,9 +12689,21 @@ bool prog_writes_images(const Program& p) {
 // (the programs known ready and writing no image: a dispatch of one marks nothing, so its lookup in the dry pass is not needed)
 TLS_OBJECT(dry_no_images, std::unordered_map<uint64_t, bool>)
 std::atomic<int64_t> st_skip_calls{0}, st_skip_hits{0}, st_skip_check{0}, st_skip_wrong{0};
+// (WP3 step 10) a dispatch's program lookup in the dry pass by what it found: 0 ready and writing no image, 1 ready and writing one, 2 not ready or failed or
+// none; the time of the first call and of a second call at once after it (every fourth dispatch), and a cache of every ready program by its bound
+// program object, checked against the lookup
+std::atomic<int64_t> st_pc_n[3], st_pc_ns[3], st_pc_n2[3], st_pc_ns2[3], st_pc_checked{0}, st_pc_wrong{0}, st_pc_hits{0};
+TLS_OBJECT(dry_prog_cache, std::unordered_map<uint64_t, const Program*>)
 using mark_clock = std::chrono::steady_clock;
 int64_t mark_ns(mark_clock::time_point a, mark_clock::time_point b) { return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count(); }
 }  // namespace
+bool drawcap_progcache_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRY_PROGRAM_CACHE");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
 bool drawcap_markskip_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_DRY_MARK_SKIP");
@@ -12725,11 +12737,18 @@ std::string drawcap_markset_report() {
 }
 /// (the kept answer 'a dispatch's program writes no image', checked against the lookup in the compare mode; its own log line)
 std::string drawcap_markskip_report() {
-    char b[400];
-    snprintf(b, sizeof b, "the kept answer 'a dispatch's program writes no image': %lld dispatches, %lld answered by it, %lld of those checked against the lookup, %lld WRONG; "
+    char b[1200];
+    snprintf(b, sizeof b, "dispatch lookups in the dry pass by what they found (ready without an image / ready with one / not ready): calls %lld %lld %lld, us each %.1f %.1f %.1f, "
+             "asked again at once %.1f %.1f %.1f; a cache of every ready program by its bound object: %lld checked, %lld WRONG; the kept answer 'a dispatch's program writes no image': %lld dispatches, %lld answered by it, %lld of those checked against the lookup, %lld WRONG; "
              "draws' kept program answers: %lld hits (%lld without the lock), %lld checked against program_for, %lld WRONG",
+             (long long)st_pc_n[0].load(), (long long)st_pc_n[1].load(), (long long)st_pc_n[2].load(),
+             st_pc_ns[0].load() / 1e3 / std::max<int64_t>(1, st_pc_n[0].load()), st_pc_ns[1].load() / 1e3 / std::max<int64_t>(1, st_pc_n[1].load()),
+             st_pc_ns[2].load() / 1e3 / std::max<int64_t>(1, st_pc_n[2].load()),
+             st_pc_ns2[0].load() / 1e3 / std::max<int64_t>(1, st_pc_n2[0].load()), st_pc_ns2[1].load() / 1e3 / std::max<int64_t>(1, st_pc_n2[1].load()),
+             st_pc_ns2[2].load() / 1e3 / std::max<int64_t>(1, st_pc_n2[2].load()), (long long)st_pc_checked.load(), (long long)st_pc_wrong.load(),
              (long long)mark_stats.sets[1].load(), (long long)st_skip_hits.load(), (long long)st_skip_check.load(), (long long)st_skip_wrong.load(),
              (long long)st_front_hits.load(), (long long)st_front_lockfree.load(), (long long)st_front_checked.load(), (long long)st_front_wrong.load());
+    snprintf(b + strlen(b), sizeof b - strlen(b), "; dry-pass program cache (RX_VK_DRY_PROGRAM_CACHE): %lld lookups skipped", (long long)st_pc_hits.load());
     return b;
 }
 /// dry_mark_written below, with the marked state of each texture taken, and the sets' repeats counted (every call and every mark as before)
@@ -12772,6 +12791,28 @@ void dry_mark_written_cmp(NvnState& s, bool compute, bool first) {
     const Program* p = program_for(s, ProgramKind::Compute, types);
     const auto t1 = mark_clock::now();
     mark_stats.ns_prog += mark_ns(t0, t1);
+    {
+        const bool ready = p && p->ready.load(std::memory_order_acquire) && !p->failed;
+        const int cat = !ready ? 2 : prog_writes_images(*p) ? 1 : 0;
+        st_pc_n[cat]++, st_pc_ns[cat] += mark_ns(t0, t1);
+        static thread_local uint32_t every = 0;
+        if ((++every & 3) == 0) {   // (the same state asked again at once: what a second lookup costs)
+            const auto a = mark_clock::now();
+            (void)program_for(s, ProgramKind::Compute, types);
+            st_pc_n2[cat]++, st_pc_ns2[cat] += mark_ns(a, mark_clock::now());
+        }
+        if (ready) {
+            auto& cache = dry_prog_cache();
+            const auto it = cache.find(pkey);
+            if (it != cache.end()) {
+                st_pc_checked++;
+                if (it->second != p) st_pc_wrong++, it->second = p;
+            } else {
+                if (cache.size() > 4096) cache.clear();
+                cache[pkey] = p;
+            }
+        }
+    }
     if (!p || !p->ready.load(std::memory_order_acquire) || p->failed) return;
     {
         const bool writes = prog_writes_images(*p);
@@ -12841,15 +12882,29 @@ void dry_mark_written(NvnState& s, bool compute, bool first) {
     // (WP3 step 7, RX_VK_DRY_MARK_SKIP=1, off by default) a program found ready that writes no image: a dispatch of it marks nothing, and
     // the same bound program object (its serial and code) is not looked up again here; every other dispatch is looked up and marked as before
     static const bool skip_on = drawcap_markskip_on();
+    // (WP3 step 10, RX_VK_DRY_PROGRAM_CACHE=1, off by default) the program found for a bound program object stays the program for it (compare mode: 0 wrong):
+    // a dispatch of one found ready is not looked up again here (the lookup is 27 to 40 us the first time after the state moved, 0.1 us the second)
+    static const bool pc_on = drawcap_progcache_on();
     uint64_t pkey = 0;
+    if (skip_on || pc_on) pkey = dry_prog_key(s.prog);
     if (skip_on) {
-        pkey = dry_prog_key(s.prog);
         if (dry_no_images().count(pkey)) {
             st_skip_hits++;
             return;
         }
     }
-    const Program* p = program_for(s, ProgramKind::Compute, types);
+    const Program* p = nullptr;
+    if (pc_on) {
+        const auto it = dry_prog_cache().find(pkey);
+        if (it != dry_prog_cache().end()) p = it->second, st_pc_hits++;
+    }
+    if (!p) {
+        p = program_for(s, ProgramKind::Compute, types);
+        if (pc_on && p && p->ready.load(std::memory_order_acquire) && !p->failed) {
+            if (dry_prog_cache().size() > 4096) dry_prog_cache().clear();
+            dry_prog_cache()[pkey] = p;
+        }
+    }
     if (!p || !p->ready.load(std::memory_order_acquire) || p->failed) return;
     if (skip_on && !prog_writes_images(*p)) {
         if (dry_no_images().size() > 4096) dry_no_images().clear();
