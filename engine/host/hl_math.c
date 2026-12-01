@@ -27,6 +27,9 @@
                          HL_ANSWER
      bonedeform 0x81ce6500 Havok Cloth's mesh bone deform (a frame from each listed triangle of particles; the phive timer
                          around it called as the guest does), reached through a pointer: HL_ANSWER (run_bone)
+     collide 0x81b5a3c0  Havok Cloth's collide and solve, its mode 0 calls (the candidate scan, the arrays, its call of
+                         0x81b8c000 and the frees: no arithmetic but compares), called directly: HL_GATE (run_collide);
+                         the check compares what the call hands 0x81b8c000 (build ph3b, the four scenes: no mismatch)
      relxf   0x817036a0  the placement of one precise transform relative to another (narrow phase), called directly:
                          HL_GATE; its answer is 80 bytes
      sil     0x8182dc20  subIntegrateLastStep (u3's caller), called directly: HL_GATE; the whole function for the solver
@@ -53,6 +56,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <emmintrin.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -166,8 +170,8 @@ static int relxf_inputs(const Ctx *c, Span *s) {
     return 2;
 }
 
-extern volatile int hl_gate_on_81c7bd00, hl_gate_on_81b38800, hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0;
-enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, STRETCH, BONEDEFORM, UNITS };
+extern volatile int hl_gate_on_81c7bd00, hl_gate_on_81b38800, hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0, hl_gate_on_81b5a3c0, hl_gate_on_81b8c000;
+enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, STRETCH, BONEDEFORM, COLLIDE, UNITS };
 /* validated: HL_MATH_CHECK=1 over full runs of kokiri-idle, castle-move and hyrule-walk (PC 3050, 2026-11-13) compared
    0.95 M (u2), 27 M (affine), 2.0 M (u1), 1.9 M (sphere) calls with no mismatch (physics-loops.md section 8); u3 over
    the three scenes on the main PC (2026-11-14): 1.01 M calls compared, no mismatch; sil (the whole function, replayed)
@@ -209,12 +213,15 @@ static Unit units[UNITS] = {
     [STRETCH] = {.name = "stretch", .guest = 0x81c88940ULL, .validated = 1},
     /* (Havok Cloth's mesh bone deform, reached through a pointer: run_bone) */
     [BONEDEFORM] = {.name = "bonedeform", .guest = 0x81ce6500ULL, .validated = 0},
+    /* (Havok Cloth's collide and solve, its mode 0 calls: run_collide, the whole function as sil's) */
+    [COLLIDE] = {.name = "collide", .guest = 0x81b5a3c0ULL, .validated = 1, .gate = &hl_gate_on_81b5a3c0},
 };
 
 /* ---- switches ---- */
 static int mode = HL_MATH_DEFAULT, check = 0, log_on = 0;
 static int probe_cloth;
 static void probe_report(void);
+static void gates_extra(void);
 static _Thread_local int bypass;   /* the check is running the translated function on this thread: its gate says 0 */
 /* ---- HL_MATH_TIME=1: what a unit's call costs, native or translated (a measurement, off by default) ----
    Every unit's gate (or answer) is up; a call is timed whole (time stamp counter) from the gate's entry to its return: a
@@ -223,7 +230,9 @@ static _Thread_local int bypass;   /* the check is running the translated functi
    units native and one with HL_MATH_UNITS naming none of them give the two sides on the same calls. */
 static int time_on;
 static volatile LONG64 t_calls[UNITS][2], t_ticks[UNITS][2];
+static void col_time_report(void);
 static void time_report(void) {
+    col_time_report();
     for (int i = 0; i < UNITS; i++) {
         if (!t_calls[i][0] && !t_calls[i][1]) continue;
         hos_log("hl math time: %s: native %lld calls, %.0f ticks a call; translated %lld calls, %.0f ticks a call",
@@ -279,8 +288,6 @@ __attribute__((constructor)) static void hl_math_switches(void) {
     {
         const char *pr = getenv("HL_MATH_PROBE_CLOTH");   /* (1: count what 0x81b5a3c0 is called with: run_probe_cloth) */
         probe_cloth = pr && atoi(pr) == 1;
-        extern volatile int hl_gate_on_81b5a3c0, hl_gate_on_81b8c000;
-        hl_gate_on_81b5a3c0 = hl_gate_on_81b8c000 = probe_cloth;
         if (probe_cloth) atexit(probe_report);
     }
     {
@@ -295,6 +302,7 @@ __attribute__((constructor)) static void hl_math_switches(void) {
         u->fpcr_and = -1;
         if (u->gate) *u->gate = u->native_on || u->check_on || time_on;
     }
+    gates_extra();
 }
 
 static volatile LONG started;   /* 0: not yet, 1: done, 2: being done */
@@ -314,6 +322,7 @@ static void start(void) {
         if (u->gate) *u->gate = u->native_on || u->check_on || (time_on && u->translated);
         n += snprintf(line + n, sizeof line - n, " %s %s;", u->name, u->check_on ? "checked" : u->native_on ? "native" : "off");
     }
+    gates_extra();
     if (!supported) snprintf(line + n, sizeof line - n, " (not the build the native engine's addresses are of)");
     else snprintf(line + n, sizeof line - n, " (HL_MATH=%d%s%s)", mode, chosen ? ", units " : "", chosen ? chosen : "");
     hos_log("%s", line);
@@ -1765,6 +1774,435 @@ static void bone_answer(Ctx *A64_NOESC c) {
 }
 HL_ANSWER(0x81ce6500ULL, bone_answer, bone_on, "a cloth's mesh bone deform: frames from triangles of particles")
 
+/* ---- collide: 0x81b5a3c0, Havok Cloth's collide and solve, mode 0 (physics-loops.md 14.4, 16.4) ----
+   Mode 0 with every flag clear (75 to 86 % of the calls) runs no per-shape loop: the candidate box of the collidable
+   set (0x81b507e0), the set's key and its byte in the simulation's map (0x81b37f00, 0x816d8540), the particles inside
+   the box whose word holds the set's bit (an index list on the thread's stack allocator), two float arrays filled from
+   the candidates' data, one call of 0x81b8c000 with the three arrays, then the three arrays freed. The driver does the
+   same from a frame laid out as the guest's (0x370 bytes below the caller's stack pointer, x29 0x60 below it), its
+   callees called as the guest calls them with the guest's return addresses; the scan, the copies and the allocator's
+   fast paths are native. Declined before anything: another caller, mode not 0 or a flag set, an FPCR with a bit but
+   FZ, no Havok context on the thread yet, no stack allocator, a particle count outside 0 .. 65535.
+   The check runs the driver up to the call of 0x81b8c000 (its arguments, the three arrays and the frame captured
+   instead of the call), puts the allocator and the registers back, runs the translation for real with a capture at
+   its own call of 0x81b8c000 (the gate of 0x81b8c000), and compares the two captures. */
+#define COL_RETURN 0x81b57eb0ULL     /* (the single caller 0x81b57a80's return address) */
+#define COL_FRAME 0x370u             /* (0x70 of saved registers, then 0x300) */
+#define COL_SOLVE_RET 0x81b5cbf8ULL  /* (the return address of its call of 0x81b8c000 in mode 0) */
+#define COL_HEAP_TABLE 0x84ca78c0ULL /* (a pointer to the heap's function table: +0 allocate, +8 free) */
+#define COL_FREE_OBJ 0x84cf1458ULL   /* (the heap object two arrays go back to when 0x81b8c000 grew them) */
+typedef struct {
+    int seen;
+    uint64_t x[6], v0[2], sp, fp, lr, fpsr;
+    uint8_t frame[0x300], rec[3][16];
+    uint8_t *arr;
+    size_t cap, len;
+} ColCap;
+static _Thread_local ColCap *col_want;   /* (the check: capture the translation's call of 0x81b8c000) */
+static _Thread_local int col_bypass;     /* (the translation of 0x81b5a3c0 runs under its own gate) */
+static _Thread_local int64_t col_nested; /* (HL_MATH_TIME: ticks spent in 0x81b8c000) */
+static void col_capture(ColCap *k, const Ctx *c, int records) {
+    k->seen = 1;
+    memcpy(k->x, c->x, sizeof k->x);
+    memcpy(k->v0, c->vreg[0], 16);
+    k->sp = c->x[31], k->fp = c->x[29], k->lr = c->x[30], k->fpsr = c->fpsr;
+    memcpy(k->frame, GP(k->sp), sizeof k->frame);
+    k->len = 0;
+    for (int r = 0; r < 3 && records; r++) {
+        const uint64_t at = c->x[1 + r];
+        memcpy(k->rec[r], GP(at), 16);
+        const int32_t n = (int32_t)G32(at + 8);
+        const size_t bytes = n > 0 && n <= 65536 ? (size_t)n * (r ? 4 : 2) : 0;
+        if (k->len + bytes > k->cap) {
+            k->cap = (k->len + bytes) * 2 + 1024;
+            k->arr = (uint8_t *)realloc(k->arr, k->cap);
+        }
+        if (bytes) memcpy(k->arr + k->len, GP(G64(at)), bytes);
+        k->len += bytes;
+    }
+}
+static uint64_t al64(uint64_t n) { return (n + 0x3f) & ~0x3fULL; }
+/* an array as the guest takes it: from the stack allocator X (its fast path inline, 0x80ab8e00 when it is full; the
+   aligned size kept at aslot) or, X == 0, from the heap's table (the raw size already at hslot). dry (the check):
+   nothing but the fast path, else 0 is returned and *fail set */
+static uint64_t col_alloc(Sil *s, uint64_t X, uint64_t raw, uint64_t aslot, uint64_t aret, uint64_t hslot, uint64_t hret,
+                          int dry, int *fail) {
+    Ctx *c = s->c;
+    if (X) {
+        const uint64_t n = al64(raw);
+        put64(aslot, n);
+        if (n <= G64(X + 0x28)) {
+            const uint64_t top = G64(X + 0x38);
+            if (G64(X + 0x40) >= top + n) {
+                put64(X + 0x38, top + n);
+                HOS_WRITTEN(GP(X + 0x38), 8);
+                return top;
+            }
+        }
+        if (dry) { *fail = 1; return 0; }
+        c->x[0] = X;
+        c->x[1] = aslot;
+        return sil_call(s, 0x80ab8e00ULL, aret);
+    }
+    if (dry) { *fail = 1; return 0; }
+    c->x[0] = 1;
+    c->x[1] = hslot;
+    c->x[2] = 0x40;
+    return sil_call(s, G64(G64(COL_HEAP_TABLE)), hret);
+}
+/* its free, as the guest makes it: the allocator's top given back (0x816ae060 when the block is the allocator's
+   current one), 0x816ae208 when it is not the top, the heap's table when X == 0 */
+static void col_free(Sil *s, uint64_t X, uint64_t p, uint64_t raw, uint64_t ret_free, uint64_t ret_pop, uint64_t ret_heap) {
+    Ctx *c = s->c;
+    if (X) {
+        const uint64_t n = al64(raw);
+        if (n <= G64(X + 0x28) && G64(X + 0x38) == n + p) {
+            const uint64_t m = G64(X + 0x48);
+            put64(X + 0x38, p);
+            HOS_WRITTEN(GP(X + 0x38), 8);
+            if (m == p) {
+                c->x[0] = X;
+                c->x[2] = n;
+                sil_call(s, 0x816ae060ULL, ret_pop);
+            }
+            return;
+        }
+        c->x[0] = X;
+        c->x[1] = p;
+        c->x[2] = n;
+        sil_call(s, 0x816ae208ULL, ret_free);
+        return;
+    }
+    c->x[0] = 1;
+    c->x[1] = p;
+    c->x[2] = raw;
+    sil_call(s, G64(G64(COL_HEAP_TABLE) + 8), ret_heap);
+}
+/* an array 0x81b8c000 grew (its capacity word's bit 31 cleared) goes back to a heap object's virtual free */
+static void col_vfree(Sil *s, uint64_t obj, uint64_t p, uint32_t capw, int shift, uint64_t ret) {
+    if (!p || (capw & 0x80000000u)) return;
+    s->c->x[1] = p;
+    s->c->x[2] = (uint64_t)capw << shift;
+    sil_vcall(s, obj, 0x20, ret);
+}
+static uint64_t col_allocator(uint64_t ctx) {
+    const uint64_t X = G64(G64(ctx + 0x3d0) + 0x10);
+    return G64(X + 8) ? 0 : X;
+}
+/* Arm's FCMGE of four lanes under the thread's FZ, with the flags the translation raises (IDC for a flushed subnormal,
+   IOC for a NaN); the mask of lanes where a >= b */
+static int col_ge(__m128i a, __m128i b, int fz, uint64_t *fpsr) {
+    const __m128i abs = _mm_set1_epi32(0x7fffffff), expo = _mm_set1_epi32(0x7f800000), z = _mm_setzero_si128();
+    const __m128i aa = _mm_and_si128(a, abs), ab = _mm_and_si128(b, abs);
+    const __m128i nan = _mm_or_si128(_mm_cmpgt_epi32(aa, expo), _mm_cmpgt_epi32(ab, expo));
+    if (_mm_movemask_epi8(nan)) *fpsr |= 1;
+    if (fz) {
+        const __m128i sa = _mm_and_si128(_mm_cmpeq_epi32(_mm_and_si128(a, expo), z), _mm_cmpgt_epi32(aa, z));
+        const __m128i sb = _mm_and_si128(_mm_cmpeq_epi32(_mm_and_si128(b, expo), z), _mm_cmpgt_epi32(ab, z));
+        if (_mm_movemask_epi8(_mm_or_si128(sa, sb))) {
+            *fpsr |= 128;
+            a = _mm_andnot_si128(_mm_and_si128(sa, abs), a);   /* (the sign kept: a signed zero) */
+            b = _mm_andnot_si128(_mm_and_si128(sb, abs), b);
+        }
+    }
+    return _mm_movemask_ps(_mm_cmpge_ps(_mm_castsi128_ps(a), _mm_castsi128_ps(b)));
+}
+/* the whole mode 0 call. mine (the check): the driver stops where it would call 0x81b8c000 (or would free, with no
+   candidate), captures, and returns; 0 when the check cannot replay the call (an allocation off the fast path) */
+static int col_native(Ctx *c, ColCap *mine) {
+    const uint64_t sp0 = c->x[31], fp0 = c->x[29], lr0 = c->x[30];
+    Sil s = {.c = c, .sp = sp0 - COL_FRAME, .fp = sp0 - 0x60};
+    const uint64_t sp = s.sp, fp = s.fp, sim = c->x[2];
+    const int32_t idx = (int32_t)c->x[0];
+    const uint64_t factor[2] = {c->vreg[0][0] & 0xffffffffull, 0};
+    const uint64_t data = G64(sim + 0x18), sets = G64(sim + 0x200);
+    const int32_t count = (int32_t)G32(data + 0x48);
+    const uint64_t set = sets + (uint64_t)((int64_t)idx * 176);
+    int fail = 0;
+    uint32_t n = 0;
+    uint64_t list = 0, bytes = 0, fb = 0, fc = 0;
+    put64(sp + 0x30, sets);
+    put64(sp + 0x20, set + 0x98);
+    put64(sp + 0x10, set);
+    put64(sp + 0x18, set + 0x20);
+    {
+        const uint32_t r = G32(data + 0xe0);
+        put32(sp + 0xd0, r);
+        put32(sp + 0xd4, r);
+    }
+    /* the candidate box */
+    c->x[0] = sp + 0x90;
+    c->x[1] = G64(set + 0x98);
+    c->x[2] = sp + 0xd0;
+    c->x[3] = set + 0x20;
+    sil_call(&s, 0x81b507e0ULL, 0x81b5a448ULL);
+    /* the set's key, and its byte in the simulation's map */
+    c->x[0] = sim;
+    c->x[1] = (uint32_t)idx;
+    const uint64_t key = sil_call(&s, 0x81b37f00ULL, 0x81b5a454ULL);
+    uint32_t byte = 0;
+    {
+        const int32_t nk = (int32_t)G32(sim + 0x1c0);
+        if (nk >= 1) {
+            const uint64_t keys = G64(sim + 0x1b8);
+            uint64_t i = 0;
+            while (G64(keys + 8 * i) != key && ++i != (uint64_t)(uint32_t)nk) {}
+            if (i != (uint64_t)(uint32_t)nk && !(i & 0x80000000u)) {
+                put64(sp + 0xd0, key);
+                put64(fp - 0x40, 0);
+                c->x[0] = sim + 0x1a8;
+                c->x[1] = sp + 0xd0;
+                c->x[2] = fp - 0x40;
+                byte = *(const uint8_t *)GP(sil_call(&s, 0x816d8540ULL, 0x81b5a4a4ULL));
+            }
+        }
+    }
+    put32(sp + 0x3c, byte);
+    put32(sp + 0x70, 0);
+    const uint32_t mask = 1u << ((idx < 30 ? idx : 30) & 31);
+    const uint64_t slot = c->tpidr_el0 + 0x20;
+    put64(fp - 8, slot);
+    const uint64_t ctx = G64(slot);
+    /* the index list */
+    const uint64_t A = col_allocator(ctx);
+    put64(sp + 0x28, (uint64_t)(int64_t)idx);
+    put64(sp + 0x88, (uint64_t)(int64_t)count * 2);
+    put64(fp - 0x40, (uint64_t)(int64_t)count * 2);
+    put64(sp + 0x78, A);
+    list = col_alloc(&s, A, (uint64_t)(int64_t)count * 2, sp + 0xd0, 0x81b5a558ULL, fp - 0x40, 0x81b5a58cULL, mine != NULL,
+                     &fail);
+    if (fail) goto undo;
+    put64(sp + 0x68, list);
+    put64(sp + 0x80, list);
+    put32(sp + 0x74, (uint32_t)count | 0x80000000u);
+    /* the scan: the particles inside the box (lanes 0 to 2) whose word holds the set's bit */
+    {
+        const __m128i lo = _mm_loadu_si128((const __m128i *)GP(sp + 0x90)), hi = _mm_loadu_si128((const __m128i *)GP(sp + 0xa0));
+        const uint8_t *P = (const uint8_t *)GP(G64(sim + 0x20));
+        const uint32_t *W = (const uint32_t *)GP(G64(data + 0xe8));
+        uint16_t *L = (uint16_t *)GP(list);
+        const int fz = (c->fpcr & FPCR_FZ) != 0;
+        uint64_t fpsr = c->fpsr;
+        for (int32_t i = 0; i < count; i++) {
+            const __m128i p = _mm_loadu_si128((const __m128i *)(P + 16 * (size_t)i));
+            const int in = col_ge(p, lo, fz, &fpsr) & col_ge(hi, p, fz, &fpsr);
+            if ((in & 7) == 7 && (W[i] & mask)) L[n++] = (uint16_t)i;
+        }
+        c->fpsr = fpsr;
+        if (n) HOS_WRITTEN(L, 2 * (size_t)n);
+    }
+    put32(sp + 0x70, n);
+    if (n) {
+        bytes = (uint64_t)(int64_t)(int32_t)n * 4;
+        put32(sp + 0xd8, 0);
+        const uint64_t B = col_allocator(ctx);
+        put64(sp + 0xe0, B);
+        put64(sp + 0xf0, bytes);
+        put64(sp + 0x40, bytes);
+        fb = col_alloc(&s, B, bytes, fp - 0x40, 0x81b5ab34ULL, sp + 0x40, 0x81b5ca7cULL, mine != NULL, &fail);
+        if (fail) goto undo;
+        put64(sp + 0xd0, fb);
+        put64(sp + 0xe8, fb);
+        put32(sp + 0xdc, n | 0x80000000u);
+        const uint64_t C = col_allocator(ctx);
+        put64(fp - 0x30, C);
+        put64(fp - 0x20, bytes);
+        put64(sp + 0xc0, bytes);
+        fc = col_alloc(&s, C, bytes, sp + 0x40, 0x81b5cae8ULL, sp + 0xc0, 0x81b5cb7cULL, mine != NULL, &fail);
+        if (fail) goto undo;
+        put64(fp - 0x40, fc);
+        put64(fp - 0x28, fc);
+        put32(sp + 0xd8, n);
+        put32(fp - 0x38, n);
+        put32(fp - 0x34, n | 0x80000000u);
+        const uint8_t *D = (const uint8_t *)GP(G64(data + 0x40));
+        const uint16_t *L = (const uint16_t *)GP(list);
+        uint32_t *FB = (uint32_t *)GP(fb), *FC = (uint32_t *)GP(fc);
+        for (uint32_t j = 0; j < n; j++) {
+            const uint8_t *e = D + 16 * (size_t)L[j];
+            memcpy(FB + j, e + 8, 4);
+            memcpy(FC + j, e + 12, 4);
+        }
+        HOS_WRITTEN(FB, 4 * (size_t)n);
+        HOS_WRITTEN(FC, 4 * (size_t)n);
+        c->x[0] = set;
+        c->x[1] = sp + 0x68;
+        c->x[2] = sp + 0xd0;
+        c->x[3] = fp - 0x40;
+        c->x[4] = sim;
+        c->x[5] = byte;
+        memcpy(c->vreg[0], factor, 16);
+        if (mine) {
+            c->x[31] = sp, c->x[29] = fp, c->x[30] = COL_SOLVE_RET;
+            col_capture(mine, c, 1);
+            goto undo;
+        }
+        sil_call(&s, 0x81b8c000ULL, COL_SOLVE_RET);
+        put32(fp - 0x38, 0);
+        /* the frees, the last array first */
+        col_free(&s, G64(fp - 0x30), fc, G64(fp - 0x20), 0x81b5cc38ULL, 0x81b5cdc0ULL, 0x81b5cc54ULL);
+        col_vfree(&s, COL_FREE_OBJ, fc, G32(fp - 0x34), 2, 0x81b5cc84ULL);
+        col_free(&s, G64(sp + 0xe0), G64(sp + 0xe8), G64(sp + 0xf0), 0x81b5ccbcULL, 0x81b5cdd8ULL, 0x81b5ccd4ULL);
+        col_vfree(&s, COL_FREE_OBJ, G64(sp + 0xd0), G32(sp + 0xdc), 2, 0x81b5ccf8ULL);
+    } else if (mine) {
+        c->x[31] = sp, c->x[29] = fp, c->x[30] = 0;
+        col_capture(mine, c, 0);
+        mine->seen = 2;   /* (no candidate: no call) */
+        goto undo;
+    }
+    col_free(&s, G64(sp + 0x78), G64(sp + 0x80), G64(sp + 0x88), 0x81b5cd30ULL, 0x81b5cda8ULL, 0x81b5cd48ULL);
+    col_vfree(&s, G64(SIL_ALLOCATOR), G64(sp + 0x68), G32(sp + 0x74), 1, 0x81b5cd70ULL);
+    c->x[31] = sp0;
+    c->x[29] = fp0;
+    c->x[30] = lr0;
+    c->vreg[8][1] = 0;   /* (the guest's epilogue reloads d8: the register's upper half zeroed) */
+    return 1;
+undo:
+    c->x[31] = sp0;
+    c->x[29] = fp0;
+    c->x[30] = lr0;
+    return !fail;
+}
+static int col_declines(Unit *u, Ctx *c) {
+    if (c->x[30] != COL_RETURN || (uint32_t)c->x[5] != 0 || ((c->x[1] | c->x[3] | c->x[4]) & 1)) return 1;
+    if (c->fpcr & ~FPCR_FZ) {
+        InterlockedIncrement64(&u->declined_fpcr);
+        return 1;
+    }
+    const uint64_t ctx = G64(c->tpidr_el0 + 0x20);
+    const int32_t count = (int32_t)G32(G64(c->x[2] + 0x18) + 0x48);
+    if (!ctx || !G64(G64(ctx + 0x3d0) + 0x10) || count < 0 || count > 65535) {
+        InterlockedIncrement64(&u->declined_inputs);
+        return 1;
+    }
+    return 0;
+}
+static void col_mismatch(Unit *u, Ctx *c, const char *what) {
+    InterlockedIncrement64(&u->mismatches);
+    if (InterlockedIncrement(&u->logged) <= LOG_FIRST)
+        hos_log("hl math: collide MISMATCH (%s): set %d, sim %#llx, fpcr %#llx", what, (int)(int32_t)c->x[0],
+                (unsigned long long)c->x[2], (unsigned long long)c->fpcr);
+}
+static volatile LONG64 col_uncompared;
+static void col_check(Unit *u, Ctx *c) {
+    static _Thread_local ColCap mine, theirs;
+    static _Thread_local SilRegs r0;
+    regs_save(&r0, c);
+    const uint64_t X = G64(G64(G64(c->tpidr_el0 + 0x20) + 0x3d0) + 0x10), top = G64(X + 0x38);
+    mine.seen = theirs.seen = 0;
+    const int ok = col_native(c, &mine);
+    put64(X + 0x38, top);
+    regs_load(c, &r0);
+    col_want = &theirs;
+    col_bypass = 1;
+    u->translated(c);
+    col_bypass = 0;
+    col_want = NULL;
+    if (!ok) {
+        InterlockedIncrement64(&col_uncompared);
+        return;
+    }
+    InterlockedIncrement64(&u->compared);
+    if (mine.seen == 2) {   /* (no candidate: the translation must not have called 0x81b8c000 either) */
+        if (theirs.seen) { col_mismatch(u, c, "called with no candidate"); return; }
+        if (mine.fpsr != c->fpsr) InterlockedIncrement64(&u->fpsr_differs);
+        if (memcmp(mine.frame, GP(mine.sp), 0x100)) col_mismatch(u, c, "frame, no candidate");
+        return;
+    }
+    if (!theirs.seen) { col_mismatch(u, c, "no call in the translation"); return; }
+    if (memcmp(mine.x, theirs.x, sizeof mine.x) || memcmp(mine.v0, theirs.v0, 16) || mine.sp != theirs.sp ||
+        mine.fp != theirs.fp || mine.lr != theirs.lr) { col_mismatch(u, c, "arguments"); return; }
+    if (mine.fpsr != theirs.fpsr) InterlockedIncrement64(&u->fpsr_differs);
+    if (memcmp(mine.rec, theirs.rec, sizeof mine.rec)) { col_mismatch(u, c, "records"); return; }
+    if (mine.len != theirs.len || memcmp(mine.arr, theirs.arr, mine.len)) { col_mismatch(u, c, "arrays"); return; }
+    for (int k = 0; k < (int)sizeof mine.frame; k += 8)
+        if (memcmp(mine.frame + k, theirs.frame + k, 8)) {
+            char what[48];
+            snprintf(what, sizeof what, "frame +%#x", k);
+            col_mismatch(u, c, what);
+            break;
+        }
+}
+/* HL_MATH_TIME: per mode, native or translated, the call's ticks whole and without its calls of 0x81b8c000 */
+static volatile LONG64 col_t[2][2][3];   /* [mode 0, other][native, translated][calls, ticks, ticks without 0x81b8c000] */
+static void col_time_report(void) {
+    for (int m = 0; m < 2; m++)
+        for (int k = 0; k < 2; k++)
+            if (col_t[m][k][0])
+                hos_log("hl math time: collide mode %s %s: %lld calls, %.0f ticks a call, %.0f without 0x81b8c000",
+                        m ? "1+" : "0", k ? "translated" : "native", (long long)col_t[m][k][0],
+                        (double)col_t[m][k][1] / col_t[m][k][0], (double)col_t[m][k][2] / col_t[m][k][0]);
+}
+static int col_go(Unit *u, Ctx *c) {
+    if (!u->native_on && !u->check_on) return 0;
+    if (col_declines(u, c)) return 0;
+    if (u->check_on) {
+        col_check(u, c);
+        return 1;
+    }
+    col_native(c, NULL);
+    InterlockedIncrement64(&u->answered);
+    return 1;
+}
+static int run_collide(Ctx *c) {
+    Unit *u = &units[COLLIDE];
+    if (col_bypass) return 0;
+    if (started != 1) start();
+    if (!u->native_on && !u->check_on && !time_on) return 0;
+    if (u->native_on || u->check_on) {
+        InterlockedIncrement64(&u->calls);
+        InterlockedOr(&u->fpcr_or, (LONG)c->fpcr);
+        InterlockedAnd(&u->fpcr_and, (LONG)c->fpcr);
+        if (log_on) {
+            static volatile LONG once;
+            if (!InterlockedExchange(&once, 1)) atexit(report_at_exit);
+            report(0);
+            static volatile LONG64 last;
+            const int64_t now = hos_now_ns(), was = last;
+            if (now - was >= 10000000000LL && InterlockedCompareExchange64(&last, now, was) == was)
+                hos_log("hl math: collide: not compared (an allocation off the fast path) %lld", (long long)col_uncompared);
+        }
+    }
+    if (!time_on) return col_go(u, c);
+    const int m = (uint32_t)c->x[5] != 0;
+    const int64_t n0 = col_nested;
+    const uint64_t t0 = __builtin_ia32_rdtsc();
+    int k = 0;
+    if (!col_go(u, c)) {
+        col_bypass = 1;
+        u->translated(c);
+        col_bypass = 0;
+        k = 1;
+    }
+    const uint64_t t1 = __builtin_ia32_rdtsc();
+    InterlockedIncrement64(&col_t[m][k][0]);
+    InterlockedAdd64(&col_t[m][k][1], (LONG64)(t1 - t0));
+    InterlockedAdd64(&col_t[m][k][2], (LONG64)(t1 - t0) - (col_nested - n0));
+    static volatile LONG64 last;
+    const int64_t now = hos_now_ns(), was = last;
+    if (now - was >= 10000000000LL && InterlockedCompareExchange64(&last, now, was) == was) col_time_report();
+    return 1;
+}
+/* the gate of 0x81b8c000: the check's capture of the translation's call; HL_MATH_TIME: its ticks */
+static _Thread_local int b8_bypass;
+static int run_solve(Ctx *c) {
+    if (b8_bypass) return 0;
+    if (col_want && c->x[30] == COL_SOLVE_RET) {
+        col_capture(col_want, c, 1);
+        col_want = NULL;
+    }
+    if (!time_on) return 0;
+    static A64Fn tr;
+    if (!tr) tr = hl_translated(0x81b8c000ULL);
+    if (!tr) return 0;
+    const uint64_t t0 = __builtin_ia32_rdtsc();
+    b8_bypass = 1;
+    tr(c);
+    b8_bypass = 0;
+    col_nested += (int64_t)(__builtin_ia32_rdtsc() - t0);
+    return 1;
+}
+
 /* ---- HL_MATH_PROBE_CLOTH=1: the loops of 0x81b5a3c0 that run (a measurement, physics-loops.md 14.4) ----
    A lift hook puts a call after the head of each of the function's loops (the outermost back-edge target of each run of
    loops in the image's instructions, in address order): per mode (w5: 0, 1, other), the calls that entered a loop and its
@@ -1870,8 +2308,20 @@ HL_GATE(817d9d80, "fff55648d2f990a0") { return timed(&units[U3], c, run_body); }
 HL_GATE(8182dc20, "34e889a38dac6751") { return timed(&units[SIL], c, run_sil); }
 HL_GATE(817036a0, "b55701fae919e72f") { return timed(&units[RELXF], c, run); }
 HL_GATE(81c7f880, "19080c61db3e646a") { return timed(&units[BEND], c, run_bend); }
-HL_GATE(81b5a3c0, "f96f0ef08f86608d") { return run_probe_cloth(c); }
-HL_GATE(81b8c000, "fca024621d3048d8") { return run_probe_solver(c); }
+HL_GATE(81b5a3c0, "f96f0ef08f86608d") {
+    run_probe_cloth(c);
+    return run_collide(c);
+}
+HL_GATE(81b8c000, "fca024621d3048d8") {
+    run_probe_solver(c);
+    return run_solve(c);
+}
+/* (the probe's and the collide unit's gates: 0x81b5a3c0 also for HL_MATH_PROBE_CLOTH, 0x81b8c000 for the probe, the
+   collide check's capture and HL_MATH_TIME) */
+static void gates_extra(void) {
+    if (probe_cloth) hl_gate_on_81b5a3c0 = 1;
+    hl_gate_on_81b8c000 = probe_cloth || units[COLLIDE].check_on || time_on;
+}
 HL_GATE(81b38800, "aa5fe1163300bd2c") { return timed(&units[CLOTHBOX], c, run_clothbox); }
 HL_GATE(81c7bd00, "f1d6033f419bd56d") { return timed(&units[RANGE], c, run_range); }
 

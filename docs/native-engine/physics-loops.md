@@ -1161,7 +1161,7 @@ Results (main PC, build `ph1g`, `HL_MATH_CHECK=1 HL_MATH_UNITS=bend,link,clothbo
 three scenes ran to the end, no crash, game speed ratio 60.2 / 60.0 / 59.9 in their last seconds, every clothbox call
 answered natively (189,472 / 136,207 / 216,231); the last shots look right. Native by default.
 
-### 14.4 Collide and solve `0x81b5a3c0`: its structure (read, nothing native yet)
+### 14.4 Collide and solve `0x81b5a3c0`: its structure (mode 0 native since PHYS3: 16.4)
 
 4,803 instructions, one function: Havok Cloth's collision of a cloth's particles with its collidables
 ("_iterateCollidables" and its callers' strings), called directly and only by `0x81b57a80`. Arguments: w0 an index (the collidable set: a
@@ -1531,3 +1531,84 @@ The sample holds 54 samples in `f_81ce6500`, every one called indirectly from `0
 lifted function: the function is reached in the Market, although the unit `bonedeform`'s answer counted no call in
 PHYS2's runs (14.8). Either the indirect call does not pass through the answer, or the symbol covers a folded twin of
 the function; to settle before that unit is checked.
+
+### 16.4 Collide and solve `0x81b5a3c0`, its mode 0 calls (unit `collide`, stream PHYS3)
+
+Mode 0 with every flag clear (14.4: 75 to 86 % of the calls) was read whole from the image's instructions. It runs no
+arithmetic but compares. x0 the set's index i, x2 the cloth simulation S (+0x18 its data D, +0x20 the particles, 16 bytes
+each; D +0x48 the particle count, +0xe8 a 32-bit word a particle, +0x40 the particles' data, 16 bytes each, +0xe0 a float),
+s0 a factor. In order:
+
+1. the set's 176-byte record R = (S +0x200) + 176 i; its candidate box by `0x81b507e0` (33 instructions: two corners of
+   the record at R +0x20 under the transform at (R +0x98), FMIN / FMAX, grown by a radius; the box lands on the frame);
+2. the set's key by `0x81b37f00(S, i)`; when the key is found in the list at S +0x1b8 (count S +0x1c0) at a position
+   below 2^31, a byte from the map at S +0x1a8 (`0x816d8540`, a default of 0 passed); else the byte is 0;
+3. the thread's Havok context (TPIDR +0x20) and its stack allocator (context +0x3d0 -> +0x10; when its +8 is not zero,
+   the heap's function table at `*0x84ca78c0` instead); an index list of 2 bytes a particle from it (the fast path: the
+   allocator's top +0x38 moved by the size rounded up to 64 while it stays within +0x40 and the size within +0x28;
+   `0x80ab8e00` otherwise);
+4. the scan: particle k (0 .. count - 1) is a candidate when lanes 0, 1, 2 of the particle are inside the box (Arm's
+   FCMGE both ways on all four lanes: a NaN lane fails and raises IOC, a subnormal lane under FZ is compared as a signed
+   zero and raises IDC; the game's particles hold a quiet NaN in their fourth lane, so most scans raise IOC) and its word
+   holds the set's bit `1 << min(i, 30)`;
+5. with no candidate the list is freed and the call ends; else two float arrays of 4 bytes a candidate (the same
+   allocator), filled with the floats at +8 and +12 of each candidate's data, and `0x81b8c000(R, &list, &first array,
+   &second array, S, byte, factor)`: each array passed as Havok's array record (pointer, count, capacity with bit 31 "not
+   owned");
+6. the frees, last array first: the allocator's top put back when the array is its top (`0x816ae060` when that empties
+   the allocator's current block), `0x816ae208` otherwise; then, for an array whose capacity word lost bit 31 (grown by
+   the callee), its virtual free (`0x84cf1458` for the float arrays, `*0x84cb8168` for the list).
+
+Native: `run_collide` / `col_native` in `engine/host/hl_math.c`: the frame laid out as the guest's (0x370 bytes below the
+caller's stack pointer, x29 0x60 below it; every slot the guest writes on this path written in its order), the callees
+called as the guest calls them with its return addresses, the key search, the allocator's fast paths, the scan (four-lane
+SSE compares, the flags raised as the translation raises them), the copies and the frees native. Declined before anything
+(the translation runs): another caller than `0x81b57a80`, mode not 0 or a flag set (mode 1: the next step), an FPCR with
+a bit but FZ, no Havok context on the thread yet or no stack allocator, a particle count outside 0 .. 65535.
+
+Check (`HL_MATH_CHECK=1 HL_MATH_UNITS=collide`): the driver runs up to its call of `0x81b8c000` (only the allocator's fast
+paths: a call that would leave them is counted "not compared" and left to the translation), captures what it would pass
+(the registers, the factor, FPSR, the three records and the arrays they point to, the 0x300 bytes of its frame) instead of
+calling, puts the allocator's top and the registers back; the translation runs for real, the gate of `0x81b8c000` capturing
+the same at its call; both captures are compared (with no candidate: no call on either side, the frame and FPSR
+compared). The frees after the call are not replayed (the allocator's top is put back by both sides; the validation runs
+exercise them).
+
+Results (build `ph3b`, the four scenes, full runs, maps confirmed, the last report of each run; the calls not compared
+are the mode 1 calls, left to the translation):
+
+| scene | calls | mode 0 calls compared | mismatches | FPSR differs |
+|---|---:|---:|---:|---:|
+| Kakariko (castle-move, save kakariko-village) | 500,206 | 391,838 | 0 | 0 |
+| Kokiri village (kokiri-idle, save kokiri-village) | 203,017 | 154,569 | 0 | 0 |
+| Hyrule Field (hyrule-walk, save hyrule-field) | 609,661 | 481,034 | 0 | 0 |
+| Market (market-spin, save market-mid) | 938,501 | 809,673 | 0 | 0 |
+
+No call was declined for its FPCR (FZ alone in every call) or anything else, none left the allocator's fast path.
+
+Cost (`HL_MATH_TIME=1`, the Market, one run a side, build `ph3b`; the gate times each call whole and, separately, its
+call of `0x81b8c000`, which the gate of `0x81b8c000` times and runs translated in both runs):
+
+| mode 0 calls | calls | ticks a call | without `0x81b8c000` |
+|---|---:|---:|---:|
+| translated | 668,463 | 24,436 | 7,729 |
+| native | 746,497 | 14,317 | 1,977 |
+
+**0.26** for what is native (the call without `0x81b8c000`): some 5,750 ticks saved a mode 0 call, about 7,000 such calls
+a second in the Market. (The mode 1 calls, translated in both runs: 20,679 and 19,994 ticks.)
+
+Validation with collide native beside every validated unit (build `ph3b`, `HL_MATH_UNITS=u2,affine,u1,sphere,u3,sil,
+support,relxf,bend,link,clothbox,bendlink,range,stretch,collide`, tag `p3v`, the four scenes, maps confirmed): no crash,
+game speed ratio 60.4 / 60.2 / 60.0 / 60.2 (Kakariko, Kokiri village, Hyrule Field, the Market) in their last seconds;
+collide answered 452,405 / 294,396 / 337,393 / 729,599 calls natively; the last shots (`RX_VK_SHOTS`, every 600
+frames) look right (Link's cap and tunic, the Market's dresses and awnings, the HUD; nothing black, missing or torn).
+**Native by default** (`validated = 1`).
+
+Next for this function: mode 1 (14 to 25 % of the calls, and most of the function's own time: 20,000 ticks a call
+against 7,700 for a mode 0 call without its callee). Read so far: after the scan (in mode 1 no box test: every particle
+whose word holds the set's bit), the float arrays are filled as in mode 0 (the loop at `0x81b5ace4`, the arrays from the
+allocator at `0x81b5aa8c` and `0x81b5ac38`), then two points made from the set's record (R +0x20 .. +0x5f) under the
+transform at (R +0x98) are put on the frame and `0x81b50724` is called with them (and the transform's float at +0x50); the map's byte then chooses the family (`0x81b5ad84`: 2 ->
+`0x81b5b044`, 1 -> `0x81b5b2e4`, 0 -> by the mode to `0x81b5b584`, the family `0x81b5b5c0` the probe saw in every mode 1
+call; another byte -> `0x81b5c948`). To read: `0x81b50724`, the family `0x81b5b5c0` (one iteration a candidate), the
+loop `0x81b5c380` and `0x81b5c99c`, then the same driver pattern with the arithmetic in four-lane blocks.
