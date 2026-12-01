@@ -98,6 +98,23 @@ int hl_math_motion_fast(void *motion, const void *a, const void *b, const void *
 /* the accumulators' four lanes from the cell position as read back after the lookup and C.x (same returns) */
 int hl_math_cell_lanes(const float pos[4], float cx, const hl_math_exact *ex, int32_t acc[4]);
 
+/* 0x8182d2c0's step of one solver velocity slot (hl/math/SubStep.h; physics-loops.md 17): a / b = the two entries (32
+   bytes each, read), data = the solver step data, g50 / c = the physics module's pairs at 0x83eb0a20 / 0x83eb0a30,
+   half120 = the motion's half at +120 (read by the caller when B's bit 6 is set), extra = what R adds (0 nothing, 1 R,
+   2 R times the motion's half, 3 that times the data's +0x98 pair for the callbacks: out->x). out gets the 24 bytes to store at A and at B. Returns 1 (the Guard), 2 (the exact
+   operations; ex given), 0 (the Guard gave up and no ex). Nothing is written but out. */
+typedef struct {
+    float a[6], b[6];
+    float x[4];   /* (extra 3, the callbacks: the vector they get; a holds A's bytes before it is added) */
+    int n_path, clamp_w, clamp_v;
+} hl_math_sub_out;
+int hl_math_sub_step(const void *a, const void *b, const void *data, const float g50[2], const float c[2],
+                     uint16_t half120, int extra, const hl_math_exact *ex, hl_math_sub_out *out);
+/* after the callbacks: a (out->a) plus the data's +0x90 pair times x as they left it, into out (same returns) */
+int hl_math_sub_after(const float a[6], const float x[4], const void *data, const hl_math_exact *ex, float out[6]);
+/* the slot with A's word at +24 clear in one four-lane block, in place (hl::math::sub_step_fast): 1 written, 0 nothing */
+int hl_math_sub_step_fast(void *a, void *b, const void *data, int fz);
+
 /* 0x817472e0, the support point of a small vertex set: set = the vertex array's header (relative offset, count), dir = the
    direction (4 floats), t = the guest's constants (read by the OS layer), out = 16 bytes: the vertex and its index word.
    Returns 0, writing nothing, when the inputs are not ones it is exact on. */

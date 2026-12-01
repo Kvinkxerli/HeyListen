@@ -210,8 +210,8 @@ def movie_site(s, addr, off):
 #   once (a thread-local flag sends that second entry past the hook; a recursive call of the game is wrapped too), then hl_wrap_leave
 #   (the after callback sees the result x0). Nothing registered: one load and a branch, the function as it was. The hash is of the
 #   function's text in the form the lift writes for a hooked function (the context kept); both forms of the lift are listed.
-# - HL_PROBE_HOOK(81b5a3c0, "<hash>", "<label> ..."): (HeyListen, a measurement: host/hl_math.c) a call
-#   hl_math_probe_hit(c, i) after the head of each loop label listed (i its place in the list, from 0): which loops of a
+# - HL_PROBE_HOOK(81b5a3c0, "<hash>", "<label> ..."[, <base>]): (HeyListen, a measurement: host/hl_math.c) a call
+#   hl_math_probe_hit(c, base + i) after the head of each loop label listed (i its place in the list, from 0): which loops of a
 #   long function run, how often.
 # Each goes in only where its function's text hashes as recorded, both lines of a kind or none. The marker is the address
 # plus one, as a step hook's (one hook a function), so a tree that does not ask for it takes it out as a stale gate.
@@ -372,7 +372,8 @@ def lift_lines(kind, addr, args, body=None):
                 "if (_r == 0) { c->x[0] = hos_oot_navi_last(_o); return; } "
                 "if (_r == 1) { _in = 1; f_%s(c); _in = 0; hos_oot_navi_result(_o, c->x[0]); return; } } }" % addr + mark]
     if kind == "probe":
-        return ["    { extern void hl_math_probe_hit(Ctx *A64_NOESC, unsigned); hl_math_probe_hit(c, %du); }" % i + mark
+        base = args[1] if len(args) > 1 else 0   # (a hook's numbers start there: several probed functions share the call)
+        return ["    { extern void hl_math_probe_hit(Ctx *A64_NOESC, unsigned); hl_math_probe_hit(c, %du); }" % (base + i) + mark
                 for i in range(len(args[0].split()))]
     if kind == "ocb":
         return ["    { extern uint64_t hos_oot_ocb_pick(Ctx *A64_NOESC, uint64_t, uint64_t); "
@@ -493,7 +494,7 @@ def lift_places(body, addr, kind, args):
     if kind == "naviturn":
         return [len(HEAD % addr)] if not args else None
     if kind == "probe":
-        if len(args) != 1:
+        if len(args) not in (1, 2) or not isinstance(args[0], str) or (len(args) == 2 and not isinstance(args[1], int)):
             return None
         places = []
         for label in args[0].split():

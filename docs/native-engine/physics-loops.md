@@ -1612,3 +1612,121 @@ transform at (R +0x98) are put on the frame and `0x81b50724` is called with them
 `0x81b5b044`, 1 -> `0x81b5b2e4`, 0 -> by the mode to `0x81b5b584`, the family `0x81b5b5c0` the probe saw in every mode 1
 call; another byte -> `0x81b5c948`). To read: `0x81b50724`, the family `0x81b5b5c0` (one iteration a candidate), the
 loop `0x81b5c380` and `0x81b5c99c`, then the same driver pattern with the arithmetic in four-lane blocks.
+
+## 17. `subIntegrate` `0x8182d2c0`, the solver's non-last substeps (unit `subint`, stream PHYS4)
+
+Read whole from the image's instructions (600, every path). The sibling of `subIntegrateLastStep` (section 9) for the
+substeps before the last: it touches no motion, no body and no stream; it only moves the solver velocities.
+
+### 17.1 Calls and arguments
+
+Three callers (`0x8182f520`, the solver task's, return address `0x8182f5e0`; `0x8182b0a0`; `0x818fe120`). x0 the
+simulation thread context T, x1 the solver step info I, w2 `first` = (I +0x40)[substep].lo + 1, w3 `count` =
+(I +0x40)[substep].hi - 1, x5 a profiler holder P or 0 (x4 is not read). Nothing is returned.
+
+### 17.2 Per slot, in the guest's order
+
+For i = 0 .. count - 1, the two 32-byte entries A = (I +0x68)[first + i] and B = (I +0x80)[first + i] (V in floats +0,
++4, +8, W in +16, +20, +12, as 9.2; A's 64-bit word at +24, whose top half is the 16-bit word at +30; B's packed maxima
+at +24 (maxW) and +26 (maxV), its word at +28: n in bits 0-4, bit 6, the motion id above bit 8). D = I +0x10 (pointer):
++0x20 a float, +0x90 a pair u, +0xb0 a float4 R, +0xc0 a float4 Q0. The constants are the module's own, at `0x83eb0a20`
+(the pair g50) and `0x83eb0a30` (the pair C, 1.0 in the image).
+
+1. `dV = A.V - B.V`, `dW = A.W - B.W` (lane by lane, lane 3 of the V vector is the float at +12, W's lane 3 repeats it).
+2. Only when A +24 is not zero: `LW = |dW|²`, `LV = |dV|²` (`z² + (x² + y²)`); the n path exactly as 9.3 step 3 (the
+   motion's half at +120 read through the motion pages at the context's `(T +8) +0x708` when B's bit 6 is set; the
+   zeroing branch compares with this LV); then **W clamped first**: when not `maxW² >= LW` (NaN: clamped), `cW = 0` if a
+   lane of dW (four lanes) is NaN, else `cW = (maxW / sqrt(LW)) · dW`; then **V** the same with maxV and LV on dV (as the
+   n path left it). No record is written, and the factor is the maximum over the length (not 9.3's C over it).
+3. `nW = B.W + cW · Q0`, `nV = B.V + cV · Q0` (with c = d when A +24 is zero), `sV = cV + nV`, `sW = cW + nW` (operands in
+   that order).
+4. Only when A +24 is not zero: R's vector is added to sW: R itself when B's bit 6 is clear; nothing when it is set and A's
+   half at +30 is zero; otherwise `X = R · pk(M120)` and, unless the motion callbacks apply, `sW += X`. The callbacks
+   apply when the list at `(T +0x40)` (+0xff0 mask, +0xff8 count, 16-byte entries from +0x1000: mask, object) has an entry
+   whose mask meets the motion's +124 word | 2: then `X · (D +0x98 pair)` (four lanes) is put on the frame at sp +0x50,
+   each such entry's `vtable[+0xa8](object, T, motion id, &X)` is called (the entries walked as a do-while on the count,
+   which is read again after each), and `sW += (D +0x90 pair) · X` as they left it. In the four scenes the one target is
+   `0x83a51c00`, which scales X by a float of its object (`(object +8) +0x60`) and does nothing else.
+5. Stores: B +0 = (nV.x, nV.y, nV.z, nW.z), B +16 = (nW.x, nW.y); then A +0 = (sV.x, sV.y, sV.z, sW.z), A +16 = (sW.x,
+   sW.y). Nothing else is written (the phive timer `0x800430a0` / `0x800431c8` at entry and exit when P is set, Havok's
+   monitor records when its profiler is on).
+
+### 17.3 Native (unit `subint`)
+
+`run_subint` / `sub_native` in `engine/host/hl_math.c`, the slot's arithmetic in `hl/math/SubStep.h`: a slot whose A word
+is clear goes through one four-lane block (`sub_step_fast`, tested once, written in place); the others through
+`sub_step` (the Guard, else the translation's exact operations, so a call never gives up half-way) and, with callbacks,
+`sub_step_after` once they have run. The driver calls the phive timer and the callbacks as the guest does, from a frame
+laid out as the guest's (0x100 bytes below the caller's stack pointer, x29 0x60 below it, the guest's return addresses).
+Declined (the translation runs), before anything is written: an FPCR with a bit but FZ, Havok's profiler on, a count above
+65,536. No call was declined in the runs below.
+
+### 17.4 The check, the cost
+
+`HL_MATH_CHECK=1 HL_MATH_UNITS=subint`: the two arrays' entries of the range are copied, the native driver runs (timer
+left out), its result kept, the entries put back, the translation runs for real, and both are compared byte for byte. In a
+call with callbacks they run twice (native, then translated): harmless for the one target the scenes have (it only scales
+the vector it is given). Build `ph4c`, full runs, maps confirmed, the last report of each run:
+
+| scene | calls compared | of them with callbacks | slots | block path | Guard | exact path | n path (scaled / zeroed) | mismatches |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Kakariko (castle-move, kakariko-village) | 51,328 | 15,572 | 1,341,808 | 1,281,054 | 60,081 | 673 | 60,514 (89 / 151) | 0 |
+| Kokiri village (kokiri-idle, kokiri-village) | 61,721 | 19,819 | 352,139 | 326,156 | 25,941 | 42 | 25,712 (102 / 169) | 0 |
+| Hyrule Field (hyrule-walk, hyrule-field) | 23,769 | 7,949 | 939,722 | 912,079 | 27,456 | 187 | 27,412 (80 / 151) | 0 |
+| Market (market-spin, market-mid) | 58,363 | 22,156 | 4,025,646 | 3,807,355 | 197,181 | 21,110 | 216,217 (1,839 / 235) | 0 |
+
+Every slot with A's word set took B's bit 6 and the callbacks (no slot added R alone or R times the half); the clamps were
+never taken (the maxima are large). Every call came from the solver task (`0x8182f520`), FPCR FZ alone.
+
+Ticks a call (`HL_MATH_TIME=1`, the Market, build `ph4c`, one run a side, every other validated unit native in both):
+translated 11,817 (48,362 calls), native 8,790 (50,530 calls): **0.74**. The rest is the phive timer's two guest calls and
+the callbacks, the same on both sides. **Native by default** (`validated = 1`).
+
+Time alone in the serial stretch (16.2's method: one all-thread sample of the Market a side, build `ph4c`, the rounds in
+which one executor runs under the task runner `0x8004fe90` and no other worker runs): with subint translated 2 of 1,642
+rounds hold `0x8182d2c0` (0.12 % of all rounds), with it native 5 of 3,489 (0.14 %): below what one sample resolves (the
+stretch itself: 15.0 % and 14.3 % of the rounds; sil 1.64 % / 1.38 %, the contact solver 1.64 % / 0.75 %, the Jacobian
+build 0.55 % / 1.00 %). The gain the frame sees is the call's 3,000 ticks, some 0.1 ms a second on the main PC.
+
+## 18. The contact solver `0x8177b2a0`: what the game gives it (probe, stream PHYS4)
+
+`HL_MATH_PROBE_SOLVER=1` (a measurement): an answer on `0x8177b2a0` walks the Jacobian stream before each call, as the
+function does, and counts the records by their header; a lift hook (`HL_PROBE_HOOK` with a base of 64, so that it and the
+cloth's share `hl_math_probe_hit`) counts the calls entering each of the function's 50 loop heads and their iterations.
+
+**The walk, read from the code**: ranges from x4 (+0 the block, +8 the first record's offset from block +32, +12 the
+record count, +16 the next range, +24 the stream id: the walk stops at a range of another id); a record's size is its byte
++3 times 16; a block's used bytes are its first 16 bits, its next block at +8 (taken when the next record would start at
+or past the used bytes). The impulse pointer x5 moves by 4 bytes a point (byte +4 & 7).
+
+**The record's first test, read from the code** (`0x8177b744`, P = x3): with P +16 bit 3 set, a record without flag bit 13
+is skipped; with flag bit 10 set, P +16 bit 1 clear (or byte +6 & 0xe0 = 0x60) sends the record to `0x8177e0ec`; byte +5 bit
+4 sends it to `0x8177ce38`; flag bit 7 to `0x8177d2c8`; the rest to the normal rows (`0x8177b790`).
+
+Build `ph4c`, full runs of the four scenes (maps confirmed), the last report of each:
+
+| | Kakariko | Kokiri village | Hyrule Field | Market |
+|---|---:|---:|---:|---:|
+| calls (a second) | 107,273 (2,680) | 74,195 (1,483) | 73,363 (1,833) | 113,877 (2,277) |
+| calls with P +16 = 2 (bit 2) / = 3 (bits 1, 2) | 90,632 / 16,641 | 62,149 / 12,046 | 62,034 / 11,329 | 97,530 / 16,347 |
+| records | 1,281,793 | 311,964 | 3,040,873 | 8,956,416 |
+| form 0x100, one point, 128 bytes, flags bits 8 and 10 | 828,840 | 59,120 | 2,962,592 | 8,468,960 |
+| form 0, flags bits 6 and 7 ("two bodies", second Jacobian type), 240 bytes and more | 442,650 | 251,851 (+993 friction 0x10) | 78,281 | 487,456 |
+| form 0, other | 10,303 | 0 | 0 | 0 |
+| form 0x200 | 0 | 0 | 0 | 0 |
+
+No record has a friction kind but 993 in the Kokiri village (0x10); none has byte +6 = 0xe0; byte +5 is 0 or 2 (bit 1:
+the material scaling: 144,450 / 61,339 / 48,772 / 308,074 records), 6 in 1,347 records of the Market; the deferred lists (byte
++2) are 1 or 6 on the bit 7 records.
+
+Loops (calls entering / iterations, the Market): the record loop `0x8177b480` 84,777 / 6,067,126; the normal rows
+`0x8177b790` 14,423 / 1,062,148 (the form 0x100 records of the calls with P bit 1 set); the bit 7 path `0x8177d484` 27,095
+/ 482,305 and its deferred-list loops `0x8177d4a8` .. `0x8177d4b0`, `0x8177dcc8` 26,435 / 948,792; the bit 10 path
+`0x8177e0e8` 41,518 / 1,544,453, then `0x8177e460` 15,499 / 1,181,317 and the "fire modifiers" loop `0x8177e6ac` 15,867 /
+2,297,498 (vtable +0x78 of the list at `x23 +0xbc8`); `0x8177eedc` once per call with P bit 1 set.
+
+What this says for the driver: three paths carry every record in every scene: (1) the form 0x100 records with flag bit 10
+(one point each): in the P bit 1 clear calls (85 % of the calls) they go to `0x8177e0ec`, in the others to the normal rows;
+(2) the bit 7 records (two bodies, form 0) through `0x8177d2c8` and `0x81785c00` (the second Jacobian type, the deferred
+lists); (3) the per-call tail (`0x8177e460`, `0x8177e6ac`, `0x8177eedc`). The friction rows, the form 0x200 and the
+byte +5 bit 4 path (`0x8177ce38`) carry nothing in these scenes and can be declined before the first write.

@@ -17,6 +17,7 @@
 #include "hl/math/Cloth.h"
 #include "hl/math/Exact.h"
 #include "hl/math/MotionStep.h"
+#include "hl/math/SubStep.h"
 #include "hl/math/Vec.h"
 
 #if defined(__clang__)
@@ -1662,6 +1663,182 @@ void motion_fast_matches_the_step() {
     CHECK(!math::motion_fast(m, a, b, data, global, true, got) && std::memcmp(m, in.motion, 128) == 0);
 }
 
+// 0x8182d2c0's slot step against a reference written lane by lane from the guest's registers (physics-loops.md 17.2),
+// with FZ clear and ordinary values: the scalar step, the block, the exact path and the C surface
+struct V4 { float v[4]; };
+V4 vadd(V4 a, V4 b) { for (int k = 0; k < 4; k++) a.v[k] = a.v[k] + b.v[k]; return a; }
+V4 vsub(V4 a, V4 b) { for (int k = 0; k < 4; k++) a.v[k] = a.v[k] - b.v[k]; return a; }
+V4 vmul(V4 a, V4 b) { for (int k = 0; k < 4; k++) a.v[k] = a.v[k] * b.v[k]; return a; }
+V4 vdup(float x) { return V4{{x, x, x, x}}; }
+V4 vpair(float x, float y) { return V4{{x, y, x, y}}; }
+float rs_ref(float x) {
+    const uint32_t b = bits(x);
+    return (b & 0x7f800000u) ? f32(0x5f375a86u - (uint32_t)((int32_t)b >> 1)) : 0.0f;
+}
+float fl_at(const uint8_t* p, int off) {
+    float x;
+    std::memcpy(&x, p + off, 4);
+    return x;
+}
+// a, b: the entries' 32 bytes; d: the solver step data; returns A's and B's first 24 bytes
+void sub_ref(const uint8_t* a, const uint8_t* b, const uint8_t* d, const float g50[2], const float one[2], uint16_t half,
+             bool a30, float ao[6], float bo[6]) {
+    uint64_t a24;
+    std::memcpy(&a24, a + 24, 8);
+    uint32_t b28;
+    std::memcpy(&b28, b + 28, 4);
+    uint16_t mx[2];
+    std::memcpy(mx, b + 24, 4);
+    const V4 av{{fl_at(a, 0), fl_at(a, 4), fl_at(a, 8), fl_at(a, 12)}};
+    const V4 aw{{fl_at(a, 16), fl_at(a, 20), fl_at(a, 12), fl_at(a, 12)}};
+    const V4 bv{{fl_at(b, 0), fl_at(b, 4), fl_at(b, 8), fl_at(b, 12)}};
+    const V4 bw{{fl_at(b, 16), fl_at(b, 20), fl_at(b, 12), fl_at(b, 12)}};
+    V4 v2 = vsub(av, bv), v3 = vsub(aw, bw);   // dV, dW
+    V4 v7 = v3, cv = v2;
+    const V4 q0{{fl_at(d, 0xc0), fl_at(d, 0xc4), fl_at(d, 0xc8), fl_at(d, 0xcc)}};
+    V4 extra = vdup(0.0f);
+    if (a24) {
+        const V4 sqw = vmul(v3, v3), sqv = vmul(v2, v2);
+        const float lw = sqw.v[2] + (sqw.v[0] + sqw.v[1]), lv = sqv.v[2] + (sqv.v[0] + sqv.v[1]);
+        if (const uint32_t n = b28 & 31) {
+            const float e = ((float)n * f32(0x3a800000u)) * (float)n;
+            const float s3 = e * fl_at(d, 0x20);
+            float t0 = s3, t1 = s3, test = s3 * s3;
+            const float hs = f32((uint32_t)half << 16);
+            if ((b28 & 0x40) && hs != 1.0f) {
+                if (hs == 0.0f) {
+                    t0 = g50[0], t1 = g50[1], test = t0 * t0;
+                } else {
+                    const float m = std::fabs(hs), ms = m * s3;
+                    t0 = t1 = ms * rs_ref(m);
+                    test = ms * ms;
+                }
+            }
+            if (!(lw >= test)) {
+                const float u0 = fl_at(d, 0x90) * t0, u1 = fl_at(d, 0x94) * t1, e2 = e * (e * 0.75f) + 0.25f;
+                if (lw * e2 > u0 * u0) {
+                    const float r = rs_ref(lw);
+                    v3 = vmul(v3, vpair(math::fmax(g50[0], one[0] - r * u0), math::fmax(g50[1], one[1] - r * u1)));
+                } else {
+                    if (u0 * u0 > lv * e2) v2 = vdup(0.0f);
+                    v3 = vdup(0.0f);
+                }
+            }
+        }
+        const float mw = f32((uint32_t)mx[0] << 15), mv = f32((uint32_t)mx[1] << 15);
+        v7 = v3;
+        if (lw > mw * mw) v7 = vmul(vdup(mw / std::sqrt(lw)), v3);
+        cv = v2;
+        if (lv > mv * mv) cv = vmul(vdup(mv / std::sqrt(lv)), v2);
+        const V4 r{{fl_at(d, 0xb0), fl_at(d, 0xb4), fl_at(d, 0xb8), fl_at(d, 0xbc)}};
+        if (!(b28 & 0x40)) extra = r;
+        else if (a30) extra = vmul(r, vdup(f32((uint32_t)half << 16)));
+    }
+    const V4 nw = vadd(bw, vmul(v7, q0)), nv = vadd(bv, vmul(cv, q0));
+    const V4 sv = vadd(cv, nv);
+    V4 sw = vadd(v7, nw);
+    if (a24 && ((b28 & 0x40) == 0 || a30)) sw = vadd(sw, extra);
+    const float b6[6] = {nv.v[0], nv.v[1], nv.v[2], nw.v[2], nw.v[0], nw.v[1]};
+    const float a6[6] = {sv.v[0], sv.v[1], sv.v[2], sw.v[2], sw.v[0], sw.v[1]};
+    std::memcpy(ao, a6, 24);
+    std::memcpy(bo, b6, 24);
+}
+
+void sub_step_matches_the_registers() {
+    const math::ExactHost host{nullptr, test_f32, test_add64, false};
+    const hl_math_exact cex{nullptr, test_f32, test_add64, 0};
+    uint32_t seed = 4242;
+    auto rnd = [&](float lo, float hi) {
+        seed = seed * 1664525u + 1013904223u;
+        return lo + (hi - lo) * (float)(seed >> 8) / 16777216.0f;
+    };
+    auto put = [](uint8_t* p, int off, float x) { std::memcpy(p + off, &x, 4); };
+    const float g50[2] = {0.1f, 0.2f}, one[2] = {1.0f, 1.0f};
+    int classes[8] = {};
+    for (int round = 0; round < 4000; round++) {
+        uint8_t a[32] = {}, b[32] = {}, d[224] = {};
+        for (int k = 0; k < 24; k += 4) put(a, k, rnd(-4, 4)), put(b, k, rnd(-4, 4));
+        // (A's half at +30 is the top of its word at +24: a set half makes the word set)
+        const uint16_t a30 = (uint16_t)((round / 4) % 2);
+        const uint64_t a24 = (round % 4) ? 1 : (uint64_t)a30 << 48;
+        std::memcpy(a + 24, &a24, 8);
+        // (the maxima: 0x7f00 << 15 is 1.0, 0x8000 << 15 is 2.0, 0x7f80 << 15 is 1.5; differences up to 8 clamp often)
+        const uint16_t mx[2] = {(uint16_t)((round % 3) ? 0x7f00 : 0x8000), (uint16_t)((round % 5) ? 0x7f00 : 0x7f80)};
+        std::memcpy(b + 24, mx, 4);
+        const uint32_t b28 = ((uint32_t)(round % 7) * 5 % 32) | ((round / 8) % 2 ? 0x40u : 0u) | (123u << 8);
+        std::memcpy(b + 28, &b28, 4);
+        put(d, 0x20, rnd(0.5f, 8));
+        put(d, 0x90, rnd(0.5f, 2)), put(d, 0x94, rnd(0.5f, 2));
+        for (int k = 0; k < 16; k += 4) put(d, 0xb0 + k, rnd(-1, 1)), put(d, 0xc0 + k, rnd(0.2f, 1));
+        const uint16_t halves[4] = {0x3f80, 0, 0x4000, 0xbf40};
+        const uint16_t half = halves[(round / 16) % 4];
+        float wa[6], wb[6];
+        sub_ref(a, b, d, g50, one, half, a30 != 0, wa, wb);
+        const int extra = !a24 ? 0 : !(b28 & 0x40) ? 1 : a30 ? 2 : 0;
+        hl_math_sub_out o;
+        CHECK(hl_math_sub_step(a, b, d, g50, one, half, extra, nullptr, &o) == 1);
+        CHECK(std::memcmp(o.a, wa, 24) == 0 && std::memcmp(o.b, wb, 24) == 0);
+        classes[o.n_path] += 1;
+        classes[5] += o.clamp_w;
+        classes[6] += o.clamp_v;
+        // with the callbacks: x for them, then A's W lanes from x as they left it
+        if (extra == 2) {
+            put(d, 0x98, rnd(0.5f, 2)), put(d, 0x9c, rnd(0.5f, 2));
+            hl_math_sub_out oc;
+            CHECK(hl_math_sub_step(a, b, d, g50, one, half, 3, nullptr, &oc) == 1);
+            const float pk = f32((uint32_t)half << 16);
+            float pa[6], pb[6];
+            sub_ref(a, b, d, g50, one, half, false, pa, pb);   // (A before R's vector)
+            CHECK(std::memcmp(oc.a, pa, 24) == 0 && std::memcmp(oc.b, wb, 24) == 0);
+            for (int j = 0; j < 4; j++) CHECK(bits(oc.x[j]) == bits(fl_at(d, 0xb0 + 4 * j) * pk * fl_at(d, 0x98 + 4 * (j & 1))));
+            const float xs[4] = {0.5f, -0.25f, 2.0f, 9.0f};
+            float fa[6];
+            CHECK(hl_math_sub_after(oc.a, xs, d, nullptr, fa) == 1);
+            CHECK(bits(fa[4]) == bits(pa[4] + fl_at(d, 0x90) * xs[0]) && bits(fa[5]) == bits(pa[5] + fl_at(d, 0x94) * xs[1]));
+            CHECK(bits(fa[3]) == bits(pa[3] + fl_at(d, 0x90) * xs[2]) && std::memcmp(fa, pa, 12) == 0);
+        }
+        // the exact path gives the same
+        CHECK(hl_math_sub_step(a, b, d, g50, one, half, extra, &cex, &o) == 1);
+        math::SubStepIn in;
+        std::memcpy(in.a, a, 24), std::memcpy(in.b, b, 24), std::memcpy(&in.a24, a + 24, 8);
+        std::memcpy(&in.max_w, b + 24, 2), std::memcpy(&in.max_v, b + 26, 2), std::memcpy(&in.b28, b + 28, 4);
+        in.half120 = half, in.extra = (math::SubExtra)extra;
+        std::memcpy(&in.d32, d + 0x20, 4), std::memcpy(in.d144, d + 0x90, 8), std::memcpy(in.r, d + 0xb0, 16);
+        std::memcpy(in.q0, d + 0xc0, 16), std::memcpy(in.g50, g50, 8), std::memcpy(in.c, one, 8);
+        math::SubStepOut so;
+        bool exact = false;
+        CHECK(math::sub_step(in, so, &host, &exact) && !exact);
+        CHECK(std::memcmp(so.a, wa, 24) == 0 && std::memcmp(so.b, wb, 24) == 0);
+        // the block, in place, when A's word is clear
+        if (!a24) {
+            uint8_t a2[32], b2[32];
+            std::memcpy(a2, a, 32), std::memcpy(b2, b, 32);
+            CHECK(hl_math_sub_step_fast(a2, b2, d, round & 1) == 1);
+            CHECK(std::memcmp(a2, wa, 24) == 0 && std::memcmp(b2, wb, 24) == 0);
+            CHECK(std::memcmp(a2 + 24, a + 24, 8) == 0 && std::memcmp(b2 + 24, b + 24, 8) == 0);
+        }
+    }
+    CHECK(classes[1] > 50 && classes[2] > 10 && classes[3] + classes[4] > 50 && classes[5] > 50 && classes[6] > 50);
+    // a NaN difference with a clamp: the Guard gives up, the exact path zeroes the clamped vectors (as the guest)
+    uint8_t a[32] = {}, b[32] = {}, d[224] = {};
+    const float nan = f32(0x7fc00000u), x = 3.0f;
+    std::memcpy(a + 12, &nan, 4);
+    std::memcpy(a + 0, &x, 4);
+    const uint64_t one64 = 1;
+    std::memcpy(a + 24, &one64, 8);
+    const uint16_t mx[2] = {0x7e00, 0x7e00};
+    std::memcpy(b + 24, mx, 4);
+    hl_math_sub_out o;
+    CHECK(hl_math_sub_step(a, b, d, g50, one, 0, 1, nullptr, &o) == 0);
+    CHECK(hl_math_sub_step(a, b, d, g50, one, 0, 1, &cex, &o) == 2);
+    CHECK(bits(o.a[0]) == 0 && bits(o.a[4]) == 0 && bits(o.b[0]) == 0);   // (V and W clamped to zero, B unchanged)
+    // a subnormal under FZ: the block gives up and writes nothing
+    uint8_t a2[32] = {}, b2[32] = {};
+    const float sub = 1e-40f;
+    std::memcpy(a2, &sub, 4);
+    CHECK(hl_math_sub_step_fast(a2, b2, d, 1) == 0 && bits(fl_at(a2, 0)) == bits(sub));
+}
+
 }   // namespace
 
 int main() {
@@ -1694,6 +1871,7 @@ int main() {
     cloth_box();
     vector_blocks();
     motion_fast_matches_the_step();
+    sub_step_matches_the_registers();
     std::puts("math: ok");
     return 0;
 }

@@ -11,6 +11,7 @@
 #include "hl/math/Cloth.h"
 #include "hl/math/Exact.h"
 #include "hl/math/MotionStep.h"
+#include "hl/math/SubStep.h"
 #include "hl/math/Support.h"
 
 using namespace hl;
@@ -271,6 +272,54 @@ extern "C" int hl_math_motion_fast(void* motion, const void* a, const void* b, c
     plan->clamp_v = plan->clamp_w = plan->n_path = 0;
     std::memcpy(plan->cell_pos, out.cell_pos, sizeof plan->cell_pos);
     return 1;
+}
+
+extern "C" int hl_math_sub_step(const void* a, const void* b, const void* data, const float g50[2], const float c[2],
+                                uint16_t half120, int extra, const hl_math_exact* ex, hl_math_sub_out* out) {
+    math::SubStepIn in;
+    const uint8_t* pa = static_cast<const uint8_t*>(a);
+    const uint8_t* pb = static_cast<const uint8_t*>(b);
+    const uint8_t* d = static_cast<const uint8_t*>(data);
+    std::memcpy(in.a, pa, 24);
+    std::memcpy(in.b, pb, 24);
+    std::memcpy(&in.a24, pa + 24, 8);
+    std::memcpy(&in.max_w, pb + 24, 2);
+    std::memcpy(&in.max_v, pb + 26, 2);
+    std::memcpy(&in.b28, pb + 28, 4);
+    in.half120 = half120;
+    in.extra = (math::SubExtra)extra;
+    std::memcpy(&in.d32, d + 0x20, 4);
+    std::memcpy(in.d144, d + 0x90, 8);
+    std::memcpy(in.d152, d + 0x98, 8);
+    std::memcpy(in.r, d + 0xb0, 16);
+    std::memcpy(in.q0, d + 0xc0, 16);
+    std::memcpy(in.g50, g50, 8);
+    std::memcpy(in.c, c, 8);
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    math::SubStepOut o;
+    bool exact = false;
+    if (!math::sub_step(in, o, ex ? &host : nullptr, &exact)) return 0;
+    std::memcpy(out->a, o.a, 24);
+    std::memcpy(out->b, o.b, 24);
+    std::memcpy(out->x, extra == 3 ? o.x : o.a, 16);
+    out->n_path = o.n_path;
+    out->clamp_w = o.clamp_w;
+    out->clamp_v = o.clamp_v;
+    return exact ? 2 : 1;
+}
+
+extern "C" int hl_math_sub_after(const float a[6], const float x[4], const void* data, const hl_math_exact* ex,
+                                 float out[6]) {
+    float d144[2];
+    std::memcpy(d144, static_cast<const uint8_t*>(data) + 0x90, 8);
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    bool exact = false;
+    if (!math::sub_step_after(a, x, d144, out, ex ? &host : nullptr, &exact)) return 0;
+    return exact ? 2 : 1;
+}
+
+extern "C" int hl_math_sub_step_fast(void* a, void* b, const void* data, int fz) {
+    return math::sub_step_fast(static_cast<float*>(a), static_cast<float*>(b), static_cast<const uint8_t*>(data), fz != 0);
 }
 
 extern "C" int hl_math_cell_lanes(const float pos[4], float cx, const hl_math_exact* ex, int32_t acc[4]) {

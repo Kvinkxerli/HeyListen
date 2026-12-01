@@ -35,6 +35,9 @@
      sil     0x8182dc20  subIntegrateLastStep (u3's caller), called directly: HL_GATE; the whole function for the solver
                          task's calls, its callees called as the guest calls them (run_sil, sil_native); its check
                          replays the call on the entry state and compares every byte it may write
+     subint  0x8182d2c0  subIntegrate, the solver's non-last substeps (the slots' arithmetic native, the phive timer around
+                         it and the motion callbacks called as the guest does), called directly: HL_GATE (run_subint); its
+                         check replays the call and compares the two arrays' entries of the range
    A call takes the native path only when the thread's guest FPCR has no bit but FZ set and the kernel finds every value
    ordinary (hl/math/Exact.h); otherwise ("declined") the translated function runs, as before.
 
@@ -48,6 +51,8 @@
                       inputs and both outputs, go to the log
      HL_MATH_LOG=1    the counters every 10 s (always with the check)
      HL_MATH_PROBE_CLOTH=1  count what Havok Cloth's collide and solve 0x81b5a3c0 is called with (a measurement)
+     HL_MATH_PROBE_SOLVER=1 count what the contact solver's solveJacobians 0x8177b2a0 is given and which of its loops run
+                      (a measurement)
      HL_MATH_TIME=1   every unit's gate up and each call timed whole, native or translated (a measurement: timed())
    The counters also say which FPCR values the calls came with (the open question of physics-loops.md 4.1). */
 #include "hl_host.h"
@@ -170,8 +175,8 @@ static int relxf_inputs(const Ctx *c, Span *s) {
     return 2;
 }
 
-extern volatile int hl_gate_on_81c7bd00, hl_gate_on_81b38800, hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0, hl_gate_on_81b5a3c0, hl_gate_on_81b8c000;
-enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, STRETCH, BONEDEFORM, COLLIDE, UNITS };
+extern volatile int hl_gate_on_81c7bd00, hl_gate_on_81b38800, hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0, hl_gate_on_81b5a3c0, hl_gate_on_81b8c000, hl_gate_on_8182d2c0;
+enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, STRETCH, BONEDEFORM, COLLIDE, SUBINT, UNITS };
 /* validated: HL_MATH_CHECK=1 over full runs of kokiri-idle, castle-move and hyrule-walk (PC 3050, 2026-11-13) compared
    0.95 M (u2), 27 M (affine), 2.0 M (u1), 1.9 M (sphere) calls with no mismatch (physics-loops.md section 8); u3 over
    the three scenes on the main PC (2026-11-14): 1.01 M calls compared, no mismatch; sil (the whole function, replayed)
@@ -179,7 +184,7 @@ enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BE
    (Havok Cloth) over the same four: 431,246 and 946,047 calls compared, no mismatch;
    clothbox over the same four (build ph1g): 829,207 calls, no mismatch; bendlink (build ph2a, Kokiri with the village
    save): no mismatch (physics-loops.md 14.5); range (build ph2c): no mismatch (14.6); stretch (build ph2d, the four corrected scenes): no mismatch
-   (14.7) */
+   (14.7); subint (build ph4c, the four scenes): 195,181 calls compared, no mismatch (17.4) */
 static Unit units[UNITS] = {
     [U2] = {.name = "u2", .guest = 0x81a040bcULL, .validated = 1, .native = u2_native, .out_at = u2_out,
             .inputs = u2_inputs},
@@ -215,11 +220,15 @@ static Unit units[UNITS] = {
     [BONEDEFORM] = {.name = "bonedeform", .guest = 0x81ce6500ULL, .validated = 0},
     /* (Havok Cloth's collide and solve, its mode 0 calls: run_collide, the whole function as sil's) */
     [COLLIDE] = {.name = "collide", .guest = 0x81b5a3c0ULL, .validated = 1, .gate = &hl_gate_on_81b5a3c0},
+    /* (subIntegrate, the solver's non-last substeps: run_subint, the whole function as sil's) */
+    [SUBINT] = {.name = "subint", .guest = 0x8182d2c0ULL, .validated = 1, .gate = &hl_gate_on_8182d2c0},
 };
 
 /* ---- switches ---- */
 static int mode = HL_MATH_DEFAULT, check = 0, log_on = 0;
 static int probe_cloth;
+static int probe_solver;
+static void ps_report(void);
 static void probe_report(void);
 static void gates_extra(void);
 static _Thread_local int bypass;   /* the check is running the translated function on this thread: its gate says 0 */
@@ -289,6 +298,9 @@ __attribute__((constructor)) static void hl_math_switches(void) {
         const char *pr = getenv("HL_MATH_PROBE_CLOTH");   /* (1: count what 0x81b5a3c0 is called with: run_probe_cloth) */
         probe_cloth = pr && atoi(pr) == 1;
         if (probe_cloth) atexit(probe_report);
+        const char *ps = getenv("HL_MATH_PROBE_SOLVER");   /* (1: what 0x8177b2a0 is given, its loops: solver_probe_answer) */
+        probe_solver = ps && atoi(ps) == 1;
+        if (probe_solver) atexit(ps_report);
     }
     {
         const char *t = getenv("HL_MATH_TIME");   /* (1: every unit's call timed, native or translated: timed() below) */
@@ -1177,6 +1189,262 @@ static int run_sil(Unit *u, Ctx *c) {
     }
     sil_native(c, 1, NULL);
     sil_count(H_NATIVE);
+    InterlockedIncrement64(&u->answered);
+    return 1;
+}
+
+/* ---- subint: 0x8182d2c0, subIntegrate, the solver's non-last substeps (physics-loops.md 17) ----
+   The native driver of the whole function: for each solver velocity slot of the range (first = x2, count = x3) the
+   step of hl::math::sub_step (the four-lane block when A's word at +24 is clear, else the Guard, else the translation's
+   exact operations: a call never gives up half-way), B's then A's 24 bytes stored in the guest's order; the phive timer
+   (P = x5) called around it as the guest calls it, from a frame laid out as the guest's (0x100 bytes below the caller's
+   stack pointer), the motion callbacks too (the list at the context's +0x40: x on the frame at +0x50, each entry's
+   vtable +0xa8 with the guest's return address). Declined (the translation runs), before anything is written: an FPCR
+   with a bit but FZ, Havok's own profiler switched on, a count above SUB_MAX.
+   The check (HL_MATH_CHECK=1, unit "subint") replays: the two arrays' entries of the range are copied, the native
+   driver runs (the timer left out), its results are kept and the entries put back, the translation runs for real and
+   both are compared byte for byte; the translation's stay. In a call with callbacks they run twice (native, then
+   translated): the check holds for callbacks whose effect is only on the vector they are given. */
+#define SUB_NAME_IN 0x83e27395ULL      /* (the phive timer's names, at entry (+0xe) and exit (+2)) */
+#define SUB_NAME_OUT 0x83d0a419ULL
+#define SUB_CONSTANTS 0x83eb09d0ULL    /* (the physics module's constants: a pair at +0x50, the pair "one" at +0x60) */
+#define SUB_FRAME 0x100u
+enum { SUB_MAX = 65536 };
+enum {
+    S_CALLS, S_SOLVER_CALLER, S_FPCR, S_PROFILER_ON, S_CALLBACK, S_BIG, S_NATIVE, S_SLOTS, S_FAST, S_GUARD, S_EXACT,
+    S_A24, S_N_PATH, S_N_SCALED, S_N_ZEROED, S_CLAMP_W, S_CLAMP_V, S_EXTRA_R, S_EXTRA_RS, S_PROFILER_RACE, S_COMPARED,
+    S_MISMATCH, S_CB_CALLS, S_COUNT
+};
+static const char *const sub_name[S_COUNT] = {
+    "calls", "solver-caller", "fpcr", "profiler-on", "callback-slots", "big", "native", "slots", "fast", "guard", "exact",
+    "a24", "n-path", "n-scaled", "n-zeroed", "clamp-w", "clamp-v", "extra-r", "extra-r-scaled", "profiler-race",
+    "compared", "mismatches", "callback-calls"};
+static volatile LONG64 sub_hist[S_COUNT];
+static volatile LONG sub_logged;
+static void sub_count(int h) { InterlockedIncrement64(&sub_hist[h]); }
+static void sub_report(void) {
+    if (!sub_hist[S_CALLS]) return;
+    char line[1000];
+    int n = 0;
+    for (int h = 0; h < S_COUNT && n < (int)sizeof line - 40; h++)
+        n += snprintf(line + n, sizeof line - n, " %s %lld", sub_name[h], (long long)sub_hist[h]);
+    hos_log("hl math: subint:%s", line);
+}
+
+/* the motion of a slot, from B's word at +28 (the pages at the context's +8 -> +0x708) */
+static uint64_t sub_motion(uint64_t T, uint32_t b28) {
+    return G64(G64(G64(T + 8) + 0x708) + ((b28 >> 11) & 0x1ffff8)) + (uint64_t)((b28 >> 8) & 63) * 128;
+}
+
+/* the callbacks' targets, the first few logged (what they are: physics-loops.md 17) */
+static void sub_target(uint64_t obj) {
+    static volatile LONG64 seen[8];
+    const uint64_t fn = G64(G64(obj) + 0xa8);
+    for (int k = 0; k < 8; k++) {
+        if (seen[k] == (LONG64)fn) return;
+        if (!seen[k] && InterlockedCompareExchange64(&seen[k], (LONG64)fn, 0) == 0) {
+            hos_log("hl math: subint: motion callback object %#llx (vtable %#llx) -> %#llx", (unsigned long long)obj,
+                    (unsigned long long)G64(obj), (unsigned long long)fn);
+            return;
+        }
+    }
+}
+
+/* 1 when some slot of the range reaches the motion callbacks (A's word set, B's bit 6, A's half at +30, and the list's
+   mask meets the motion's +124 word | 2) */
+static int sub_callbacks(uint64_t T, uint64_t va, uint64_t vb, int32_t count) {
+    const uint64_t mask = G64(G64(T + 0x40) + 0xff0);
+    if (!mask) return 0;
+    for (int32_t i = 0; i < count; i++) {
+        const uint64_t A = va + (uint64_t)i * 32;
+        const uint32_t b28 = G32(vb + (uint64_t)i * 32 + 28);
+        if (!G64(A + 24) || !(b28 & 0x40) || !*(const uint16_t *)GP(A + 0x1e)) continue;
+        if (mask & ((uint64_t)G32(sub_motion(T, b28) + 0x7c) | 2)) return 1;
+    }
+    return 0;
+}
+
+/* the whole function, natively; the preconditions are the caller's (run_subint). profiler 0: the phive timer left out
+   (the check's replay) */
+static void sub_native(Ctx *c, int profiler) {
+    const uint64_t sp0 = c->x[31], fp0 = c->x[29], lr0 = c->x[30];
+    Sil s = {.c = c, .sp = sp0 - SUB_FRAME, .fp = sp0 - 0x60, .T = c->x[0], .I = c->x[1], .P = c->x[5]};
+    const int32_t first = (int32_t)c->x[2], count = (int32_t)c->x[3];
+    if (s.P && profiler) {
+        c->x[0] = s.P;
+        c->x[1] = SUB_NAME_IN;
+        c->x[2] = SUB_NAME_IN + 0xe;
+        sil_call(&s, 0x800430a0ULL, 0x8182d408ULL);
+    }
+    const uint64_t T = s.T, I = s.I, D = G64(I + 0x10);
+    const uint64_t va = G64(I + 0x68) + (uint64_t)(int64_t)first * 32, vb = G64(I + 0x80) + (uint64_t)(int64_t)first * 32;
+    const hl_math_exact ex = {.ctx = c, .f32 = sil_f32, .add64 = sil_add64, .fz = (c->fpcr & FPCR_FZ) != 0};
+    float g50[2], one[2];
+    memcpy(g50, GP(SUB_CONSTANTS + 0x50), 8);
+    memcpy(one, GP(SUB_CONSTANTS + 0x60), 8);
+    for (int32_t i = 0; i < count; i++) {
+        sub_count(S_SLOTS);
+        const uint64_t A = va + (uint64_t)i * 32, B = vb + (uint64_t)i * 32;
+        const uint64_t a24 = G64(A + 24);
+        if (!a24 && hl_math_sub_step_fast(GP(A), GP(B), GP(D), ex.fz)) {
+            sub_count(S_FAST);
+            HOS_WRITTEN(GP(A), 24);
+            HOS_WRITTEN(GP(B), 24);
+            continue;
+        }
+        const uint32_t b28 = G32(B + 28);
+        uint16_t half = 0;
+        int extra = 0;
+        if (a24) {
+            sub_count(S_A24);
+            const int a30 = *(const uint16_t *)GP(A + 0x1e) != 0;
+            if (b28 & 0x40) {
+                const uint64_t M = (b28 & 31) || a30 ? sub_motion(T, b28) : 0;
+                if (M) half = *(const uint16_t *)GP(M + 0x78);
+                extra = a30 ? 2 : 0;
+                if (a30 && (G64(G64(T + 0x40) + 0xff0) & ((uint64_t)G32(M + 0x7c) | 2))) extra = 3;
+            } else
+                extra = 1;
+        }
+        hl_math_sub_out o;
+        sub_count(hl_math_sub_step(GP(A), GP(B), GP(D), g50, one, half, extra, &ex, &o) == 2 ? S_EXACT : S_GUARD);
+        if (o.n_path) sub_count(o.n_path == 2 ? S_N_SCALED : o.n_path >= 3 ? S_N_ZEROED : S_N_PATH);
+        if (o.clamp_w) sub_count(S_CLAMP_W);
+        if (o.clamp_v) sub_count(S_CLAMP_V);
+        if (extra) sub_count(extra == 1 ? S_EXTRA_R : extra == 2 ? S_EXTRA_RS : S_CALLBACK);
+        memcpy(GP(B), o.b, 24);
+        if (extra == 3) {   /* (the callbacks: x on the frame, each entry whose mask meets the motion's word, x read back) */
+            const uint64_t lists = G64(T + 0x40), x19 = (uint64_t)G32(sub_motion(T, b28) + 0x7c) | 2;
+            memcpy(GP(s.sp + 0x50), o.x, 16);
+            for (int64_t j = 0;;) {
+                const uint64_t e = lists + 0x1000 + (uint64_t)j * 16;
+                if (G64(e) & x19) {
+                    const uint64_t obj = G64(e + 8);
+                    sub_target(obj);
+                    c->x[1] = T;
+                    c->x[2] = G32(B + 28) >> 8;
+                    c->x[3] = s.sp + 0x50;
+                    sil_vcall(&s, obj, 0xa8, 0x8182d86cULL);
+                }
+                if (++j >= (int64_t)(int32_t)G32(lists + 0xff8)) break;
+            }
+            float x[4], a6[6];
+            memcpy(x, GP(s.sp + 0x50), 16);
+            if (hl_math_sub_after(o.a, x, GP(D), &ex, a6) == 2) sub_count(S_EXACT);
+            memcpy(o.a, a6, 24);
+        }
+        memcpy(GP(A), o.a, 24);
+        HOS_WRITTEN(GP(A), 24);
+        HOS_WRITTEN(GP(B), 24);
+    }
+    if (s.P && profiler) {
+        if (*(const uint8_t *)GP(G64(SIL_PROFILER_FLAG)) && G64(s.P + 0x70))
+            sub_count(S_PROFILER_RACE);   /* (switched on during the call: its monitor records are left out) */
+        c->x[0] = s.P;
+        c->x[1] = SUB_NAME_OUT;
+        c->x[2] = SUB_NAME_OUT + 2;
+        sil_call(&s, 0x800431c8ULL, 0x8182d968ULL);
+    }
+    c->x[31] = sp0;
+    c->x[29] = fp0;
+    c->x[30] = lr0;
+    c->fpsr |= FPSR_IXC;
+}
+
+static void sub_check(Unit *u, Ctx *c) {
+    const uint64_t I = c->x[1];
+    const int32_t first = (int32_t)c->x[2], count = (int32_t)c->x[3];
+    const uint32_t n = count > 0 ? (uint32_t)count * 32 : 0;
+    const uint64_t va = G64(I + 0x68) + (uint64_t)(int64_t)first * 32, vb = G64(I + 0x80) + (uint64_t)(int64_t)first * 32;
+    uint8_t *mem = n ? (uint8_t *)malloc((size_t)n * 4) : NULL;
+    if (n && !mem) {
+        bypass = 1;
+        u->translated(c);
+        bypass = 0;
+        return;
+    }
+    uint8_t *a0 = mem, *b0 = mem + n, *a1 = mem + 2 * (size_t)n, *b1 = mem + 3 * (size_t)n;
+    if (n) memcpy(a0, GP(va), n), memcpy(b0, GP(vb), n);
+    SilRegs entry;
+    regs_save(&entry, c);
+    sub_native(c, 0);
+    if (n) {
+        memcpy(a1, GP(va), n), memcpy(b1, GP(vb), n);
+        memcpy(GP(va), a0, n), memcpy(GP(vb), b0, n);
+    }
+    regs_load(c, &entry);
+    bypass = 1;
+    u->translated(c);
+    bypass = 0;
+    InterlockedIncrement64(&u->compared);
+    sub_count(S_COMPARED);
+    for (int side = 0; side < 2 && n; side++) {
+        const uint8_t *now = (const uint8_t *)GP(side ? vb : va), *mine = side ? b1 : a1, *before = side ? b0 : a0;
+        if (!memcmp(now, mine, n)) continue;
+        sub_count(S_MISMATCH);
+        InterlockedIncrement64(&u->mismatches);
+        if (InterlockedIncrement(&sub_logged) > LOG_FIRST) continue;
+        uint32_t off = 0;
+        while (off < n && now[off] == mine[off]) off++;
+        off &= ~31u;
+        char x[120], y[120], z[120], w[120];
+        hex(x, sizeof x, now + off, 32);
+        hex(y, sizeof y, mine + off, 32);
+        hex(z, sizeof z, before + off, 32);
+        hex(w, sizeof w, (side ? a0 : b0) + off, 32);
+        hos_log("hl math: subint MISMATCH %s slot %u of %d (first %d, fpcr %#llx, D %#llx): translated %s / native %s /"
+                " before %s; the other entry before %s", side ? "B" : "A", off / 32, count, first,
+                (unsigned long long)c->fpcr, (unsigned long long)G64(I + 0x10), x, y, z, w);
+    }
+    free(mem);
+}
+
+static int run_subint(Unit *u, Ctx *c) {
+    if (bypass) return 0;
+    if (started != 1) start();
+    if (!u->native_on && !u->check_on) return 0;
+    InterlockedIncrement64(&u->calls);
+    sub_count(S_CALLS);
+    if (c->x[30] == 0x8182f5e0ULL) sub_count(S_SOLVER_CALLER);
+    InterlockedOr(&u->fpcr_or, (LONG)c->fpcr);
+    InterlockedAnd(&u->fpcr_and, (LONG)c->fpcr);
+    if (log_on) {
+        static volatile LONG once;
+        if (!InterlockedExchange(&once, 1)) atexit(sub_report);
+        static volatile LONG64 last;
+        const int64_t now = hos_now_ns(), was = last;
+        if (now - was >= 10000000000LL && InterlockedCompareExchange64(&last, now, was) == was) sub_report();
+    }
+    /* what is declined, before anything is written */
+    if (c->fpcr & ~FPCR_FZ) {
+        sub_count(S_FPCR);
+        InterlockedIncrement64(&u->declined_fpcr);
+        return 0;
+    }
+    if (*(const uint8_t *)GP(G64(SIL_PROFILER_FLAG))) {
+        sub_count(S_PROFILER_ON);
+        InterlockedIncrement64(&u->declined_inputs);
+        return 0;
+    }
+    const int32_t count = (int32_t)c->x[3];
+    if (count > SUB_MAX) {
+        sub_count(S_BIG);
+        InterlockedIncrement64(&u->declined_inputs);
+        return 0;
+    }
+    if (count > 0 && u->check_on) {   /* (the calls with callbacks: counted apart, the callbacks run twice in the check) */
+        const uint64_t I = c->x[1];
+        const int32_t first = (int32_t)c->x[2];
+        if (sub_callbacks(c->x[0], G64(I + 0x68) + (uint64_t)(int64_t)first * 32,
+                          G64(I + 0x80) + (uint64_t)(int64_t)first * 32, count))
+            sub_count(S_CB_CALLS);
+    }
+    if (u->check_on) {
+        sub_check(u, c);
+        return 1;
+    }
+    sub_native(c, 1);
+    sub_count(S_NATIVE);
     InterlockedIncrement64(&u->answered);
     return 1;
 }
@@ -2212,8 +2480,13 @@ static const uint32_t probe_head[PROBE_HEADS] = {0x81b5a468, 0x81b5a508, 0x81b5a
 static volatile LONG64 ph_calls[3][PROBE_HEADS], ph_iters[3][PROBE_HEADS], ph_next;
 static _Thread_local LONG64 ph_call, ph_seen[PROBE_HEADS];
 static _Thread_local int ph_mode;
+static void ps_hit(unsigned i);
 void hl_math_probe_hit(Ctx *A64_NOESC c, unsigned i) {
     (void)c;
+    if (i >= 64) {   /* (the contact solver's heads: its hook starts at 64) */
+        ps_hit(i - 64);
+        return;
+    }
     if (!probe_cloth || i >= PROBE_HEADS) return;
     InterlockedIncrement64(&ph_iters[ph_mode][i]);
     if (ph_seen[i] != ph_call) {
@@ -2236,6 +2509,127 @@ static void probe_heads_report(void) {
     }
 }
 HL_PROBE_HOOK(81b5a3c0, "f96f0ef08f86608d", "81b5a468 81b5a508 81b5a824 81b5a8c8 81b5a968 81b5aa44 81b5ac38 81b5ace4 81b5ade0 81b5b080 81b5b320 81b5b5c0 81b5b86c 81b5bb40 81b5bdec 81b5bfc0 81b5c1a0 81b5c380 81b5c560 81b5c76c 81b5c99c 81b5caa8 81b5cc54 81b5ce40 81b5cee4 81b5cfec 81b5d2b4 81b5d590 81b5d868 81b5db40 81b5de44 81b5e10c 81b5e2f8 81b5e4e0 81b5e6dc 81b5e8dc 81b5eb0c 81b5ed68 81b5ee84 81b5ef20");
+
+/* ---- HL_MATH_PROBE_SOLVER=1: what the contact solver's solveJacobians 0x8177b2a0 is given and which of its loops run
+   (a measurement, physics-loops.md 18) ----
+   Reached through the stream contact solver's vtable: an answer that counts and runs the translation. Before each call
+   it walks the Jacobian stream as the function does (ranges from x4: +0 block, +8 the first record's offset from block
+   +32, +12 the record count, +16 the next range, +24 the stream id that must stay the first range's; a record's size is
+   its byte +3 times 16; a block's used bytes are its first 16 bits, its next block at +8) and counts the records by their
+   header: the normal rows' form (flags 0x300), the friction kind (flags 0x30), "two bodies" (flags bit 6), the second
+   Jacobian type (bit 7), flags bits 10, 11, 13, 14, the deferred lists (byte +2 bits 0-2), the material scaling and the
+   bit-4 path (byte +5), the separate path (byte +6 0xe0), the point count (byte +4); and the parameters' flags (x3 +16,
+   bits 1, 2, 3). A lift hook counts the calls entering each loop head of the function and its iterations. Logged every
+   10 s and at exit. */
+enum { PS_HEADS = 64 };
+static const uint32_t ps_head[] = {0x8177b428, 0x8177b480, 0x8177b790, 0x8177b9b0, 0x8177b9c8, 0x8177b9cc, 0x8177b9d0, 0x8177baa0, 0x8177bb40, 0x8177be60, 0x8177bee8, 0x8177c4e0, 0x8177c538, 0x8177c978, 0x8177cb60, 0x8177cb94, 0x8177cbc4, 0x8177cbc8, 0x8177cbd0, 0x8177cec8, 0x8177cee4, 0x8177d218, 0x8177d234, 0x8177d484, 0x8177d4a8, 0x8177d4ac, 0x8177d4b0, 0x8177d568, 0x8177d5d0, 0x8177d9dc, 0x8177db00, 0x8177dba0, 0x8177dbe4, 0x8177dc80, 0x8177dcc8, 0x8177df98, 0x8177e0e8, 0x8177e3ec, 0x8177e460, 0x8177e4ec, 0x8177e5a4, 0x8177e5cc, 0x8177e6ac, 0x8177e728, 0x8177e7a8, 0x8177e7c4, 0x8177e9e0, 0x8177e9fc, 0x8177ed40, 0x8177eedc};   /* (the lift hook's labels, in its order) */
+static const int ps_nheads = (int)(sizeof ps_head / sizeof ps_head[0]);
+static volatile LONG64 ps_calls, ps_records, ps_ranges, ps_points, ps_pflags[16], ps_form[4][4][2], ps_flag[16],
+    ps_defer[8], ps_b5[16], ps_b6e0, ps_npoints[9], ps_size[16], ps_walk_cut;
+static volatile LONG64 ps_hcalls[PS_HEADS], ps_hiters[PS_HEADS], ps_first_ns;
+static _Thread_local LONG64 ps_call, ps_seen[PS_HEADS];
+static volatile LONG64 ps_next;
+static void ps_report(void) {
+    if (!ps_calls) return;
+    const double s = (hos_now_ns() - ps_first_ns) / 1e9;
+    hos_log("hl math probe solver: %lld calls (%.1f a second), %lld ranges, %lld records, %lld points; parameters' "
+            "flags (x3 +16 bits 1-3) by value: %lld %lld %lld %lld %lld %lld %lld %lld; walks cut %lld",
+            (long long)ps_calls, s > 0 ? ps_calls / s : 0.0, (long long)ps_ranges, (long long)ps_records,
+            (long long)ps_points, (long long)ps_pflags[0], (long long)ps_pflags[1], (long long)ps_pflags[2],
+            (long long)ps_pflags[3], (long long)ps_pflags[4], (long long)ps_pflags[5], (long long)ps_pflags[6],
+            (long long)ps_pflags[7], (long long)ps_walk_cut);
+    char line[1600];
+    int n = snprintf(line, sizeof line, "hl math probe solver: records by form / friction kind / two bodies:");
+    for (int f = 0; f < 4; f++)
+        for (int k = 0; k < 4; k++)
+            for (int t = 0; t < 2; t++)
+                if (ps_form[f][k][t])
+                    n += snprintf(line + n, sizeof line - n, " %#x/%#x/%d %lld", f << 8, k << 4, t,
+                                  (long long)ps_form[f][k][t]);
+    hos_log("%s", line);
+    n = snprintf(line, sizeof line, "hl math probe solver: flag bits (0-15):");
+    for (int b = 0; b < 16; b++) n += snprintf(line + n, sizeof line - n, " %lld", (long long)ps_flag[b]);
+    n += snprintf(line + n, sizeof line - n, "; deferred (byte 2 & 7):");
+    for (int b = 0; b < 8; b++) n += snprintf(line + n, sizeof line - n, " %lld", (long long)ps_defer[b]);
+    n += snprintf(line + n, sizeof line - n, "; byte 5 bits 1-4 by value:");
+    for (int b = 0; b < 16; b++) n += snprintf(line + n, sizeof line - n, " %lld", (long long)ps_b5[b]);
+    n += snprintf(line + n, sizeof line - n, "; byte 6 0xe0 %lld; points 0-8:", (long long)ps_b6e0);
+    for (int b = 0; b < 9; b++) n += snprintf(line + n, sizeof line - n, " %lld", (long long)ps_npoints[b]);
+    n += snprintf(line + n, sizeof line - n, "; size /16 (0-15):");
+    for (int b = 0; b < 16; b++) n += snprintf(line + n, sizeof line - n, " %lld", (long long)ps_size[b]);
+    hos_log("%s", line);
+    n = snprintf(line, sizeof line, "hl math probe solver: loop head: calls entering / iterations:");
+    for (int i = 0; i < ps_nheads && n < (int)sizeof line - 40; i++)
+        if (ps_hcalls[i])
+            n += snprintf(line + n, sizeof line - n, " %x %lld/%lld", ps_head[i], (long long)ps_hcalls[i],
+                          (long long)ps_hiters[i]);
+    hos_log("%s", line);
+}
+static void ps_hit(unsigned i) {
+    if (!probe_solver || i >= PS_HEADS) return;
+    InterlockedIncrement64(&ps_hiters[i]);
+    if (ps_seen[i] != ps_call) {
+        ps_seen[i] = ps_call;
+        InterlockedIncrement64(&ps_hcalls[i]);
+    }
+}
+static void ps_walk(const Ctx *c) {
+    InterlockedIncrement64(&ps_pflags[(*(const uint8_t *)GP(c->x[3] + 16) >> 1) & 7]);
+    uint64_t r = c->x[4];
+    if (!r) return;
+    const uint8_t id = *(const uint8_t *)GP(r + 0x18);
+    long guard = 0;
+    for (; r && *(const uint8_t *)GP(r + 0x18) == id; r = G64(r + 0x10)) {
+        InterlockedIncrement64(&ps_ranges);
+        uint32_t left = G32(r + 0xc);
+        if (!left) continue;
+        uint64_t block = G64(r);
+        uint64_t p = block + 0x20 + *(const uint16_t *)GP(r + 8);
+        uint64_t end = block + 0x20 + *(const uint16_t *)GP(block);
+        for (;;) {
+            if (++guard > 1000000) {
+                InterlockedIncrement64(&ps_walk_cut);
+                return;
+            }
+            const uint16_t f = *(const uint16_t *)GP(p);
+            const uint8_t *h = (const uint8_t *)GP(p);
+            InterlockedIncrement64(&ps_records);
+            InterlockedIncrement64(&ps_form[(f >> 8) & 3][(f >> 4) & 3][(f >> 6) & 1]);
+            for (int b = 0; b < 16; b++)
+                if (f & (1u << b)) InterlockedIncrement64(&ps_flag[b]);
+            InterlockedIncrement64(&ps_defer[h[2] & 7]);
+            InterlockedIncrement64(&ps_b5[(h[5] >> 1) & 15]);
+            if (h[6] == 0xe0) InterlockedIncrement64(&ps_b6e0);
+            InterlockedIncrement64(&ps_npoints[h[4] < 8 ? h[4] : 8]);
+            InterlockedAdd64(&ps_points, h[4]);
+            InterlockedIncrement64(&ps_size[h[3] < 15 ? h[3] : 15]);
+            if (left < 2 || !h[3]) break;
+            left--;
+            p += (uint64_t)h[3] * 16;
+            if (p >= end) {
+                block = G64(block + 8);
+                if (!block) break;
+                p = block + 0x20;
+                end = p + *(const uint16_t *)GP(block);
+            }
+        }
+    }
+}
+static int solver_probe_on(void) { return probe_solver && hl_supported_build(); }
+static void solver_probe_answer(Ctx *A64_NOESC c) {
+    static A64Fn tr;
+    if (!tr) tr = hl_translated(0x8177b2a0ULL);
+    if (!ps_first_ns) InterlockedCompareExchange64(&ps_first_ns, hos_now_ns(), 0);
+    InterlockedIncrement64(&ps_calls);
+    ps_call = InterlockedIncrement64(&ps_next);
+    ps_walk(c);
+    tr(c);
+    static volatile LONG64 last;
+    const int64_t now = hos_now_ns(), was = last;
+    if (now - was >= 10000000000LL && InterlockedCompareExchange64(&last, now, was) == was) ps_report();
+}
+HL_ANSWER(0x8177b2a0ULL, solver_probe_answer, solver_probe_on, "the contact solver's solveJacobians (a probe)")
+HL_PROBE_HOOK(8177b2a0, "876a71bb9a7880cc,44e85d5d5495e07f", "8177b428 8177b480 8177b790 8177b9b0 8177b9c8 8177b9cc 8177b9d0 8177baa0 8177bb40 8177be60 8177bee8 8177c4e0 8177c538 8177c978 8177cb60 8177cb94 8177cbc4 8177cbc8 8177cbd0 8177cec8 8177cee4 8177d218 8177d234 8177d484 8177d4a8 8177d4ac 8177d4b0 8177d568 8177d5d0 8177d9dc 8177db00 8177dba0 8177dbe4 8177dc80 8177dcc8 8177df98 8177e0e8 8177e3ec 8177e460 8177e4ec 8177e5a4 8177e5cc 8177e6ac 8177e728 8177e7a8 8177e7c4 8177e9e0 8177e9fc 8177ed40 8177eedc", 64);
 
 /* ---- HL_MATH_PROBE_CLOTH=1: what Havok Cloth's collide and solve (0x81b5a3c0) is called with (a measurement) ----
    Gates on 0x81b5a3c0 and on 0x81b8c000 that only count and let the translation run: calls a second of each; the mode
@@ -2306,6 +2700,7 @@ HL_GATE(81746440, "851bc99bf31be697") { return timed(&units[U1], c, run); }
 HL_GATE(800a8400, "42b7877d24ec9c57") { return timed(&units[SPHERE], c, run); }
 HL_GATE(817d9d80, "fff55648d2f990a0") { return timed(&units[U3], c, run_body); }
 HL_GATE(8182dc20, "34e889a38dac6751") { return timed(&units[SIL], c, run_sil); }
+HL_GATE(8182d2c0, "f17e224529c19ed6") { return timed(&units[SUBINT], c, run_subint); }
 HL_GATE(817036a0, "b55701fae919e72f") { return timed(&units[RELXF], c, run); }
 HL_GATE(81c7f880, "19080c61db3e646a") { return timed(&units[BEND], c, run_bend); }
 HL_GATE(81b5a3c0, "f96f0ef08f86608d") {
