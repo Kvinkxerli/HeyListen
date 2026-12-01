@@ -69,7 +69,7 @@ def wiring():
     need("loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR" in block(draw, "void begin_pass(VkCommandBuffer cmd, const Targets& at)"), "begin_pass takes the clear")
     need("aspect == all_aspects" in block(draw, "void clear_depth_stencil("), "a depth clear becomes a loadOp only when it covers every aspect")
     need('getenv("RX_VK_SHADOW_SHIFT")' in tex and "x.shrink = shift;" in tex and "d.width >= 8192" in tex, "the shadow map shrinks only by RX_VK_SHADOW_SHIFT, from 8192 texels")
-    need("if (tex.shrink && tex.image)" in block(tex, "bool upload_inner(Texture& tex, const Ranges* dirty) {"), "a shrunk map gets no upload of the guest's storage")
+    need("if ((tex.shrink || tex.fit_w) && tex.image)" in block(tex, "bool upload_inner(Texture& tex, const Ranges* dirty) {"), "a shrunk map, or one made at a size class (RX_VK_DEPTH_BUCKET), gets no upload of the guest's storage")
     need("at.n == 0 && at.depth ? at.depth->shrink : 0" in draw, "the viewport and scissor shrink with the map")
     return fails
 

@@ -2732,7 +2732,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     // (depth-stencil: the depth aspect only; packed D24S8 storage is not copied into it as is: such targets are
     // rendered, not uploaded)
     if (tex.aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) return false;
-    if (tex.shrink && tex.image) {   // (RX_VK_SHADOW_SHIFT: its guest storage is another size's; the game clears the map before it draws it)
+    if ((tex.shrink || tex.fit_w) && tex.image) {   // (RX_VK_SHADOW_SHIFT: its guest storage is another size's; the game clears the map before it draws it)
         texture_resident_flush(&tex);
         const VkImageSubresourceRange range{tex.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
         const VkClearDepthStencilValue z{0.0f, 0};
@@ -3187,6 +3187,29 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             x.width = std::max(1u, x.width >> shift), x.height = std::max(1u, x.height >> shift);
             static int told;
             if (told++ < 4) logf("vk: shadow map %ux%u made %ux%u (RX_VK_SHADOW_SHIFT=%u)", d.width, d.height, x.width, x.height, shift);
+        }
+    }
+    {   // (REFONTE R2, RX_VK_DEPTH_BUCKET=<texels>, off by default) The game's dynamic shadow maps are square depth-only targets whose
+        // size slides a few percent from frame to frame (1920, 1876, 1822, 1765, 1705 ...): no two frames ask for the same image, so
+        // the render target pool cannot hand one back, and each is a vkCreateImage and a bind in the driver, and a destroy a few
+        // presents later (the 3050's Market: 8 to 10 a frame, 28,944 let go in a run; image creation and destruction were 4.4 % of
+        // the order thread's frame, sample rf-3050-mkt). Here such a map is made at the nearest multiple of the bucket: a few
+        // sizes that come back, taken from the pool. The guest still addresses it at its own size: its draws' viewport and scissor
+        // and its clears are scaled to the image's (vk_draw.cpp), and nothing is uploaded into it. What reads it by normalized
+        // coordinates sees the same map at up to bucket / 2 texels more or fewer a side
+        static const uint32_t bucket = [] {
+            const char* e = getenv("RX_VK_DEPTH_BUCKET");
+            const uint32_t v = e ? (uint32_t)std::clamp(atoi(e), 0, 1024) : 0;
+            if (v) logf("vk: sliding depth-only targets made at multiples of %u texels (RX_VK_DEPTH_BUCKET)", v);
+            return v;
+        }();
+        if (bucket && as_target && !x.shrink && depth && x.aspect == VK_IMAGE_ASPECT_DEPTH_BIT && d.target == NVN_TEXTURE_TARGET_2D &&
+            d.width == d.height && d.width >= 512 && d.width < 8192 && d.samples <= 1 && d.depth <= 1 && d.levels <= 1 && d.width % bucket) {
+            const uint32_t side = std::max(bucket, (d.width + bucket / 2) / bucket * bucket);
+            x.fit_w = x.width, x.fit_h = x.height;
+            x.width = x.height = side;
+            static std::atomic<int64_t> st_fit{0};
+            if (st_fit.fetch_add(1, std::memory_order_relaxed) < 6) logf("vk: depth target %ux%u made %ux%u (RX_VK_DEPTH_BUCKET)", d.width, d.height, side, side);
         }
     }
     switch (d.target) {

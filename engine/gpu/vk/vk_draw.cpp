@@ -5475,6 +5475,7 @@ int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, boo
     std::memcpy(raw + atb, &prog, 8);
     return atb + 8;
 }
+VkRect2D fit_rect(int32_t x, int32_t y, int32_t rw, int32_t rh, uint32_t gw, uint32_t gh, uint32_t w, uint32_t h);   // (RX_VK_DEPTH_BUCKET, below)
 
 void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh) {
     Pass& ps = pass();   // (hookshot, once: the accessor is a call and a thread-local read at each use (__tls_get_addr in the shared library). The same object for the thread's life: draw_begin_recording resets it in place)
@@ -5530,15 +5531,24 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
                     std::find(footprint.begin(), footprint.end(), cur_program->key) != footprint.end();
     // the viewport upside down (negative height): NVN's NDC has +y up, Vulkan's down
     float vx = s.viewport[0][0], vy = s.viewport[0][1], vw = s.viewport[0][2], vh = s.viewport[0][3];
-    if (vw == 0.0f && vh == 0.0f) vx = 0, vy = 0, vw = (float)at.width, vh = (float)at.height;
+    const bool given_whole = vw == 0.0f && vh == 0.0f;   // (no viewport given: the image's own size, nothing to scale)
+    if (given_whole) vx = 0, vy = 0, vw = (float)at.width, vh = (float)at.height;
     const uint32_t shrink = at.n == 0 && at.depth ? at.depth->shrink : 0;   // (RX_VK_SHADOW_SHIFT: the guest's coordinates are of the bigger map)
     if (shrink) {
         const float k = 1.0f / (float)(1u << shrink);
         vx *= k, vy *= k, vw *= k, vh *= k;
     }
+    // (RX_VK_DEPTH_BUCKET: a depth-only target made at a size class of its own: the guest's coordinates are of its own size)
+    const Texture* const fit = at.n == 0 && at.depth && at.depth->fit_w ? at.depth : nullptr;
+    if (fit && !given_whole) {
+        const float kx = (float)at.width / (float)fit->fit_w, ky = (float)at.height / (float)fit->fit_h;
+        vx *= kx, vw *= kx, vy *= ky, vh *= ky;
+    }
     d.vp = {vx, vy + vh, vw, -vh, std::clamp(s.depth_near, 0.0f, 1.0f), std::clamp(s.depth_far, 0.0f, 1.0f)};
     d.sc = {{0, 0}, {at.width, at.height}};
-    if (s.scissor[2] > 0 && s.scissor[3] > 0) {
+    if (fit && s.scissor[2] > 0 && s.scissor[3] > 0) {
+        d.sc = fit_rect(s.scissor[0], s.scissor[1], s.scissor[2], s.scissor[3], fit->fit_w, fit->fit_h, at.width, at.height);
+    } else if (s.scissor[2] > 0 && s.scissor[3] > 0) {
         const int32_t x0 = std::max(0, s.scissor[0] >> shrink), y0 = std::max(0, s.scissor[1] >> shrink);
         const int32_t x1 = std::min<int32_t>((s.scissor[0] + s.scissor[2] + (1 << shrink) - 1) >> shrink, (int32_t)at.width);
         const int32_t y1 = std::min<int32_t>((s.scissor[1] + s.scissor[3] + (1 << shrink) - 1) >> shrink, (int32_t)at.height);
@@ -5813,6 +5823,15 @@ void make_dummies() {
 
 // ---- clears: between the draws of a pass, cut by scissor 0 (as deko3d programs every clear), a channel mask with
 // a full-screen triangle (vkCmdClearAttachments has no write mask; TOTK's maxwell.md 1.3) ----
+/// (RX_VK_DEPTH_BUCKET) a rectangle given in a target's guest size (gw x gh), in the image's (w x h): rounded outwards, clamped
+VkRect2D fit_rect(int32_t x, int32_t y, int32_t rw, int32_t rh, uint32_t gw, uint32_t gh, uint32_t w, uint32_t h) {
+    const int64_t x0 = std::clamp<int64_t>((int64_t)x * w / gw, 0, w), y0 = std::clamp<int64_t>((int64_t)y * h / gh, 0, h);
+    const int64_t x1 = std::clamp<int64_t>(((int64_t)(x + rw) * w + gw - 1) / gw, 0, w);
+    const int64_t y1 = std::clamp<int64_t>(((int64_t)(y + rh) * h + gh - 1) / gh, 0, h);
+    return {{(int32_t)x0, (int32_t)y0}, {(uint32_t)std::max<int64_t>(0, x1 - x0), (uint32_t)std::max<int64_t>(0, y1 - y0)}};
+}
+/// The scissor as a clear's rectangle in a target that may be a depth-only one made at another size (shift, or the fit)
+VkRect2D clear_rect_of(const NvnState& s, uint32_t w, uint32_t h, const Texture* depth);
 VkRect2D clear_rect(const NvnState& s, uint32_t w, uint32_t h, uint32_t shift = 0) {
     VkRect2D r{{0, 0}, {w, h}};
     if (s.scissor[2] > 0 && s.scissor[3] > 0) {
@@ -5822,6 +5841,11 @@ VkRect2D clear_rect(const NvnState& s, uint32_t w, uint32_t h, uint32_t shift = 
         r = {{x0, y0}, {(uint32_t)std::max(0, x1 - x0), (uint32_t)std::max(0, y1 - y0)}};
     }
     return r;
+}
+VkRect2D clear_rect_of(const NvnState& s, uint32_t w, uint32_t h, const Texture* depth) {
+    if (depth && depth->fit_w && s.scissor[2] > 0 && s.scissor[3] > 0)
+        return fit_rect(s.scissor[0], s.scissor[1], s.scissor[2], s.scissor[3], depth->fit_w, depth->fit_h, w, h);
+    return clear_rect(s, w, h, depth ? depth->shrink : 0);
 }
 
 /// The SPIR-V of a module with its Location 0 output moved to location (masked clears of target n)
@@ -5997,7 +6021,7 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     if (index < 0 || index >= at.n || !at.color_view[index]) return;
     clear_after_draws(cmd);
     const uint32_t lw = at.width, lh = at.height;
-    const VkRect2D rect = clear_rect(s, lw, lh, at.depth ? at.depth->shrink : 0);
+    const VkRect2D rect = clear_rect_of(s, lw, lh, at.depth);
     const bool as_load = load_clear_on() && mask == 0xF && rect.offset.x == 0 && rect.offset.y == 0 && rect.extent.width == lw &&
                          rect.extent.height == lh && !pass_continues(at);
     if (as_load) {
@@ -6055,7 +6079,7 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
         if (logged++ < 4) logf("vk: stencil clear with write mask %#x: cleared whole", stencil_mask);
     }
     clear_after_draws(cmd);
-    const VkRect2D rect = clear_rect(s, at.width, at.height, at.depth ? at.depth->shrink : 0);
+    const VkRect2D rect = clear_rect_of(s, at.width, at.height, at.depth);
     const VkImageAspectFlags all_aspects = (depth_aspect(at.depth_format) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
                                            (has_stencil(at.depth_format) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
     const bool as_load = load_clear_on() && aspect == all_aspects && (!has_stencil(at.depth_format) || (stencil_mask & 0xFF) == 0xFF) &&
