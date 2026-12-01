@@ -173,3 +173,15 @@ Block R, the game's own rendering (bounds the 3050 at 1440p native: GPU 14.5 ms 
   resolution and becomes the bound as soon as the GPU is relieved.
 - 1 Dec 15:20, block G piece 1 on the 5070 (3 rounds each): `HL_VIS=1` 114.0 against 116.4 fps (noise); `HL_MAINLOOP=1` 111.3
   against 111.2. Neither is a gain. Piece 2 next: the culling job's sleeps.
+- 1 Dec 16:00, block G piece 2, the culling job's sleeps: read at the site (lr 0x8009a478; our words, nothing quoted). The item is
+  the small scheduler visibility-job.md describes: a thread that finds no part left to take, while the item's counter says the
+  parts are not all done, sleeps 20 us and looks again; the main thread joins the item the same way. So the sleeps are the
+  JOIN of the visibility item, not a wait for a result: the main thread cannot go on before the last worker's part is done
+  whatever replaces the poll. An event instead of the poll would save the polling threads' CPU (0.7 to 1.6 ms of a thread a
+  frame) and at most one 20 us step of wall time. NOT a lever for the frame time. Closed.
+  What is left of block G is real work: the 54-job pass (executor work, one executor alone 27 % of it), the visibility item's
+  own work (4.37 ms of CPU a frame over its threads, visibility-job.md) and the main thread's own 2.9 / 4.7 ms. The next piece
+  is the serial stretches of the 54-job pass: critical-jobs.md's "first three replacements" (the Havok solver task 0x819b8e20
+  and the Jacobian builder 0x819aeae8, bounded numeric code, as native kernels), then a sample of the main thread alone to
+  split its own work.
+- The 3050's session started the pool-idle A/B (rfchain6 / rf10.sh; NOTE its arms: A = RX_VK_POOL_IDLE=600, B = default).
