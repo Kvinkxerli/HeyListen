@@ -66,6 +66,9 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define R_PATH_NOT_FOUND 0x202
 static int hos_trace;
 static int fs_trace(void) { return 0; }
+/* (nn_fs.c, CRASH2: the HOS_FS_HIDE test switch and the missing System/ file note; nothing hidden here) */
+static int fs_hidden(const char *g, int want_write) { (void)g; (void)want_write; return 0; }
+static void fs_told_missing(const char *g, int want_write) { (void)g; (void)want_write; }
 static void hos_log(const char *f, ...) { (void)f; }
 static const char *gstr(uint64_t a) { return (const char *)(uintptr_t)a; }
 
