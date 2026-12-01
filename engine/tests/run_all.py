@@ -84,6 +84,7 @@ ARGS = {
     "tests/test_display_startup_failure.py": ["--cxx", "{cxx}"],
     "tests/test_wayland_libdecor_hint.py": ["--cxx", "{cxx}"],
     "tests/test_frame_wait_bounds.py": ["--cxx", "{cxx}"],
+    "tests/test_draw_capture.py": ["--cxx", "{cxx}"],
     "tests/test_fallback_buffer_cleanup.py": ["--cxx", "{cxx}"],
     "tests/test_capture_resources.py": ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"],
     "tests/test_capture_readback_visibility.py": ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"],

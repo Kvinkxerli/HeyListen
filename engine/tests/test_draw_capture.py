@@ -1,0 +1,72 @@
+# Copyright (C) 2026 Sacrappy
+# Additional terms under GNU GPL v3 section 7(b): see ADDITIONAL-TERMS.md
+
+"""(WP3 step 1) RX_VK_DRAW_CAPTURE: the capture-and-compare scaffold of the flat draw array (gpu/vk/draw_capture.h; no game or GPU).
+
+By the text of gpu/vk/vk_replay.cpp: off by default; the flat record is made where the walk does not record (not a worker), before
+the draw counter moves; the executed record is made right before every draw() call of the four draw ops, with the serial the
+occlusion counters use; the comparison is made at the present. Then the header's logic is compiled and run (tests/test_draw_capture.cpp).
+
+    python -I -B tests/test_draw_capture.py [--cxx clang++]
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def need(cond, why):
+    if not cond:
+        raise SystemExit("FAIL: " + why)
+
+
+def check_source():
+    rp = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
+    on = rp[rp.index("bool drawcap_on()"):]
+    on = on[:on.index("return on;")]
+    need('getenv("RX_VK_DRAW_CAPTURE")' in on and on.count("getenv") == 1 and "static const bool on" in on,
+         "the switch is read once, from RX_VK_DRAW_CAPTURE, and is off when unset (e && atoi(e) != 0)")
+    need("e && atoi(e) != 0" in on, "off unless set to a non-zero number")
+    # the flat record: not a worker, before the counter of the draw moves
+    flat = rp.index("drawcap_flat(h.op, a, avail, s, occ_serial)")
+    line = rp[rp.rindex("\n", 0, flat) + 1:rp.index("\n", flat)]
+    need(line.strip().startswith("if (!worker && drawcap_is_draw(h.op) && drawcap_on())"), "the flat record's guard: " + line)
+    need(rp.index("if (worker) occ_wserial++;", flat) - flat < 400, "the flat record is not right before the counters move")
+    # every one of the four draw ops: executed record, then draw(), with the serial the OccSlot has
+    for op in ("NOP_DRAW", "NOP_DRAW_IDX", "NOP_DRAW_INDIRECT", "NOP_DRAW_MESH"):
+        need("if (drawcap_on()) drawcap_exec(%s, da, s, worker ? occ_wserial : occ_serial);" % op in rp, "no executed record for " + op)
+    need(len(re.findall(r"drawcap_exec\(NOP_\w+, da, s", rp)) == 4, "four executed records")
+    need(len(re.findall(r"drawcap_exec\(NOP_\w+, da, s, worker \? occ_wserial : occ_serial\);[^\n]*\n\s*draw\(cmd, s, da\);", rp)) == 4,
+         "an executed record is not right before its draw()")
+    need("if (drawcap_on()) drawcap_frame_end((int64_t)presents);" in rp, "no comparison at the present")
+    # the flat decode has the four ops
+    fl = rp[rp.index("void drawcap_flat("):rp.index("void drawcap_exec(")]
+    for t in ("nvn_p_draw>", "nvn_p_draw_idx>", "nvn_p_draw_indirect>", "nvn_p_draw_mesh>"):
+        need(t in fl, "the flat decode lacks " + t)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cxx", default="g++")
+    args = parser.parse_args()
+    check_source()
+    cxx = shutil.which(args.cxx)
+    if not cxx:
+        raise SystemExit("C++ compiler not found: " + args.cxx)
+    env = dict(os.environ)
+    env["PATH"] = str(Path(cxx).parent) + os.pathsep + env.get("PATH", "")   # (a MinGW compiler's runtime DLLs)
+    with tempfile.TemporaryDirectory(prefix="draw-capture-") as tmp:
+        exe = Path(tmp) / ("draw-capture.exe" if os.name == "nt" else "draw-capture")
+        subprocess.run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
+                        str(ROOT / "tests/test_draw_capture.cpp"), "-o", str(exe)], check=True, env=env)
+        subprocess.run([str(exe)], check=True, env=env)
+    print("draw capture: ok")
+
+
+if __name__ == "__main__":
+    main()

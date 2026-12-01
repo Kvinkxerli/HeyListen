@@ -68,6 +68,7 @@
 #include "vk_present_trace.h"
 
 #include "vk_internal.h"
+#include "draw_capture.h"
 #include "vk_tl_clock.h"   // (RX_VK_TL: the timeline's host time domain)
 #include "vk_lag.h"   // (RX_VK_LAG_LOG)
 #include "readback_late.h"   // (RX_VK_READBACK_LATE)
@@ -2644,6 +2645,100 @@ void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_
     mesh_conv_batch(cmd, items.data(), items.size());
 }
 
+// ---- (HeyListen, refactor WP3 step 1, RX_VK_DRAW_CAPTURE=1; off by default) the flat draw list and its comparison with the draws the
+// existing path executes (gpu/vk/draw_capture.h has what is compared). The flat record of a draw is made where the stream is walked
+// in order without recording (the dry pass, or the serial walk), by decoding the draw's payload here; the executed record is made from
+// the arguments the path hands draw(). Both go to one store; the present compares them. Nothing else reads or changes anything ----
+bool drawcap_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRAW_CAPTURE");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
+drawcap::Store drawcap_store;
+bool drawcap_is_draw(uint32_t op) { return op == NOP_DRAW || op == NOP_DRAW_IDX || op == NOP_DRAW_INDIRECT || op == NOP_DRAW_MESH; }
+uint64_t drawcap_prog(const NvnState& s) {
+    uint64_t h = drawcap::mix(1469598103934665603ull, s.has_prog);
+    if (!s.has_prog) return h;
+    h = drawcap::mix(h, s.prog.nstage), h = drawcap::mix(h, s.prog.serial);
+    for (uint32_t i = 0; i < s.prog.nstage && i < 6; i++) h = drawcap::mix(h, s.prog.sd[i].data), h = drawcap::mix(h, s.prog.sd[i].control);
+    return h;
+}
+uint64_t drawcap_pass(const NvnState& s) {
+    uint64_t h = drawcap::mix(1469598103934665603ull, (uint64_t)(uint32_t)s.rt.n);
+    for (int i = 0; i < s.rt.n && i < 8; i++) h = drawcap::mix(h, (uint64_t)(uintptr_t)s.rt.color[i]);
+    return drawcap::mix(h, (uint64_t)(uintptr_t)s.rt.depth);
+}
+drawcap::Rec drawcap_rec(uint32_t op, const DrawArgs& d, const NvnState& s, uint64_t serial) {
+    drawcap::Rec r;
+    r.serial = serial, r.op = (int32_t)op, r.prog = drawcap_prog(s), r.pass = drawcap_pass(s);
+    r.prim = d.prim, r.itype = d.itype, r.count = d.count, r.first = d.first, r.base_vertex = d.base_vertex;
+    r.base_instance = d.base_instance, r.instances = d.instances, r.ibuf = d.ibuf, r.indirect = d.indirect, r.count_addr = d.count_addr;
+    r.max = d.max, r.stride = d.stride, r.groups[0] = d.groups[0], r.groups[1] = d.groups[1], r.groups[2] = d.groups[2];
+    r.first_task = d.first_task, r.indexed = d.indexed, r.mesh = d.mesh;
+    r.enabled = s.render_enabled && !s.raster_discard;
+    return r;
+}
+/// The walk without recording passes a draw: its flat record (its own decode of the payload)
+void drawcap_flat(uint32_t op, const uint8_t* a, uint32_t avail, const NvnState& s, uint64_t serial) {
+    DrawArgs da;
+    switch (op) {
+    case NOP_DRAW: {
+        const auto d = payload<nvn_p_draw>(a, avail);
+        da.prim = d.prim, da.first = d.first, da.count = d.count, da.base_instance = d.base_instance, da.instances = d.instances;
+        break;
+    }
+    case NOP_DRAW_IDX: {
+        const auto d = payload<nvn_p_draw_idx>(a, avail);
+        da.prim = d.prim, da.indexed = true, da.itype = d.itype, da.count = d.count, da.base_vertex = d.base_vertex;
+        da.base_instance = d.base_instance, da.instances = d.instances, da.ibuf = d.ibuf;
+        break;
+    }
+    case NOP_DRAW_INDIRECT: {
+        const auto d = payload<nvn_p_draw_indirect>(a, avail);
+        da.prim = d.prim, da.indexed = d.indexed != 0, da.itype = d.itype, da.indirect = d.indirect, da.count_addr = d.count_addr;
+        da.max = d.max, da.stride = d.stride, da.ibuf = d.ibuf;
+        break;
+    }
+    default: {   // NOP_DRAW_MESH
+        const auto d = payload<nvn_p_draw_mesh>(a, avail);
+        da.mesh = true, da.groups[0] = d.y, da.groups[1] = 1, da.groups[2] = 1;
+        if (d.kind == 0) da.first_task = d.x;
+        da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
+        break;
+    }
+    }
+    drawcap_store.add_flat(drawcap_rec(op, da, s, serial));
+}
+/// The existing path hands a draw to draw(): its executed record
+void drawcap_exec(uint32_t op, const DrawArgs& da, const NvnState& s, uint64_t serial) {
+    drawcap_store.add_exec(drawcap_rec(op, da, s, serial));
+}
+/// At a present: the frame's two lists compared, logged
+void drawcap_frame_end(int64_t present) {
+    static int64_t frames = 0, equal = 0, bad = 0, draws = 0, passes = 0, missing = 0, extra = 0, different = 0, pass_diff = 0, shown = 0;
+    const drawcap::Result r = drawcap_store.end_frame();
+    if (!r.flat_draws && !r.exec_draws && !r.missing && !r.extra && !r.disabled) return;
+    frames++, draws += (int64_t)r.exec_draws, passes += (int64_t)r.exec_passes;
+    if (r.equal()) equal++;
+    else bad++, missing += (int64_t)r.missing, extra += (int64_t)r.extra, different += (int64_t)r.different, pass_diff += (int64_t)r.pass_diff;
+    if (frames <= 6 || (!r.equal() && shown < 24) || frames % 120 == 0) {
+        if (!r.equal()) shown++;
+        logf("vk: drawcap: present %lld: flat %llu draws in %llu passes hash %016llx, executed %llu draws in %llu passes hash %016llx "
+             "(%llu left out as disabled): %s%s%s",
+             (long long)present, (unsigned long long)r.flat_draws, (unsigned long long)r.flat_passes, (unsigned long long)r.flat_hash,
+             (unsigned long long)r.exec_draws, (unsigned long long)r.exec_passes, (unsigned long long)r.exec_hash,
+             (unsigned long long)r.disabled, r.equal() ? "EQUAL" : "DIFFERENT (missing ", r.equal() ? "" : std::to_string(r.missing).c_str(),
+             r.equal() ? "" : (std::string(", extra ") + std::to_string(r.extra) + ", different " + std::to_string(r.different) +
+                               ", passes differing " + std::to_string(r.pass_diff) + "; first " + r.first + ")").c_str());
+    }
+    if (frames % 120 == 0)
+        logf("vk: drawcap: %lld frames compared, %lld equal, %lld not; %.0f draws and %.1f passes a frame; missing %lld, extra %lld, different %lld, "
+             "passes differing %lld", (long long)frames, (long long)equal, (long long)bad, (double)draws / frames, (double)passes / frames,
+             (long long)missing, (long long)extra, (long long)different, (long long)pass_diff);
+}
+
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {
     const Mode mode = rmode;
     const bool dry = mode == Mode::Dry, worker = mode == Mode::Worker;
@@ -3226,6 +3321,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 da.prim = d.prim, da.first = d.first, da.count = d.count;
                 da.base_instance = d.base_instance, da.instances = d.instances;
                 OccSlot os(worker ? occ_wserial : occ_serial, s.samples_passed == 0);
+                if (drawcap_on()) drawcap_exec(NOP_DRAW, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1)
                 draw(cmd, s, da);
             }
             s.samples_passed += 16;
@@ -3239,6 +3335,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 da.base_vertex = d.base_vertex, da.base_instance = d.base_instance, da.instances = d.instances;
                 da.ibuf = d.ibuf;
                 OccSlot os(worker ? occ_wserial : occ_serial, s.samples_passed == 0);
+                if (drawcap_on()) drawcap_exec(NOP_DRAW_IDX, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1)
                 draw(cmd, s, da);
             }
             s.samples_passed += 16;
@@ -3252,6 +3349,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
                 da.ibuf = d.ibuf;
                 OccSlot os(worker ? occ_wserial : occ_serial, s.samples_passed == 0);
+                if (drawcap_on()) drawcap_exec(NOP_DRAW_INDIRECT, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1)
                 draw(cmd, s, da);
             }
             s.samples_passed += 16;
@@ -3273,6 +3371,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
                 da.op = p;   // (RX_VK_MESH_CONV=2: mesh_conv_at_barrier's scan named it by this)
                 OccSlot os(worker ? occ_wserial : occ_serial, s.samples_passed == 0);
+                if (drawcap_on()) drawcap_exec(NOP_DRAW_MESH, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1)
                 draw(cmd, s, da);
             }
             s.samples_passed += 16;
@@ -3290,6 +3389,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         }
         default: break;
         }
+        if (!worker && drawcap_is_draw(h.op) && drawcap_on()) drawcap_flat(h.op, a, avail, s, occ_serial);   // (WP3 step 1: the flat record, before the counter moves)
         if (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT || h.op == NOP_DRAW_MESH ||
             h.op == NOP_DISPATCH || h.op == NOP_DISPATCH_INDIRECT) {
             if (worker) occ_wserial++;
@@ -8155,6 +8255,7 @@ void do_present(const nvn_tex* t, const int crop[4]) {
                                      std::memory_order_relaxed);
             }
         }
+        if (drawcap_on()) drawcap_frame_end((int64_t)presents);   // (WP3 step 1, RX_VK_DRAW_CAPTURE)
         occ_present(presents, occ_serial, completed());
         if (presents == 1) hang_watch_start();
         {   // (EvilBoyce, diagnostics) RX_VK_WATCH_CPU=<present>:<gpu address>[,...] (hex addresses): from that present on, the
