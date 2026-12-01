@@ -118,11 +118,11 @@ def main():
     # vkGetPipelineCacheData alone, or around the mapped write's one fetch, never across a file's write)
     save = cut(draw, "void pipeline_cache_save(bool force) {", "\n}\n")
     assert "PcacheFetch lock(wait_ms, queue);" in save and "if (!had)" in save and "kFetchPutOffs" in save
-    assert save.count("vkGetPipelineCacheData") == 1, "a fetch in the save outside its locked fetch"
+    assert save.count("pcache_get_data(") == 1, "a fetch in the save outside its locked fetch"
     assert save.count("return put_off_now();") == 3, "a save whose fetch was put off is lost without a log line"
     # (FOOT3: after the release the play file's save fetches the same cache, its two calls each under the fetch's lock)
     play = cut(draw, "void pcache_play_save(bool force) {", "\n}\n")
-    assert play.count("vkGetPipelineCacheData") == 2 and play.count("PcacheFetch lock(") == 2, \
+    assert play.count("pcache_get_data(") == 2 and play.count("PcacheFetch lock(") == 2, \
         "a fetch in the play file's save outside its locked fetch"
     assert "guarded_compute(pcache," not in draw, "a build with pcache that does not hold it from a fetch"
     # (the masked clear's pipeline too, through guarded_graphics_held since the Intel gate: a raw create with pcache is none)
@@ -131,15 +131,16 @@ def main():
     # save hold it shared and read pcache under it, never the caller's copy, and the old cache goes after the swap is let go)
     for held in ("VkResult guarded_graphics_held(", "VkResult guarded_compute_held("):
         body = cut(draw, held, "\n}\n")
-        assert "const PcacheSwapHold swap;" in body and "if (cache) cache = pcache;" in body, held + " without the release's hold"
+        assert "const PcacheSwapHold swap;" in body and "if (cache) cache = pcache_usable();" in body, held + " without the release's hold"
     assert "const PcacheSwapHold swap;" in save and "if (pcache_released.load(std::memory_order_acquire)) return;" in save, \
         "the main file's save without the release's hold"
     release = cut(draw, "if (release && !pre->background && pcache && !pcache_released.load()) {", "\n    }\n")
     assert "std::unique_lock swap(pcache_swap_mu);" in release, "the release swaps the cache without the exclusive hold"
     assert release.index("swap.unlock();") < release.index("vkDestroyPipelineCache(dev.device, old, nullptr);")
     assert release.index("pcache = fresh;") < release.index("pcache_released.store(true, std::memory_order_release);")
-    assert draw.count("vkGetPipelineCacheData(") == 5, \
-        "a fetch outside the locked ones (the save's, the mapped write's under it, the play save's two, and pcache_init's size query before any build)"
+    assert draw.count("vkGetPipelineCacheData(") == 2 and draw.count("pcache_get_data(") == 6, \
+        "a fetch outside pcache_get_data (CRASH1: the guarded wrapper; its callers: the save's, the mapped write's under it, " \
+        "the play save's two, and pcache_init's size query before any build)"
     with tempfile.TemporaryDirectory(prefix="pcache-fetch-") as tmp:
         source, exe = Path(tmp) / "check.cpp", Path(tmp) / "check.exe"
         source.write_text(HEAD + lock + MAIN, encoding="utf-8")

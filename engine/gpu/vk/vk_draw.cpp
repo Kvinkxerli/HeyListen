@@ -982,6 +982,62 @@ bool pcache_misses_only() {
 // size: data the cache took in since. The pipeline creation feedback cannot tell the new ones apart: NVIDIA's driver reports
 // most precompiled pipelines as not found in the app's cache (~460 of ~12,900 here), which it then serves from its own.
 std::atomic<size_t> pcache_saved_size{0};
+// (CRASH1, issue 55) Intel's Windows driver faults inside vkGetPipelineCacheData (igvk64.dll, a read through a null object: +0x170,
+// +0x258, +0x2f8; 25 of the reports of v0.4.2 to v0.4.4, UHD 610/620/730/750 and Iris Xe, always on the precompile's thread, in
+// pcache_save_mapped, as the precompile ends and the cache is written for the first time): the process ends at the title, and the
+// next start does the same, so the player never gets the cache or a long session. The fetch is made under a Windows exception
+// guard on Intel's Windows driver (RX_VK_PCACHE_GUARD=1: on any GPU, =0: off): a fault is logged, the cache is not used again
+// (a driver that faulted inside it may hold its lock: builds go on with no cache, and nothing more is fetched), and a note beside
+// the cache file, with the driver's version, tells the next starts of the same driver to leave the save out. The game goes on;
+// what the driver compiled is compiled again at each start, as it was for these players, who never got a saved cache.
+std::atomic<bool> pcache_fetch_faulted{false};   // (no fetch: a fault now, or at an earlier start of this driver)
+std::atomic<bool> pcache_poisoned{false};       // (a fault now: no build is given the cache either)
+bool pcache_guard_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_PCACHE_GUARD");
+#ifdef _WIN32
+        return e ? atoi(e) != 0 : dev.props.vendorID == 0x8086;
+#else
+        (void)e;
+        return false;
+#endif
+    }();
+    return on;
+}
+std::string pcache_fault_note_path() { return pcache_path + ".fetch-fault"; }
+#ifdef _WIN32
+__declspec(noinline) VkResult guarded_cache_data(VkPipelineCache cache, size_t* n, void* data, unsigned long* fault) {
+    __try {
+        return vkGetPipelineCacheData(dev.device, cache, n, data);
+    } __except (1) {
+        *fault = GetExceptionCode();
+        return (VkResult)-77;
+    }
+}
+#endif
+/// Every fetch of the cache's data goes through here. A fetch refused after a fault answers -77 (as a failed one)
+VkResult pcache_get_data(size_t* n, void* data) {
+#ifdef _WIN32
+    if (pcache_guard_on()) {
+        if (pcache_fetch_faulted.load(std::memory_order_acquire)) return (VkResult)-77;
+        unsigned long fault = 0;
+        const VkResult r = guarded_cache_data(pcache, n, data, &fault);
+        if (!fault) return r;
+        pcache_poisoned.store(true, std::memory_order_release);
+        pcache_fetch_faulted.store(true, std::memory_order_release);
+        logf("vk: the driver faulted fetching the pipeline cache's data (exception %#lx): the cache is left alone from now on and its "
+             "save is left out of the next starts of this driver (RX_VK_PCACHE_GUARD=0: not guarded)", fault);
+        if (FILE* f = fopen(pcache_fault_note_path().c_str(), "wb")) {
+            fprintf(f, "%u\n", (unsigned)dev.props.driverVersion);
+            fclose(f);
+        }
+        return (VkResult)-77;
+    }
+#endif
+    return vkGetPipelineCacheData(dev.device, pcache, n, data);
+}
+/// The cache a build is given: none once a fetch faulted in this session
+VkPipelineCache pcache_usable() { return pcache_poisoned.load(std::memory_order_acquire) ? VK_NULL_HANDLE : pcache; }
 void pcache_init() {
     if (pcache) return;
     char exe[MAX_PATH];
@@ -989,6 +1045,16 @@ void pcache_init() {
     std::string dir(exe, n);
     dir = dir.substr(0, dir.find_last_of("\\/") + 1);
     pcache_path = dir + "mkw_vk_pipelines.bin";
+    if (pcache_guard_on())   // (a fault in an earlier start, with this driver's version: no fetch, no save)
+        if (FILE* f = fopen(pcache_fault_note_path().c_str(), "rb")) {
+            unsigned version = 0;
+            if (fscanf(f, "%u", &version) == 1 && version == (unsigned)dev.props.driverVersion) {
+                pcache_fetch_faulted = true;
+                logf("vk: the driver faulted fetching the pipeline cache's data at an earlier start (driver %#x): the cache is not fetched "
+                     "or saved (delete %s to try again)", version, pcache_fault_note_path().c_str());
+            }
+            fclose(f);
+        }
     std::vector<uint8_t> data = pcache_file_data(pcache_path);
     VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     ci.initialDataSize = data.size();
@@ -1001,7 +1067,7 @@ void pcache_init() {
     if (!pcache_loaded && shader_key_on()) ledger_drop_all();   // (what the ledger lists was built into a cache that is not this one)
     // (what it holds as read: a save of data that size has nothing to add to the file)
     size_t held = 0;
-    if (pcache && vkGetPipelineCacheData(dev.device, pcache, &held, nullptr) == VK_SUCCESS) pcache_saved_size = held;
+    if (pcache && !pcache_fetch_faulted && pcache_get_data(&held, nullptr) == VK_SUCCESS) pcache_saved_size = held;
     logf("vk: pipeline cache %s (%zu KB)", pcache_path.c_str(), data.size() >> 10);
     // (FOOT3) the play file, read now for the cache the release makes after the precompile: it holds what play met last time
     if (pcache_release_wanted()) {
@@ -1268,13 +1334,13 @@ VkResult note_out_of_memory(VkResult r) {
 }
 VkResult guarded_graphics_held(VkPipelineCache cache, const VkGraphicsPipelineCreateInfo* ci, VkPipeline* pl) {
     const PcacheSwapHold swap;   // (FOOT3: the release's swap waits for this build; the only cache passed here is pcache, read now)
-    if (cache) cache = pcache;
+    if (cache) cache = pcache_usable();
     PcacheUse use(cache);
     return note_out_of_memory(guarded_graphics(cache, ci, pl));
 }
 VkResult guarded_compute_held(VkPipelineCache cache, const VkComputePipelineCreateInfo* ci, VkPipeline* pl) {
     const PcacheSwapHold swap;
-    if (cache) cache = pcache;
+    if (cache) cache = pcache_usable();
     PcacheUse use(cache);
     return note_out_of_memory(guarded_compute(cache, ci, pl));
 }
@@ -12512,7 +12578,7 @@ bool pcache_save_mapped(const std::string& tmp, size_t n) {
     HANDLE m = CreateFileMappingA(f, nullptr, PAGE_READWRITE, (DWORD)((uint64_t)n >> 32), (DWORD)n, nullptr);
     void* view = m ? MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, n) : nullptr;
     size_t got = n;
-    if (view && vkGetPipelineCacheData(dev.device, pcache, &got, view) == VK_SUCCESS && got <= n) ok = true;
+    if (view && pcache_get_data(&got, view) == VK_SUCCESS && got <= n) ok = true;
     if (ok)
         pcache_log_save("mapped file", got, before, pcache_private_mb(),
                         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
@@ -12657,7 +12723,7 @@ void pcache_play_save(bool force) {
             {
                 PcacheFetch lock(force ? -1 : kFetchPollMs, force);
                 had = lock.held();
-                if (!had || vkGetPipelineCacheData(dev.device, pcache, &n, nullptr) != VK_SUCCESS || !n) return put_off();
+                if (!had || pcache_get_data(&n, nullptr) != VK_SUCCESS || !n) return put_off();
             }
             if (n == pcache_play_known_bytes.load()) {   // (nothing the file lacks)
                 pcache_play_saved_at_s = std::chrono::duration_cast<std::chrono::seconds>(
@@ -12668,7 +12734,7 @@ void pcache_play_save(bool force) {
             {
                 PcacheFetch lock(force ? -1 : kFetchPollMs, force);
                 had = lock.held();
-                if (!had || vkGetPipelineCacheData(dev.device, pcache, &n, data.data()) != VK_SUCCESS) return put_off();
+                if (!had || pcache_get_data(&n, data.data()) != VK_SUCCESS) return put_off();
             }
             const auto t0 = std::chrono::steady_clock::now();
             const uint64_t private_before = pcache_private_mb();
@@ -12706,7 +12772,7 @@ void pipeline_cache_save(bool force) {
     // (RX_VK_PCACHE_SAVE_ALWAYS=1, for measurements: every save asked in play goes ahead to the gate even with fewer than 32
     // pipelines built since the last one, as play with many new pipelines would have it)
     static const bool always = getenv("RX_VK_PCACHE_SAVE_ALWAYS") && atoi(getenv("RX_VK_PCACHE_SAVE_ALWAYS")) != 0;
-    if (!pcache) return;
+    if (!pcache || pcache_fetch_faulted.load(std::memory_order_acquire)) return;   // (CRASH1: no fetch after a fault of the driver's)
     // (FOOT3) after the release the file is not this cache's: what play builds goes to the play file
     if (pcache_released.load()) return pcache_play_save(force);
     if (!force && !between && !always && pcache_built_since_save < 32) return;
@@ -12774,7 +12840,7 @@ void pipeline_cache_save(bool force) {
         auto fetch = [&](size_t* n, void* data) {
             PcacheFetch lock(wait_ms, queue);
             had = lock.held();
-            return had && vkGetPipelineCacheData(dev.device, pcache, n, data) == VK_SUCCESS;
+            return had && pcache_get_data(n, data) == VK_SUCCESS;
         };
         const auto put_off_now = [&] {
             const int times = ++put_off;
