@@ -8679,7 +8679,7 @@ A pool larger than udmabuf's size limit (/sys/module/udmabuf/parameters/size_lim
 
 #### `RX_VK_DRAW_CAPTURE` - developer
 
-(HeyListen, refactor WP3 step 1, RX_VK_DRAW_CAPTURE=1; off by default) the flat draw list and its comparison with the draws the existing path executes (gpu/vk/draw_capture.h has what is compared). The flat record of a draw is made where the stream is walked in order without recording (the dry pass, or the serial walk), by decoding the draw's payload here; the executed record is made from the arguments the path hands draw(). Both go to one store; the present compares them. Nothing else reads or changes anything ----.
+Off by default (`RX_VK_DRAW_CAPTURE=1` turns it on). With it unset nothing is read, stored or logged beyond one cached switch read per draw. It is a proof tool for the refactor's flat draw array; it does not change what is drawn.
 
 **Values:** text (`1` named). **Default:** unset.
 
