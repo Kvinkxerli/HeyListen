@@ -114,3 +114,25 @@ written in steady play.
   What is left as the bound on the 5070 (frame 8.6 ms): the game's own job chain: the calc group (4.3 ms) and the 54-job pass
   (4.9 ms) of the spec, measured on 29 Nov, with their waits in the stage bracket. Next: read docs/native-engine/critical-jobs.md,
   game-waits.md and jobs-boundary.md, take a job trace of one frame (HOS_JOBTRACE) on both machines, then code block 1.
+- 1 Dec 14:20, the 3050's resolution test (its session ran it; rfstat medians): Market 100 % 56.6 fps (submit 14.85 ms) against
+  33 % 62.1 (13.04); Hyrule Field 57.0 (14.50) against 73.9 (10.85). At 1440p native the 3050 IS GPU-bound (the Field by 30 %);
+  at 33 % the CPU chain is left: about 16 ms in the Market, 13.5 in the Field. (The default there is Render resolution Auto,
+  not 100 %: the 60-61 fps of the earlier A/Bs.)
+- 1 Dec 14:25, JOB TRACE on the 5070 (HOS_JOBTRACE, Market, camera turning, build rf1f, 3 s = 321 frames, 9.35 ms a frame under the
+  trace; file scratch-refonte/jt-5070-mkt.txt, report jt-5070-mkt.report.txt; give the path with forward slashes). The main
+  thread's frame:
+  | part | ms a frame |
+  |---|---|
+  | wait for the 54-job pass (lr 0x80706d40: the actor stage, physics, cloth on the six executors) | 4.17 |
+  | wait for the 84-job run (lr 0x802ead44: the calc and render group) | 1.54 |
+  | 20 us sleeps in the culling job (lr 0x8009a478: 36 a frame; the six culling jobs' lockstep, NOT the R4 wait: removing that wait changed nothing) | 0.72 |
+  | its own work (the rest) | about 2.9 |
+  The 54-job pass's wait is 95 % work of the executors (3.97 ms a frame), 4.3 % wake-ups, no unknown: 3.82 executors working on
+  average; all six 50 % of that time, ONE alone 26 % of it (about 1.1 ms a frame of serial stretches). The module workers work
+  21 to 26 % of the window and sleep-poll 0.8 ms a frame each. Wake latency is small (3 to 6 us mean).
+  So on the 5070 the 200 fps target (5 ms) needs the 54-job pass about halved, the main thread's own 2.9 ms cut, and the
+  lockstep sleeps gone: the game's own job code and its scheduling, which critical-jobs.md (13 Nov) already ranks: Havok
+  Physics 39 % of the chain, the actor stage jobs, Havok Cloth, the graphics jobs; "under 3.2 ms is not reachable" without
+  Havok native. All the lifter's options (A64_NATIVE_FP and _COLD, LOCAL_REGS, VECFP, FPXKEEP, SUB_V, FPX_EASY, LOCAL_VREGS) are
+  already on by default.
+- The 3050's trace: asked of its session (rf9.sh, files C:/OOT/pc3050s-out/refonte/jt-3050-mkt.txt and jt-3050-hf.txt).
