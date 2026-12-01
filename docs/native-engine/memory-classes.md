@@ -136,3 +136,24 @@ written in steady play.
   Havok native. All the lifter's options (A64_NATIVE_FP and _COLD, LOCAL_REGS, VECFP, FPXKEEP, SUB_V, FPX_EASY, LOCAL_VREGS) are
   already on by default.
 - The 3050's trace: asked of its session (rf9.sh, files C:/OOT/pc3050s-out/refonte/jt-3050-mkt.txt and jt-3050-hf.txt).
+
+## NEXT (the owner, 1 Dec 14:50: "continue sur le code du jeu et le rendu propre au jeu"; both machines at once; a whole block coded, pictures checked per piece, fps measured once per block)
+
+Block G, the game's job chain (bounds the 5070 at 9.3 ms; about 16 ms on the 3050 once its GPU is relieved):
+1. The native units still off: `HL_VIS=1` (the visibility job's box test, visibility-job.md) and `HL_MAINLOOP=1`: A/B running on
+   the 5070 (scratch-refonte/ab-vis-ml.out), then the same on the 3050 through its session.
+2. The culling job's 20 us sleeps (0.72 ms a frame on the main thread, 0.8 ms on each module worker): find what they wait for
+   (visibility-job.md says the item is a small scheduler of its own, threads waiting for each other inside it; the R4 wait is
+   ruled out) and answer it natively (an event instead of a poll).
+3. The 54-job pass (4.17 ms): its serial stretches (one executor alone 26 % of the time): critical-jobs.md names them (the Havok
+   solver task, the cloth child, the player's instance); the 3050's trace will say whether the shape is the same there.
+4. The main thread's own 2.9 ms: not split yet (a sample of the main thread alone: scripts/vkprof.py with its name as prefix).
+
+Block R, the game's own rendering (bounds the 3050 at 1440p native: GPU 14.5 ms in the Market, target 8.33):
+1. What is ours in the GPU frame: the emulation layer (write-back, upload command buffers, mirror syncs: about 1.4 ms) and the
+   barriers (up to 0.7 ms): the memory steps M4 / M5 of this note are the way to remove them.
+2. The compute dispatches: 3.0 to 3.8 ms at every resolution, about 150 a frame, most of them tiny: the per-program profile on
+   the current build (counter G15 of the spec) first, on the 3050.
+3. The rest is the game's passes at the game's resolution (about 3.6 ms scale with the resolution between 100 % and 50 %): an
+   honest floor to give the owner before any quality option is touched: about 14.5 - 1.4 - 0.7 - 2 = 10.4 ms (96 fps) at 1440p
+   native without lowering anything, by the numbers on record.
