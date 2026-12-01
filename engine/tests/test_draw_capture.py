@@ -36,7 +36,7 @@ def check_source():
     flat = rp.index("drawcap_flat(h.op, a, avail, s, occ_serial)")
     line = rp[rp.rindex("\n", 0, flat) + 1:rp.index("\n", flat)]
     need(line.strip().startswith("if (!worker && drawcap_is_draw(h.op) && drawcap_on())"), "the flat record's guard: " + line)
-    need(rp.index("if (worker) occ_wserial++;", flat) - flat < 400, "the flat record is not right before the counters move")
+    need(rp.index("if (worker) occ_wserial++;", flat) - flat < 1400, "the flat record is not right before the counters move")
     # every one of the four draw ops: the key cleared, draw(), then the executed record (it carries the key draw() found: step 2)
     for op in ("NOP_DRAW", "NOP_DRAW_IDX", "NOP_DRAW_INDIRECT", "NOP_DRAW_MESH"):
         need("if (drawcap_on()) drawcap_exec(%s, da, s, worker ? occ_wserial : occ_serial);" % op in rp, "no executed record for " + op)

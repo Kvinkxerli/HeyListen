@@ -2669,7 +2669,7 @@ bool dryrb_on() {
 }
 std::atomic<int64_t> dryrb_passes{0}, dryrb_stopped{0}, dryrb_ops{0}, dryrb_work{0}, dryrb_points{0}, dryrb_point_bad{0}, dryrb_point_ub_bad{0},
     dryrb_point_cond_bad{0}, dryrb_ub{0}, dryrb_ub_bad{0}, dryrb_count_bad{0}, dryrb_cond{0}, dryrb_cond_bad{0}, dryrb_scan_ns{0},
-    dryrb_dry_ns{0}, dryrb_copy_ns{0}, dryrb_copies{0}, dryrb_shown{0}, dryrb_cond_unrebuilt{0};
+    dryrb_dry_ns{0}, dryrb_copy_ns{0}, dryrb_copies{0}, dryrb_shown{0}, dryrb_cond_unrebuilt{0}, dryrb_part_ns[4], dryrb_part_n[4];   // (step 6: the dry pass's work ops by part: the occlusion counter, the written marks, the point section, all of the walk's ops of these kinds)
 bool drawcap_is_draw(uint32_t op) { return op == NOP_DRAW || op == NOP_DRAW_IDX || op == NOP_DRAW_INDIRECT || op == NOP_DRAW_MESH; }
 uint64_t drawcap_prog(const NvnState& s) {
     uint64_t h = drawcap::mix(1469598103934665603ull, s.has_prog);
@@ -3538,12 +3538,23 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         if (!worker && drawcap_is_draw(h.op) && drawcap_on()) drawcap_flat(h.op, a, avail, s, occ_serial);   // (WP3 step 1: the flat record, before the counter moves)
         if (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT || h.op == NOP_DRAW_MESH ||
             h.op == NOP_DISPATCH || h.op == NOP_DISPATCH_INDIRECT) {
+            const bool dryrb_t = dry && dryrb_on();
+            auto dryrb_t0 = dryrb_t ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            const auto dryrb_part = [&](int k) {
+                if (!dryrb_t) return;
+                const auto now = std::chrono::steady_clock::now();
+                dryrb_part_ns[k].fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(now - dryrb_t0).count(), std::memory_order_relaxed);
+                dryrb_part_n[k].fetch_add(1, std::memory_order_relaxed);
+                dryrb_t0 = now;
+            };
             if (worker) occ_wserial++;
             else if (occ_mode()) occ_advance(++occ_serial, rec_value_now);
             else ++occ_serial;
+            dryrb_part(0);
             if (dry) {
                 const bool compute = h.op == NOP_DISPATCH || h.op == NOP_DISPATCH_INDIRECT;
                 if (s.render_enabled && (compute || !s.raster_discard)) dry_mark_written(s, compute, dry_work == 0);
+                dryrb_part(compute ? 2 : 1);
                 static const int64_t point_every = par_point_every();
                 if (++dry_work % point_every == 0 && lean_points && !lean_points->has(dry_work)) {
                     st_lean_left++;   // (TICK-061: a point no boundary can be at, RX_VK_DRY_LEAN: its state not copied)
@@ -3564,6 +3575,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                     }
                 }
                 if (dry_work == presync_kick_at) presync_early_start();   // (TICK-056: a command buffer big enough to be cut, likely)
+                dryrb_part(3);
             } else if (!worker) {
                 if (rbearly_split_take()) {   // (ORDER2, RX_VK_RB_EARLY: the culling results' last copy goes to the GPU now)
                     if (part_ends_before_draw()) part_end_wanted = true;
@@ -5109,6 +5121,12 @@ void dryrb_compare(const uint8_t* h, const uint8_t* stop, size_t ub0, size_t con
              (long long)dryrb_ub_bad, (long long)dryrb_ub, (long long)dryrb_cond_bad, (long long)dryrb_cond, (long long)dryrb_cond_unrebuilt.load(), dryrb_dry_ns / 1e3 / n, dryrb_scan_ns / 1e3 / n,
              dryrb_dry_ns ? 100.0 * dryrb_scan_ns / dryrb_dry_ns : 0.0, dryrb_copy_ns / 1e3 / n, dryrb_dry_ns ? 100.0 * dryrb_copy_ns / dryrb_dry_ns : 0.0,
              dryrb_copies ? dryrb_copy_ns / 1e3 / dryrb_copies : 0.0);
+        logf("vk: dry rebuild: a pass's work ops (draws and dispatches) by part, us a pass (ns an op): the occlusion counter %.1f (%.0f), the written marks of a draw %.1f (%.0f), "
+             "of a dispatch %.1f (%.0f), the point section (the state's copy) %.1f (%.0f)",
+             dryrb_part_ns[0] / 1e3 / n, (double)dryrb_part_ns[0] / std::max<int64_t>(1, dryrb_part_n[0]), dryrb_part_ns[1] / 1e3 / n,
+             (double)dryrb_part_ns[1] / std::max<int64_t>(1, dryrb_part_n[1]), dryrb_part_ns[2] / 1e3 / n,
+             (double)dryrb_part_ns[2] / std::max<int64_t>(1, dryrb_part_n[2]), dryrb_part_ns[3] / 1e3 / n,
+             (double)dryrb_part_ns[3] / std::max<int64_t>(1, dryrb_part_n[3]));
     }
 }
 const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_stop) {

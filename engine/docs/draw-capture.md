@@ -115,3 +115,22 @@ Measurements (laptop, build wp3k, Field 36,000 and Market 44,000 dry passes, eve
   state 3 to 4 % (13 to 16 us each, 0.1 to 0.2 a pass), so what is rebuildable is about 7 % of the dry pass's time and the rest,
   about 93 %, is the per-op decode and application the rebuild cannot replace without the state. No mode that uses the rebuild
   was made: it would save at most the copies' 3 to 4 % and could not skip the walk.
+
+## Step 6: where the dry pass's time goes (a measurement under RX_VK_DRAW_CAPTURE_DRYREBUILD=1; no behaviour changed)
+
+With the switch on the log also gives, for the draws and dispatches the dry pass passes, the time of three parts of each (the
+occlusion counter's advance, `dry_mark_written` of a draw or of a dispatch, the point section with its copy of the state). With
+`RX_VK_PROF_FINE=1` the existing per-op table (`a frame (fine, ops of the dry pass)`) gives every op kind's count and time.
+
+Field, laptop, build wp3m (profiled runs; the profile's own clock reads add roughly 0.05 to 0.1 us an op, so the sums are about
+twice the unprofiled dry pass of 3.0 to 3.7 ms for a big command buffer in the log's `dry pass` line):
+* Per op, ns: a draw's `dry_mark_written` 875, a dispatch's 20,500, the occlusion counter's advance 129, the point section 274 averaged
+  over all work ops (a copy of the state is 12 to 34 us, one in 32).
+* Per frame (about 1,900 draws and 140 dispatches, from the op table's counts): the dispatches' marks 2.9 ms, the draws' marks 1.7 ms,
+  the point copies 0.6 ms, the occlusion advance 0.3 ms, of a profiled 5.4 ms: the written-target marks are about 85 % of the
+  dry pass, the dispatches' alone more than half. The other ops are small: report counter 0.8 ms (1,100 at 0.8 us), clear color and
+  clear ds 0.3 to 0.7 ms each (their first mark of a new target, 8 to 20 us), binds 0.07 us each (6,000 a frame, 0.4 ms each kind).
+* Why `dry_mark_written` is slow: for a dispatch it finds the program (`program_for`), the written images' handles and views
+  (`texture_view_of`) and calls `texture_written` under ParLock for each; for a draw it resolves the targets (`targets`) and marks
+  them when the targets changed. `texture_written` is not idempotent (it stores `memory_generation()` and the frame, notes the page
+  map, the ledger and the write-back list), so repeating or skipping a mark is not byte-identical: no op was changed.
