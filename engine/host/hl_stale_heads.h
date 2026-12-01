@@ -34,6 +34,7 @@ typedef struct {
     _Atomic uint64_t unbound;                  /* (for the log) bindings the back end was told to leave unbound */
     _Atomic uint64_t kept;                     /* (for the log) big blocks not listed in the exact table: a freed start in their page was kept */
     int old;                                   /* 1: judged by the direct-mapped table (RX_VK_STALE_HEAD_EXACT=0) */
+    int fixed;                                 /* 1: the leaves were all made by hl_stale_prealloc: no leaf is made in a gate */
 } HlStaleHeads;
 
 static inline uint32_t hl_stale_index(uint64_t block) {
@@ -46,7 +47,7 @@ static inline _Atomic uint16_t *hl_stale_entry(HlStaleHeads *t, uint64_t block, 
     if (li >= HL_STALE_LEAVES) return NULL;
     _Atomic uint16_t *leaf = atomic_load_explicit(&t->leaf[li], memory_order_acquire);
     if (!leaf) {
-        if (!make) return NULL;
+        if (!make || t->fixed) return NULL;
         _Atomic uint16_t *fresh = (_Atomic uint16_t *)calloc((size_t)1 << HL_STALE_LEAF_BITS, sizeof(uint16_t));
         if (!fresh) return NULL;
         _Atomic uint16_t *none = NULL;
@@ -54,6 +55,22 @@ static inline _Atomic uint16_t *hl_stale_entry(HlStaleHeads *t, uint64_t block, 
         else free(fresh), leaf = none;
     }
     return &leaf[page & (((uint64_t)1 << HL_STALE_LEAF_BITS) - 1)];
+}
+
+/* The leaves of the pages [first_page, first_page + pages) made now, in one block, and none made later (CRASH2: the gates of the heaps
+   run on the game's threads, under the game's locks and the virtual cores; a calloc in one of them, a host heap's lock taken from there,
+   held the core of a worker for seconds in a run of the exact table and the loading never ended). A page outside the range is not
+   judged: its block is told live. 1 when made */
+static inline int hl_stale_prealloc(HlStaleHeads *t, uint64_t first_page, uint64_t pages) {
+    const uint64_t l0 = first_page >> HL_STALE_LEAF_BITS, l1 = (first_page + pages - 1) >> HL_STALE_LEAF_BITS;
+    if (l1 >= HL_STALE_LEAVES) return 0;
+    const size_t leaf_bytes = ((size_t)1 << HL_STALE_LEAF_BITS) * sizeof(uint16_t);
+    _Atomic uint16_t *all = (_Atomic uint16_t *)calloc((size_t)(l1 - l0 + 1), leaf_bytes);
+    if (!all) return 0;
+    for (uint64_t l = l0; l <= l1; l++)
+        atomic_store_explicit(&t->leaf[l], all + (l - l0) * (leaf_bytes / sizeof(uint16_t)), memory_order_release);
+    t->fixed = 1;
+    return 1;
 }
 
 /* An allocation of `size` bytes at `block`: a big one is listed live (a freed one at the same start, live again) */

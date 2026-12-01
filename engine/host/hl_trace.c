@@ -484,12 +484,16 @@ void hl_trace_gates(void) {
        finalizes judge a bare written entry too (nvnBufferFinalize marks the buffer's start freed), with no heap gates needed */
     const char *nv = getenv("RX_VK_STALE_HEAD_NVN");
     nvn_on = stale && (nv && nv[0] ? atoi(nv) != 0 : 1);
+    if (nvn_on) hl_stale_prealloc(&nvn_bufs, 0x1000000000ull >> 12, 8ull << 18);   /* (CRASH2: as the heap table's leaves, below) */
     if (nvn_on) hos_log("hl stale heads: the NVN buffers finalized by the game judge a bare written entry as well%s", in ? " (with the heap table)" : " (no heap gates in this lift)");
     if (!in) {
         if (nvn_on) CreateThread(NULL, 0, stale_counts_every, NULL, 0, NULL);
         return;
     }
     stale_on = stale;
+    /* (CRASH2) the tables' leaves are made here, once, for the guest heap's range (HOS_HEAP_BASE up 8 GB: the heap, the pools in it, the
+       buffers of the pools): never in a gate */
+    hl_stale_prealloc(&stale_heads, 0x1000000000ull >> 12, 8ull << 18);
     /* (CRASH1) RX_VK_STALE_HEAD_EXACT (default 1; 0: off): the freed big blocks kept in an exact table, a word for each 4 KB page, so that a
        freed start is never forgotten; 0 judges by v0.4.4's direct-mapped table, which lost a freed start whenever another big block took its slot */
     const char *ex = getenv("RX_VK_STALE_HEAD_EXACT");

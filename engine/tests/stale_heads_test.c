@@ -92,6 +92,20 @@ int main(void) {
     hl_stale_alloc(&t, 0x1000000000000ull, 0x2000);
     hl_stale_free(&t, 0x1000000000000ull);
     CHECK(!hl_stale_freed_exact(&t, 0x1000000000000ull), "an address beyond the window is not listed");
+    /* leaves made before any gate (CRASH2): a range made at once, no leaf made later, a block outside it never judged */
+    {
+        static HlStaleHeads f;
+        CHECK(hl_stale_prealloc(&f, 0x1000000000ull >> 12, 8ull << 18), "the leaves of an 8 GB range are made");
+        const uint64_t in = 0x1004137000ull, out = 0x30000000ull;
+        hl_stale_alloc(&f, in, 0x8000);
+        hl_stale_free(&f, in);
+        CHECK(hl_stale_freed_exact(&f, in), "a freed start in the range is kept");
+        hl_stale_alloc(&f, in, 0x8000);
+        CHECK(!hl_stale_freed_exact(&f, in), "allocated again in the range: live");
+        hl_stale_alloc(&f, out, 0x8000);
+        hl_stale_free(&f, out);
+        CHECK(!hl_stale_freed_exact(&f, out) && !atomic_load(&f.leaf[out >> 26]), "outside the range: no leaf made, never judged");
+    }
     if (failures) {
         printf("stale_heads_test: %d failures\n", failures);
         return 1;
