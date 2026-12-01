@@ -144,6 +144,7 @@ def main():
     tm = function(rp, "void thread_main() {")
     need(tm.index("set_phase(3);") < tm.index("std::lock_guard qk(dev.present_mu);") < tm.index("set_phase(4);") < tm.index("vkQueuePresentKHR"),
          "the pacer's phases are not set around its lock and its present")
+    need("ot_stall_test_sleep();" in function(rp, "void ot_run(Job& j) {") and "RX_VK_OT_STALL_TEST" in rp, "the stall test is not in the submit job")
     print("PASS the wiring")
 
 

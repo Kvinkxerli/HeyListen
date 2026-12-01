@@ -9714,10 +9714,27 @@ bool ot_present_run(Job& j, bool force) {
     ot_log();
     return true;
 }
+/// (HANG3, RX_VK_OT_STALL_TEST=<seconds>, a developer test of the stall watch, default 0: off) one submit job of the order thread, 20 s
+/// after the order thread started, sleeps that long once (inside the job, no wait scope: as the report's stall looked), so the watch's
+/// lines and stack dump (ot_watch) can be seen at work. Never for play
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+void ot_stall_test_sleep() {
+    static const int secs = getenv("RX_VK_OT_STALL_TEST") ? std::max(0, atoi(getenv("RX_VK_OT_STALL_TEST"))) : 0;
+    static const int64_t t0 = ot_now();
+    static bool done = false;
+    if (!secs || done || ot_now() - t0 < 20000000000ll) return;
+    done = true;
+    logf("vk: RX_VK_OT_STALL_TEST: the order thread sleeps %d s inside a submit job", secs);
+    std::this_thread::sleep_for(std::chrono::seconds(secs));
+    logf("vk: RX_VK_OT_STALL_TEST: the order thread's job goes on");
+}
 void ot_run(Job& j) {
     switch (j.kind) {
     case JOB_SUBMIT: {   // (submit_q's sync-waits replay, as it was inline)
         perf_parts::Scope perf_entry(perf_parts::t_render);
+        ot_stall_test_sleep();
         std::unique_lock order(sync_order_mu, std::defer_lock);
         {
             WaitScope wait_scope(WS_LOCK_SUBMIT);
