@@ -49,3 +49,22 @@ Reading of the first runs (laptop, Field and Market, 2,760 and 4,560 frames): ev
 the state the dry pass sees. But a kept answer served only 47 % (Field) and 41 % (Market) of the draws, and the dry pass's resolves
 cost as much as the draws' own lookups (Field 100 %, Market 79 % of their time): resolving by state change as defined here does not
 make the lookup cheaper by itself; the state it is keyed on changes too often (the texture generations).
+
+## Step 3: RX_VK_DRAW_CAPTURE_KEY_MASK=1, what changes the kept answer, and the lookup taken apart (a measuring tool)
+
+Off by default; it turns step 2 on. The log adds: why a kept answer did not stand (nothing kept, program, targets, registrations,
+vertex inputs, textures), the texture changes by stage, and draw()'s lookup taken apart (the ParLock wait; program_for's calls by
+duration). With the mask on, only the texture generations of the stages the program's answers are read from (`prog_front_mask`)
+decide.
+
+Measurements (laptop, 1 Dec 2026, build wp3e, Field 2,640 and 3,360 frames, Market 4,560 frames, every frame EQUAL in the exact and in
+the mask mode, 0 save differences). An earlier build had a bug in the kept answer (a mesh draw after a plain one took the plain one's
+key); its "different" counts are not results.
+* The stage mask is sound but gains nothing: 8 draws in 2,000,000 were kept through another stage's texture change. The texture
+  changes are all in two stage slots (about 77,000 and 145,000 in Field), both of which the answers are read from.
+* Why a kept answer did not stand (Field, exact mode): the program changed 52 %, the textures 38 %, a plain/mesh switch 2 %, the
+  vertex inputs and targets almost never. About half the draws change the program from the draw before; a better key cannot keep
+  those.
+* draw()'s lookup is 4.1 to 4.5 us a draw (summed thread time): the global ParLock around it is 25 % (Field) to 36 % (Market) of
+  that (one earlier Market run: 75 %); program_for's 63 % of calls under 1 us are 3 % of the time, the 19 % that take 4 us or more
+  are about half of it. The dry pass's resolves cost 66 to 85 % of draw()'s own lookup time: resolving by state change does not pay.

@@ -8709,16 +8709,25 @@ void prog_front_keep(const NvnState& s, const uint8_t color_types[8], const Prog
 }
 
 // ---- (HeyListen, refactor WP3 step 2, RX_VK_DRAW_CAPTURE_KEY=1; off by default) the draw's program key found by the dry pass, once per state ----
+bool drawcap_key_mask_on() {   // (WP3 step 3: the kept answer stands while the textures of the stages the answer is read from do)
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRAW_CAPTURE_KEY_MASK");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
 bool drawcap_key_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_DRAW_CAPTURE_KEY");
-        return e && atoi(e) != 0;
+        return (e && atoi(e) != 0) || drawcap_key_mask_on();
     }();
     return on;
 }
 thread_local uint64_t drawcap_draw_key = 0;
 std::atomic<int64_t> drawcap_draw_ns{0}, drawcap_draw_calls{0};
-uint64_t drawcap_resolve_key(NvnState& s, bool mesh) {
+std::atomic<int64_t> drawcap_lock_ns{0}, drawcap_pf_n[5], drawcap_pf_ns[5], drawcap_front_n{0};
+uint64_t drawcap_resolve_key(NvnState& s, bool mesh, uint32_t* amask) {
+    if (amask) *amask = ~0u;
     VkPrimitiveTopology topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     (void)topo;
     const Targets at = bare_targets(s, targets(s));
@@ -8744,6 +8753,7 @@ uint64_t drawcap_resolve_key(NvnState& s, bool mesh) {
     program_load_async_here(true);
     const Program* cp = program_for(s, mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types);
     program_load_async_here(false);
+    if (cp && amask && !mesh) *amask = prog_front_mask(*cp);
     return cp ? cp->key : 0;
 }
 
@@ -8794,7 +8804,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     {
         PROF_HOT(PROF_PROGRAM);
         FINE_SCOPE(FT_PROGRAM);
+        const auto dck_l0 = dck ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         ParLock lk(d.mesh);   // (graphics programs: each thread's picks, program_pick's own lock)
+        if (dck) drawcap_lock_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dck_l0).count(), std::memory_order_relaxed);
         ProgFrontNow front_now{};
         const bool use_front = !d.mesh && s.has_prog && prog_front_on();
         const Program* front = use_front ? prog_front_find(s, types, &front_now) : nullptr;
@@ -8803,7 +8815,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             FINE_N(FC_FRONT_HIT, 1);
         } else {
             program_load_async_here(true);   // (Hookshot 53c8fa5a: a cached program's read goes to the workers: vk_shader.cpp)
+            const auto dck_p0 = dck ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             cp = program_for(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types);
+            if (dck) {
+                const int64_t ns = (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dck_p0).count();
+                const int b = ns < 1000 ? 0 : ns < 4000 ? 1 : ns < 16000 ? 2 : ns < 64000 ? 3 : 4;
+                drawcap_pf_n[b].fetch_add(1, std::memory_order_relaxed), drawcap_pf_ns[b].fetch_add(ns, std::memory_order_relaxed);
+            }
             program_load_async_here(false);
             if (front && cp != front) draw_check_note("program front", front->key);
             if (use_front) prog_front_keep(s, types, cp, front_now);

@@ -63,9 +63,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d);
 /// (WP3 step 2, RX_VK_DRAW_CAPTURE_KEY=1) the program key a draw in this state resolves to, as draw() finds it (0: none, or the draw is left
 /// out before its program is looked for). draw() leaves its own answer in drawcap_draw_key and its lookups' time in drawcap_draw_ns
 bool drawcap_key_on();
-uint64_t drawcap_resolve_key(NvnState& s, bool mesh);
+uint64_t drawcap_resolve_key(NvnState& s, bool mesh, uint32_t* amask = nullptr);   // (amask: the stages whose textures the answer is read from, ~0u: all)
+bool drawcap_key_mask_on();   // (WP3 step 3, RX_VK_DRAW_CAPTURE_KEY_MASK=1, also turns step 2 on)
 extern thread_local uint64_t drawcap_draw_key;
 extern std::atomic<int64_t> drawcap_draw_ns, drawcap_draw_calls;
+// (step 3) draw()'s lookups taken apart: the lock, and program_for's calls by duration (< 1 us, < 4, < 16, < 64, more): count and time
+extern std::atomic<int64_t> drawcap_lock_ns, drawcap_pf_n[5], drawcap_pf_ns[5], drawcap_front_n;
 /// Clears of the bound targets, inside the open pass (NOP_CLEAR_COLOR, NOP_CLEAR_DS)
 void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float rgba[4], uint32_t mask);
 void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool depth_mask, uint32_t stencil,

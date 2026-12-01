@@ -48,6 +48,10 @@ def check_source():
     k = dr[dr.index("bool drawcap_key_on()"):]
     k = k[:k.index("return on;")]
     need('getenv("RX_VK_DRAW_CAPTURE_KEY")' in k and "e && atoi(e) != 0" in k and k.count("getenv") == 1, "the key switch: read once, off when unset")
+    m = dr[dr.index("bool drawcap_key_mask_on()"):]
+    m = m[:m.index("return on;")]
+    need('getenv("RX_VK_DRAW_CAPTURE_KEY_MASK")' in m and "e && atoi(e) != 0" in m and m.count("getenv") == 1, "the mask switch: read once, off when unset")
+    need("prog_front_mask(*cp)" in dr and "m.amask >> k & 1" in rp, "the mask mode does not use the program's answer stages")
     need("drawcap_draw_key = cp ? cp->key : 0;" in dr, "draw() does not leave its program key")
     need("if (drawcap_key_on() && rec.enabled) rec.key = drawcap_key_for(s, da.mesh);" in rp, "the flat record has no resolved key")
     need("if (drawcap_key_on()) rec.key = drawcap_draw_key;" in rp, "the executed record has no key")

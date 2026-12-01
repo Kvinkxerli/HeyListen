@@ -2682,29 +2682,55 @@ drawcap::Rec drawcap_rec(uint32_t op, const DrawArgs& d, const NvnState& s, uint
 }
 /// The walk without recording passes a draw: its flat record (its own decode of the payload)
 std::atomic<int64_t> drawcap_resolves{0}, drawcap_memo_hits{0}, drawcap_resolve_ns{0};
+// (step 3) why a kept answer did not stand, in the order the checks are made: 0 nothing kept, 1 the program object, 2 the targets, 3 the
+// registrations, 4 the vertex inputs, 5 the textures of a stage the answer is read from, 6 a mesh draw after a plain one or the reverse
+std::atomic<int64_t> drawcap_miss[7], drawcap_tex_stage[kNvnStages], drawcap_mask_kept{0};
 /// (step 2) the program key at the draw's state: asked of program_for once, then kept while the program, the targets, the textures'
-/// generations, the registrations and the vertex inputs stay (the bind: what draw() would look up again and again)
+/// generations, the registrations and the vertex inputs stay (the bind: what draw() would look up again and again). (Step 3,
+/// RX_VK_DRAW_CAPTURE_KEY_MASK=1) only the texture generations of the stages the program's answers are read from count
 uint64_t drawcap_key_for(NvnState& s, bool mesh) {
     struct Memo {
         uint64_t prog = 0, pass = 0, reg = 0, key = 0;
         uint64_t tex_gen[kNvnStages] = {};
         uint32_t vattr[16] = {};
+        uint32_t amask = ~0u;
         int nvattr = -1;
         bool mesh = false, on = false;
     };
     static thread_local Memo m;
+    static const bool masked = drawcap_key_mask_on();
     const uint64_t prog = drawcap_prog(s), pass = drawcap_pass(s), reg = registrations_generation();
-    if (m.on && m.prog == prog && m.pass == pass && m.reg == reg && m.nvattr == s.nvattr && m.mesh == mesh &&
-        !std::memcmp(m.tex_gen, s.tex_gen, sizeof m.tex_gen) && !std::memcmp(m.vattr, s.vattr, sizeof m.vattr)) {
+    int why = 0;
+    bool tex_other = false;
+    if (!m.on) why = 0;
+    else if (m.mesh != mesh) why = 6;
+    else if (m.prog != prog) why = 1;
+    else if (m.pass != pass) why = 2;
+    else if (m.reg != reg) why = 3;
+    else if (m.nvattr != s.nvattr || std::memcmp(m.vattr, s.vattr, sizeof m.vattr)) why = 4;
+    else {
+        for (int k = 0; k < kNvnStages; k++)
+            if (m.tex_gen[k] != s.tex_gen[k]) {
+                const bool counts = !masked || (m.amask >> k & 1);
+                drawcap_tex_stage[k].fetch_add(1, std::memory_order_relaxed);
+                if (counts) why = 5;
+                else tex_other = true;
+            }
+        if (!why && tex_other) drawcap_mask_kept.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (m.on && !why) {
         drawcap_memo_hits.fetch_add(1, std::memory_order_relaxed);
+        if (tex_other) std::memcpy(m.tex_gen, s.tex_gen, sizeof m.tex_gen);   // (the other stages' generations: kept up to date, they do not count)
         return m.key;
     }
+    drawcap_miss[why].fetch_add(1, std::memory_order_relaxed);
     const auto t0 = std::chrono::steady_clock::now();
-    const uint64_t key = drawcap_resolve_key(s, mesh);
+    uint32_t amask = ~0u;
+    const uint64_t key = drawcap_resolve_key(s, mesh, &amask);
     drawcap_resolve_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
                                  std::memory_order_relaxed);
     drawcap_resolves.fetch_add(1, std::memory_order_relaxed);
-    m.on = true, m.prog = prog, m.pass = pass, m.reg = reg, m.nvattr = s.nvattr, m.mesh = mesh, m.key = key;
+    m.on = true, m.prog = prog, m.pass = pass, m.reg = reg, m.nvattr = s.nvattr, m.mesh = mesh, m.key = key, m.amask = amask;
     std::memcpy(m.tex_gen, s.tex_gen, sizeof m.tex_gen);
     std::memcpy(m.vattr, s.vattr, sizeof m.vattr);
     return key;
@@ -2770,6 +2796,18 @@ void drawcap_frame_end(int64_t present) {
         logf("vk: drawcap: program lookups: draw() %lld calls, %.1f ms (%.2f us each); the dry pass %lld resolves (%.2f us each, %.1f ms) and %lld kept answers: %.1f ms of %.1f ms (%.0f %%)",
              (long long)drawcap_draw_calls.load(), dn / 1e6, dn / 1e3 / std::max<int64_t>(1, drawcap_draw_calls.load()), (long long)drawcap_resolves.load(),
              rn / 1e3 / std::max<int64_t>(1, drawcap_resolves.load()), rn / 1e6, (long long)drawcap_memo_hits.load(), rn / 1e6, dn / 1e6, dn > 0 ? 100.0 * rn / dn : 0.0);
+        {
+            std::string pf;
+            for (int b = 0; b < 5; b++) pf += " " + std::to_string((long long)drawcap_pf_n[b].load()) + "/" + std::to_string((long long)(drawcap_pf_ns[b].load() / 1000000)) + "ms";
+            logf("vk: drawcap: draw()'s lookup taken apart: the lock %.1f ms; program_for calls by duration (<1us, <4, <16, <64, more) count/time:%s", (double)drawcap_lock_ns.load() / 1e6, pf.c_str());
+        }
+        std::string ts;
+        for (int k = 0; k < kNvnStages; k++) ts += " " + std::to_string((long long)drawcap_tex_stage[k].load());
+        logf("vk: drawcap: kept answers%s: %lld of %lld draws; why not (none kept, program, targets, registrations, vertex inputs, textures, a mesh draw after a plain one or the reverse): %lld %lld %lld %lld %lld %lld %lld; "
+             "stage texture changes by stage:%s; kept through other stages' changes %lld", drawcap_key_mask_on() ? " (stage mask)" : "",
+             (long long)drawcap_memo_hits.load(), (long long)(drawcap_memo_hits.load() + drawcap_resolves.load()), (long long)drawcap_miss[0].load(),
+             (long long)drawcap_miss[1].load(), (long long)drawcap_miss[2].load(), (long long)drawcap_miss[3].load(), (long long)drawcap_miss[4].load(),
+             (long long)drawcap_miss[5].load(), (long long)drawcap_miss[6].load(), ts.c_str(), (long long)drawcap_mask_kept.load());
     }
     if (frames % 120 == 0)
         logf("vk: drawcap: %lld frames compared, %lld equal, %lld not; %.0f draws and %.1f passes a frame; missing %lld, extra %lld, different %lld, "
