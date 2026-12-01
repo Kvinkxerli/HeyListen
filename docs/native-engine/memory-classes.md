@@ -57,3 +57,22 @@ written in steady play.
 - 1 Dec, A/B on the 3050 (Market, fps over the whole run, 3 rounds): `RX_VK_DRY_PROGRAM_CACHE=1` nothing (54.7 against
   54.2); `RX_VK_DEFER_JOIN=1` worse (55.8 against 53.8, 2 rounds). Both closed.
 - 1 Dec, M1 (`rf1b`): first round 53.8 with the note at every binding, 55.6 without. Two more rounds running.
+- 1 Dec, the steady metric (rfstat.py: the median of the log's fps lines and submit times over each run's second half; the
+  whole-run fps moved by +-1.5 with nothing changed). 3050, Market unless said:
+  | step | A | B | submit ms A -> B |
+  |---|---|---|---|
+  | M1, the note behind the memo (A: at every binding) | 60.5 | 60.3 | 13.58 -> 13.41 |
+  | M2, `RX_VK_COLLECT_GAPS=1` | 61.0 | 61.0 | 13.41 -> 13.21 |
+  | M2, Hyrule Field | 66.0 | 65.4 | 12.46 -> 12.54 |
+  | M3, `HOS_COLD_WATCH=1` with M2 (first A run not steady, left out) | 60.2 | 60.4 | about 13.3 both |
+  None moves the frame rate; the submit time falls by 0.2 ms at most. The collection was not where the order thread's time is.
+- 1 Dec, where the order thread's 13.5 ms is (sample rf-3050-mkt, 2,923 instants): running 63 %; waiting 37 %: for a job
+  from the game 6.5 % of the frame, for its workers at a big command buffer's join 7.4 %, in VkImage creation and destruction
+  (vmaCreateImage's bind, destroy_image) 4 %, in queue submits 1.5 %, the rest locks. Of its running time: its own segment
+  recording 53 %, draw() 32 %, the driver 24 %, build_descriptors 19 %, dispatch 14 %; memory work about a third:
+  gpu_buffer_bind 8.1 %, submit_memory_work 7.7 %, burst_end 5.5 %, end_submission 5.1 %, finish_recording 4.9 %, the
+  mirrors' syncs 7.7 %, diff_gpu_wrote 3.4 %.
+- 1 Dec, M4 facts (3050 Market log): the GPU writes 9,738 pages a frame that are put off (RX_VK_WB_LAZY, on there by the
+  measured link); 630 pages a frame are written back by the 30-present deadline; the CPU read NONE of the pages put off
+  (0.00 a frame at a CPU read, 0.00 at a sync); 16 MB a frame go through the write-back's diff. A/B running:
+  `RX_VK_WB_LAZY_FRAMES=3000` against the default 30.
