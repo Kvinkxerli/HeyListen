@@ -1477,3 +1477,57 @@ the modifier, translated).
 Validation of `ph1h` with its defaults (every validated unit native: u2, affine, u1, sphere, u3, sil, support, relxf,
 bend, link, clothbox; tag `ph-v5`): the three scenes ran to the end, no crash, game speed ratio 60.0 / 60.5 / 60.0 in their
 last seconds; the last shots look right.
+
+## 16. The physics leaves again, seven units native (stream PHYS3)
+
+### 16.1 The ranking
+
+All-thread sample of the Market (build `ph2f`, the branch's tip a33917070 with its defaults: u2, affine, u1, sphere, u3,
+sil, support, relxf, bend, link, clothbox, bendlink, range, stretch native; save market-mid, scene market-spin, map line
+Market_Child; 20 s in play, 4,526 rounds of every thread; read with `physroots.py`). Physics is 15.1 % of the game threads'
+running samples (3,011 of 19,917), none of it on the main thread: cloth (root `0x80166100`) 50.5 % of physics, the narrow
+phase 22.2 %, cloth (`0x8016b320`) 9.1 %, the world step 8.1 %, the solver task 5.4 %, point queries 2.5 %, the Jacobian
+build 2.1 %. The innermost guest function of each sample (its own code and the host code it calls: a native unit
+counts under its guest function), share of physics:
+
+| leaf | share | state |
+|---|---:|---|
+| `0x81b5a3c0` collide and solve (14.4) | 8.7 % | translated (this stream: 16.4) |
+| `0x81b8c000` (called by mode 0 calls of `0x81b5a3c0`) | 8.1 % | translated |
+| `0x81b56de0` (the cloth solve's per-cloth step: it calls the constraint sets) | 7.7 % | translated, not read |
+| `0x81c7f880` bend | 7.0 % | native (6.2 % in its kernel) |
+| `0x8003dac0` | 3.5 % | translated |
+| `0x8173b340` EPA, `0x81730760` GSK (narrow phase) | 2.5 %, 2.5 % | translated |
+| `0x81779980` contact set-up | 2.3 % | translated |
+| `0x81b47080`, `0x81c7bd00` range, `0x804f5030` | 1.8 % each | range native |
+| `0x817d9d80` u3, `0x81ce6500` (16.2), `0x81928de0` | 1.7 %, 1.6 %, 1.6 % | u3 native |
+| `0x80168320`, `0x80162aa0`, `0x81b38800` clothbox, `0x81db9a40`, `0x85751760`, `0x8176c980`, `0x81746440` u1 | 1.2 to 1.3 % each | clothbox, u1 native |
+
+The native kernels' own share (host leaves): bend 6.2 %, link 3.2 %, bendlink 2.4 %, the block estimate 2.2 %, range
+1.5 %, u1's box 1.3 %, clothbox 1.1 %, stretch 0.8 %. The order of the next units is unchanged by it: `0x81b5a3c0` and
+`0x81b8c000` lead, `0x81b56de0` is new in the list (not read yet).
+
+### 16.2 What runs alone under the Havok task runner `0x8004fe90`
+
+A job trace of the PC 3050 (another stream, 1 Dec) names `0x8004fe90` as the largest job that runs alone in the frame's
+serial stretch (0.82 ms a frame in the Market). It is the generic Havok task runner: in the sample every Havok task runs
+under it (narrow phase 32 %, a navigation-mesh task `0x820da77c` on its own thread 31 %, the solver task 10 %, ...). The
+rounds of the sample in which exactly one executor thread (`BaseProcExecutor*`) runs under it and no other executor runs
+(143 rounds, 3.2 %; the main thread waiting in 131 of them) say what the serial stretch holds:
+
+- the solver task `0x819b8e20`, 63 %: sil (`0x8182f860` -> `0x8182dc20`, 37 %; inside it u3 `0x817d9d80` 23 % of the
+  rounds, both native), the contact solver `0x8177b2a0` under the walker `0x819ba420` (20 %; 7,568 instructions, section
+  10), `0x8182d2c0` (6 %, 1,020 instructions);
+- the Jacobian build `0x819aeae8` (22 %: `0x819ae440` -> `0x8192f8a0` -> `0x81973300`, the last 3,341 lifted lines);
+- the narrow phase's tail 3.5 %, the rest scattered.
+
+(The navigation-mesh task runs alone on its own thread `NavMeshCAStepDepWorker` in another 320 rounds, beside idle
+executors: not the physics' serial stretch.) No function of a few hundred instructions runs alone there: the stretch is
+the solver task (whose motion integration is native already) and the Jacobian build, so 0x81b5a3c0 stays next.
+
+### 16.3 A note on `0x81ce6500`
+
+The sample holds 54 samples in `f_81ce6500`, every one called indirectly from `0x8016b620`, at offsets spread over the
+lifted function: the function is reached in the Market, although the unit `bonedeform`'s answer counted no call in
+PHYS2's runs (14.8). Either the indirect call does not pass through the answer, or the symbol covers a folded twin of
+the function; to settle before that unit is checked.
