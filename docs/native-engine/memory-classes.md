@@ -106,3 +106,11 @@ written in steady play.
 - 1 Dec, render target images on the 5070 (Market, one run each): made new 10,461 (default) -> 3,357 (`RX_VK_DEPTH_BUCKET=128
   RX_VK_POOL_IDLE=120`) -> 2,197 (`=256`, `=600`; reused 14,653); fps 117.4 / 121.0 / 123.4; VRAM +620 to +730 MB (the pool holds
   300 to 600 MB). Even fixed shapes (384x384, 1280x720) were made new hundreds of times with the 8-present idle rule.
+- 1 Dec 14:00, 5070, the culling job's wait for R4 is NOT the bound either: `RX_VK_RB_EARLY_PREV=1` (the previous value, no wait)
+  against the default, Market, camera turning, 3 interleaved rounds, medians of the second half, runs deaf to the keyboard
+  (`scratch-refonte/ab.sh`; the owner's key presses had sent two earlier smoke runs into a menu): 111.2 / 115.8 / 116.1 with
+  the wait, 111.2 / 115.0 / 116.0 without; about 2,270 draws a frame in all six; submit 6.0 to 6.4 ms. The +10 % of the single
+  pair before it was noise.
+  What is left as the bound on the 5070 (frame 8.6 ms): the game's own job chain: the calc group (4.3 ms) and the 54-job pass
+  (4.9 ms) of the spec, measured on 29 Nov, with their waits in the stage bracket. Next: read docs/native-engine/critical-jobs.md,
+  game-waits.md and jobs-boundary.md, take a job trace of one frame (HOS_JOBTRACE) on both machines, then code block 1.
