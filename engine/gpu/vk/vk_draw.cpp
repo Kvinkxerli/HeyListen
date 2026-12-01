@@ -8636,8 +8636,17 @@ constexpr int kProgFront = 32;
 thread_local ProgFront prog_front[kProgFront];
 thread_local uint32_t prog_front_next = 0;
 thread_local int prog_front_tonemap = -1;
+bool drawcap_front_unlocked_on() {   // (WP3 step 8, RX_VK_DRAW_FRONT_UNLOCKED=1: the draws' kept program answers are looked for before ParLock is taken)
+    static const bool on = env_on("RX_VK_DRAW_FRONT_UNLOCKED");
+    return on;
+}
+bool drawcap_lookup_time_on() {   // (WP3 step 8, RX_VK_DRAW_LOOKUP_TIME=1: draw()'s program lookup timed, logged with the capture's lines)
+    static const bool on = env_on("RX_VK_DRAW_LOOKUP_TIME");
+    return on;
+}
+std::atomic<int64_t> st_front_hits{0}, st_front_checked{0}, st_front_wrong{0}, st_front_lockfree{0};
 bool prog_front_on() {
-    static const bool on = env_on("RX_VK_DRAW_PROGFRONT");   // (off by default: it answers a third of the draws and gained nothing measurable)
+    static const bool on = env_on("RX_VK_DRAW_PROGFRONT") || drawcap_front_unlocked_on();   // (off by default: it answers a third of the draws and gained nothing measurable)
     return on;
 }
 uint64_t prog_front_sig(const nvn_prog& p) {   // (vk_shader.cpp's prog_stage_sig)
@@ -8845,33 +8854,47 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     const Program* cp;
-    const bool dck = drawcap_key_on() || drawcap_lists_on();   // (WP3 step 2: this draw's lookup timed, its answer left for the replay's record)
+    const bool dck = drawcap_key_on() || drawcap_lists_on() || drawcap_lookup_time_on();   // (WP3 step 2: this draw's lookup timed, its answer left for the replay's record)
     const auto dck_t0 = dck ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (g_fine) fine_ns[FT_PRE] += prof_now() - fine_pre_t0;
     {
         PROF_HOT(PROF_PROGRAM);
         FINE_SCOPE(FT_PROGRAM);
-        const auto dck_l0 = dck ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        ParLock lk(d.mesh);   // (graphics programs: each thread's picks, program_pick's own lock)
-        if (dck) drawcap_lock_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dck_l0).count(), std::memory_order_relaxed);
+        // (WP3 step 8, RX_VK_DRAW_FRONT_UNLOCKED=1) the kept answers (this thread's own table, an atomic and the immutable program) looked
+        // for before the lock; a hit takes none. With RX_VK_DRAW_CHECK=1 a hit is still asked of program_for under the lock and compared
         ProgFrontNow front_now{};
         const bool use_front = !d.mesh && s.has_prog && prog_front_on();
-        const Program* front = use_front ? prog_front_find(s, types, &front_now) : nullptr;
-        if (front && !draw_check_on()) {
+        const bool unlocked = use_front && drawcap_front_unlocked_on();
+        const Program* front = unlocked ? prog_front_find(s, types, &front_now) : nullptr;
+        if (front && unlocked && !draw_check_on()) {
             cp = front;
+            st_front_hits++, st_front_lockfree++;
             FINE_N(FC_FRONT_HIT, 1);
         } else {
-            program_load_async_here(true);   // (Hookshot 53c8fa5a: a cached program's read goes to the workers: vk_shader.cpp)
-            const auto dck_p0 = dck ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-            cp = program_for(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types);
-            if (dck) {
-                const int64_t ns = (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dck_p0).count();
-                const int b = ns < 1000 ? 0 : ns < 4000 ? 1 : ns < 16000 ? 2 : ns < 64000 ? 3 : 4;
-                drawcap_pf_n[b].fetch_add(1, std::memory_order_relaxed), drawcap_pf_ns[b].fetch_add(ns, std::memory_order_relaxed);
+            const auto dck_l0 = dck ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            ParLock lk(d.mesh);   // (graphics programs: each thread's picks, program_pick's own lock)
+            if (dck) drawcap_lock_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dck_l0).count(), std::memory_order_relaxed);
+            if (!unlocked) front = use_front ? prog_front_find(s, types, &front_now) : nullptr;
+            if (front && !draw_check_on()) {
+                cp = front;
+                st_front_hits++;
+                FINE_N(FC_FRONT_HIT, 1);
+            } else {
+                program_load_async_here(true);   // (Hookshot 53c8fa5a: a cached program's read goes to the workers: vk_shader.cpp)
+                const auto dck_p0 = dck ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+                cp = program_for(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types);
+                if (dck) {
+                    const int64_t ns = (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dck_p0).count();
+                    const int b = ns < 1000 ? 0 : ns < 4000 ? 1 : ns < 16000 ? 2 : ns < 64000 ? 3 : 4;
+                    drawcap_pf_n[b].fetch_add(1, std::memory_order_relaxed), drawcap_pf_ns[b].fetch_add(ns, std::memory_order_relaxed);
+                }
+                program_load_async_here(false);
+                if (front) {
+                    st_front_checked++;
+                    if (cp != front) st_front_wrong++, draw_check_note("program front", front->key);
+                }
+                if (use_front) prog_front_keep(s, types, cp, front_now);
             }
-            program_load_async_here(false);
-            if (front && cp != front) draw_check_note("program front", front->key);
-            if (use_front) prog_front_keep(s, types, cp, front_now);
         }
     }
     if (dck) {
@@ -12601,8 +12624,10 @@ std::string drawcap_markset_report() {
 /// (the kept answer 'a dispatch's program writes no image', checked against the lookup in the compare mode; its own log line)
 std::string drawcap_markskip_report() {
     char b[400];
-    snprintf(b, sizeof b, "the kept answer 'a dispatch's program writes no image': %lld dispatches, %lld answered by it, %lld of those checked against the lookup, %lld WRONG",
-             (long long)mark_stats.sets[1].load(), (long long)st_skip_hits.load(), (long long)st_skip_check.load(), (long long)st_skip_wrong.load());
+    snprintf(b, sizeof b, "the kept answer 'a dispatch's program writes no image': %lld dispatches, %lld answered by it, %lld of those checked against the lookup, %lld WRONG; "
+             "draws' kept program answers: %lld hits (%lld without the lock), %lld checked against program_for, %lld WRONG",
+             (long long)mark_stats.sets[1].load(), (long long)st_skip_hits.load(), (long long)st_skip_check.load(), (long long)st_skip_wrong.load(),
+             (long long)st_front_hits.load(), (long long)st_front_lockfree.load(), (long long)st_front_checked.load(), (long long)st_front_wrong.load());
     return b;
 }
 /// dry_mark_written below, with the marked state of each texture taken, and the sets' repeats counted (every call and every mark as before)

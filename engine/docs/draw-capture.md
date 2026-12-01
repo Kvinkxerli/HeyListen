@@ -160,3 +160,31 @@ Measurements (laptop, build wp3n, Field 3,120 frames and Market 4,680 frames, ev
   lookup: Field 123,027 dispatches answered, Market 48,363, 0 wrong. With it on every frame stays EQUAL (Field 3,000, Market 3,480) and
   the dry pass is not faster: a dispatch's part of the dry pass 19.1 us an op off, 18.4 us on (-4 %, inside the spread), the dry pass
   130 us against 126 us a pass. The cost is in the dispatches the answer cannot serve (programs not ready yet, or with images).
+
+## Step 8: the program lookup of draw() (RX_VK_DRAW_FRONT_UNLOCKED=1; RX_VK_DRAW_LOOKUP_TIME=1)
+
+Profile (laptop, Field, sampled with HOS_PROFILE=15 HOS_SAMPLE_ALL, 1,686 running samples of the renderer's threads, named from the
+build's linker maps; the shares are of samples, so a share under 2 % is noise): `draw()` is 59 % of them and `program_for` 9.4 % (14 % of
+`draw()`); `build_descriptors` is 36 % (11 % of the samples in its own code). Inside `program_for` (143 samples): reading the
+answers' handles from the stage's constant-buffer words and their slot versions (`answer_handles_memo`) 41 %, `program_pick` 22 %, its
+own code (the vertex-input hash, the compares) 13 %, the validity compares (`still_valid_from`, `still_valid`) 12 %, `codes_of` 4 %.
+The structure is already this thread's flat table (`picks`, `FlatMap`) with a pair of kept answers; the 32 kept answers of
+`RX_VK_DRAW_PROGFRONT` are the "direct cache" asked for, and it was inside ParLock. With RX_VK_DRAW_LOOKUP_TIME=1: a draw's lookup is
+5.3 us, of which the lock is 25 % (2.5 s of 9.7 s over a run).
+
+RX_VK_DRAW_FRONT_UNLOCKED=1 (off by default; it turns the kept answers on) looks for the kept answer before ParLock is taken. It is safe
+without the lock: the table is the thread's own (thread_local), the program is immutable and read through its `ready` atomic, and
+the generations it compares are atomics (`registrations_generation`) or the replay's plain counter that `program_for` reads the same
+way. A kept answer stands under the rule `program_for` uses for its own pair (the program object, its stage code, the bindings'
+generations or, where the answers are read from stage banks, the textures' generations of those stages, the registrations, the
+uniform generation, the vertex inputs and the colour types) and is dropped when the tone map changes; nothing else invalidates it.
+With RX_VK_DRAW_CHECK=1 a hit is still asked of `program_for` under the lock and the two compared.
+
+Measured (build wp3t): compare mode, Field 617,321 and Market 751,518 kept answers checked, 0 wrong, every frame EQUAL (2,640 and 4,320),
+saves 0 differences. Switch on: 41 % of the draws (798,975 of 1,953,337) are answered without the lock; the lookup 5.35 us a draw off,
+4.98 us on (-7 %); the lock 2.55 s off, 2.20 s on; the kept answers inside the lock (RX_VK_DRAW_PROGFRONT=1 alone) 5.31 us (no change).
+Frame time (no capture, Field, two runs each): 8.70 and 8.51 fps off, 8.86 and 8.61 on, +1.5 % against a spread of 2 % between the two runs
+of one setting and 2.4 to 2.8 fps between a run's windows. The saving is 0.37 us on 1,95 M draws: about 0.2 ms a frame of thread time
+averaged over the run, below 0.1 ms of wall (three recording threads): not a lever at this size. The 59 % of draws the kept answers
+cannot serve change the program from the draw before (52 %) or its textures (38 %): the cost there is reading the answers' handles
+again, which a kept answer cannot skip without knowing the words did not change.

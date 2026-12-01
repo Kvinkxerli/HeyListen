@@ -70,7 +70,9 @@ bool drawcap_lists_on();   // (WP3 step 4, RX_VK_DRAW_CAPTURE_LISTS=1, turns the
 void drawcap_observe(const NvnState& s, uint64_t* state, uint64_t* uniform, uint64_t* parts);   // (parts: kStateParts values, draw_capture.h)
 /// (WP3 step 7, RX_VK_DRAW_CAPTURE_MARKSET=1, compare only) the dry pass's marks of the written targets checked against marking once per set
 bool drawcap_markset_on();
-bool drawcap_markskip_on();   // (WP3 step 7, RX_VK_DRY_MARK_SKIP=1: a dispatch whose program is known ready with no written image is not looked up in the dry pass)
+bool drawcap_markskip_on();
+bool drawcap_front_unlocked_on();   // (WP3 step 8, RX_VK_DRAW_FRONT_UNLOCKED=1)
+bool drawcap_lookup_time_on();   // (WP3 step 8, RX_VK_DRAW_LOOKUP_TIME=1)   // (WP3 step 7, RX_VK_DRY_MARK_SKIP=1: a dispatch whose program is known ready with no written image is not looked up in the dry pass)
 extern uint64_t drawcap_dry_epoch;   // (a dry pass begins: replay_handle bumps it)
 std::string drawcap_markset_report();
 std::string drawcap_markskip_report();

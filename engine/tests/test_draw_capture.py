@@ -76,6 +76,14 @@ def check_source():
     # the cached answer is made only from a program found ready that writes no image, and the lookup follows for any other
     need(dm.index("program_for(s, ProgramKind::Compute, types)") > dm.index("dry_no_images().count(pkey)"), "the lookup is not after the cache")
     need("p->failed) return;\n    if (skip_on && !prog_writes_images(*p))" in dm, "a program not ready is cached")
+    # step 8: the kept program answers looked for before the lock on their own switch (off by default); a hit takes no lock unless the
+    # check is on, which asks program_for under the lock and compares
+    need('env_on("RX_VK_DRAW_FRONT_UNLOCKED")' in dr and 'env_on("RX_VK_DRAW_LOOKUP_TIME")' in dr, "the step 8 switches are not read")
+    fb = dr[dr.index("ProgFrontNow front_now{};\n        const bool use_front = !d.mesh"):]
+    fb = fb[:fb.index("    if (dck) {\n        drawcap_draw_key")]
+    need(fb.index("prog_front_find(s, types, &front_now) : nullptr;") < fb.index("ParLock lk(d.mesh);"), "the kept answers are not looked for before the lock")
+    need("if (front && unlocked && !draw_check_on())" in fb and "if (!unlocked) front = use_front" in fb, "a hit without the lock is not only for the unlocked switch, without the check")
+    need("if (cp != front) st_front_wrong++" in fb, "a kept answer is not compared with program_for's")
     need("drawcap_draw_key = cp ? cp->key : 0;" in dr, "draw() does not leave its program key")
     need("if (drawcap_key_on() && rec.enabled) rec.key = drawcap_key_for(s, da.mesh);" in rp, "the flat record has no resolved key")
     need("if (drawcap_key_on()) rec.key = drawcap_draw_key;" in rp, "the executed record has no key")
