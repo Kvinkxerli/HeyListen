@@ -157,3 +157,19 @@ Block R, the game's own rendering (bounds the 3050 at 1440p native: GPU 14.5 ms 
 3. The rest is the game's passes at the game's resolution (about 3.6 ms scale with the resolution between 100 % and 50 %): an
    honest floor to give the owner before any quality option is touched: about 14.5 - 1.4 - 0.7 - 2 = 10.4 ms (96 fps) at 1440p
    native without lowering anything, by the numbers on record.
+
+- 1 Dec 15:40, JOB TRACE on the 3050 (Market, build rf1d, 168 frames in 3 s = 17.9 ms a frame under the trace; file
+  scratch-refonte/3050/jt-3050-mkt.txt and its report), beside the 5070's:
+  | main thread, ms a frame | 3050 | 5070 |
+  |---|---|---|
+  | wait for the 54-job pass (lr 0x80706d40) | 7.69 | 4.17 |
+  | wait for the 84-job run (lr 0x802ead44) | 2.66 | 1.54 |
+  | wait for the 8-job pass (lr 0x80070d5c) | 1.10 | 0.07 |
+  | 20 us sleeps in the culling job (lr 0x8009a478) | 1.59 (74 a frame) | 0.72 (36 a frame) |
+  | its own work | 4.72 | about 2.9 |
+  | frame under the trace | 17.9 | 9.35 |
+  The same shape at 1.9 times the time: the 54-job pass is 95 % executor work on both, 3.82 executors working on average, one
+  alone 27 % of the pass. So block G is one block for both machines; on the 3050 it sits under the GPU's bound at native
+  resolution and becomes the bound as soon as the GPU is relieved.
+- 1 Dec 15:20, block G piece 1 on the 5070 (3 rounds each): `HL_VIS=1` 114.0 against 116.4 fps (noise); `HL_MAINLOOP=1` 111.3
+  against 111.2. Neither is a gain. Piece 2 next: the culling job's sleeps.
