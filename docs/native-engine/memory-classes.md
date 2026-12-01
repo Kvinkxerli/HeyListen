@@ -210,3 +210,26 @@ Done at once: `RX_VK_COLLECT_GAPS` on by default (440f376de). To do, in order:
       the broad phase, the point queries 0x82bcfae0;
    d. Havok Cloth (0x8016b320, 0x80166100).
    Start of the next session: read physics-loops.md 2.1, 4, 8 and 9, then the solver task's lifted body (local).
+
+## 1 Dec, 15:30: what the reading after the order found
+
+- **The 20 us polls of the visibility item are a help-while-waiting loop, not a plain join.** At the site (lr 0x8009a478) the
+  code compares the item's counter (+500) with a saved value and, when they differ, sleeps one step and goes back to the top
+  of the item's main loop, where it looks for work to take itself. A sleep under a millisecond is, on Windows, a yield loop
+  until its time (`hos_thread.c`, `short_sleep_how`; the 0.5 ms timer would make the join late), so the main thread's 0.72 ms
+  (5070) and 1.59 ms (3050) a frame there are processor time. An event needs a wake where the counter moves (the lifted
+  workers' atomic stores) and one for new work; the lifted code calls no wake. Parked: it frees part of one thread on a
+  PC of 4 cores and risks the join's latency. Worth doing only inside a native visibility item (below).
+- **`HL_VIS` is not in this tree.** The native visibility unit lives on `perf/vis1` (10 commits, 660 behind main) and
+  `refactor/vis3`; it was set aside on 22 Nov ("0.1 to 0.2 ms of the critical path"). The A/B of this morning with
+  `HL_VIS=1` therefore compared the same build twice: its "nothing" says nothing. Under the owner's rule of 1 Dec the unit
+  is to be judged again: rebase `perf/vis1`, check, native by default if exact.
+- **The job trace's "work" share of idle threads was an accounting artefact**: the all-thread sample of the morning shows
+  Porter, nn.npln.Shared, the six BaseProcCreateAndDelete threads and the PreActorModelCompose threads waiting 100 % of the
+  time. Running shares (5070, Market): order thread 62.5 %, the six executors 37 to 42 %, main thread 31 %, the five module
+  workers 26 to 29 %, the navigation worker 14 %, the four replay workers 17 % on average.
+- **`RX_VK_DRAW_FRONT_UNLOCKED` is not a plain default flip**: the switch also turns the draw capture's bookkeeping on
+  (`vk_replay.cpp`, the capture's own "on" test) and the kept answers serve only draws that are not mesh draws. A/B running
+  on the main PC (tag `fu`); as a default it must first be cut loose from the capture.
+- **Native physics**: given to an Opus agent (PHYS1, worktree `HeyListen-wt/phys`, branch `refactor/phys-native`, brief
+  `scratch-kit/BRIEF-PHYS1.md`) with the owner's word: `sil` whole first, then the contact solver.
