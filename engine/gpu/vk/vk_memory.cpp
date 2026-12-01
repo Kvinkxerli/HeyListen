@@ -7734,6 +7734,10 @@ BufferRef gpu_buffer_bind_guess(uint64_t gpu, uint64_t size) {
     return r;
 }
 
+bool cap_excl_note_all() {   // (RX_VK_CAP_EXCL_NOTE_ALL=1: the left-out ranges' note at every binding, as before 1 Dec 2026)
+    static const bool v = getenv("RX_VK_CAP_EXCL_NOTE_ALL") && atoi(getenv("RX_VK_CAP_EXCL_NOTE_ALL")) != 0;
+    return v;
+}
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     if (written) texture_gpu_wrote(gpu, size);
     if (written) rbring_note_written(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size);   // (STEP1, HL_RB_LAG)
@@ -7742,7 +7746,6 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         r4map_note_write(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size);   // (ORDER2, RX_VK_ORDER_R4_MAP: logging only)
     if (written) rbearly_note_written(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size);   // (ORDER2, RX_VK_RB_EARLY: an overlap taints a served range)
     if (written && rbwho_on()) rbwho_write(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size);
-    if (cap_only_gpu()) cap_excl_note(gpu, size, written ? "a buffer binding (written)" : "a buffer binding", __builtin_return_address(0));
     if (cap_records_drop()) cap_dead_touch(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu);   // (DEGRADE5)
     if (cap_dead_diag()) cap_dead_note(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size, written);   // (DEGRADE5)
     // (below 1 TB a GPU address is the guest address itself, and a pool holds the whole range or nothing: the host's
@@ -7763,9 +7766,16 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     };
     if (!written) {
         const BindMemo& m = bind_memo[bind_slot(guest, size)];
+        if (cap_excl_note_all() && cap_only_gpu()) cap_excl_note(gpu, size, "a buffer binding", __builtin_return_address(0));
         if (bind_memo_hit(guest, size, gpu_bind_stamp(), m.guest, m.size, m.stamp, m.ref.buffer != VK_NULL_HANDLE))
             return m.ref;
     }
+    // (REFONTE, 1 Dec 2026) the left-out ranges' note is a diagnosis (a count, and the first forty logged): it ran before the memo, at
+    // every binding, about ten a draw on every recording thread, two searches of the left-out list each (cap_excl_hit and
+    // cap_excl_note: 5.3 % of the renderer threads' running samples in the Market on an RTX 3050 / i5-10400F). A binding the memo
+    // answers is the same range under the same stamp as the one that was noted when it was remembered, so it is noted once a stamp
+    // (a submission), not once a binding; the count in the capture's line is of those. RX_VK_CAP_EXCL_NOTE_ALL=1: at every binding
+    if (cap_only_gpu() && !(cap_excl_note_all() && !written)) cap_excl_note(gpu, size, written ? "a buffer binding (written)" : "a buffer binding", __builtin_return_address(0));
     // (a read binding of a pool this thread found before and whose mirror is in use this submission or that has none,
     // without the lock: every thread's, the replay thread's too (each draw binds several uniform buffers: the pool's
     // lookup under the lock was ~8% of the replay's time in a race); the rest under it, as below)
