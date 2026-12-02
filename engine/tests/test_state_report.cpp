@@ -188,6 +188,46 @@ int main(int argc, char** argv) {
         CHECK("little endian", first[8] == 1 && first[9] == 0 && first[16] == 2);
     }
 
+    // the one-time forget: the version of the sent-memory
+    {
+        bool valid = true;
+        const std::string old = std::string("HKSENT1", 7) + std::string(1, (char)0) + std::string(16, (char)120);
+        CHECK("the old version's file reads as empty, not valid", sr::sent_decode(old, &valid).empty() && !valid);
+        CHECK("an older file is recognised, this version's and a stranger's are not",
+              sr::sent_is_older(old) && !sr::sent_is_older(sr::sent_encode({1}, true)) && !sr::sent_is_older("") && !sr::sent_is_older("HKSTATE1xxxxxxxx") && !sr::sent_is_older("HKSEN"));
+        CHECK("the version is 2", sr::kSentMagic[6] == '2');
+    }
+    // a player's list of several thousand records drains over successive sessions, each record once, the cap held every session
+    {
+        std::vector<Rec> recs;
+        for (uint64_t i = 1; i <= 5000; i++) recs.push_back(good(i));
+        const std::string list = list_of(recs);
+        const auto shipped = sr::list_hashes(list_of({good(1), good(2)}));
+        std::string file;   // (the sent file as it is on disk: the reset's empty header first)
+        file.append(sr::kSentMagic, 8);
+        std::unordered_set<uint64_t> got;
+        size_t sessions = 0, queued_total = 0;
+        for (; sessions < 20; sessions++) {
+            // (the window's close and the exit both queue: the second takes what the first left of the cap, and the sent file grows between them)
+            size_t queued = 0;
+            for (int call = 0; call < 2; call++) {
+                const auto now = sr::sent_decode(file);
+                const sr::Batch b = sr::select_new(list, shipped, now, sr::session_room(queued));
+                if (call == 0 && !b.count) break;
+                for (uint64_t h : b.hashes) CHECK("a record is queued once over all the sessions", got.insert(h).second);
+                queued += b.count;
+                file += sr::sent_encode(b.hashes, false);
+            }
+            if (!queued) break;
+            CHECK("a session queues at most the cap", queued <= sr::kMaxRecords && queued_total + queued <= 4998);
+            queued_total += queued;
+            CHECK("the second call of a session finds the cap used", sr::session_room(queued) == sr::kMaxRecords - queued);
+        }
+        CHECK("every record of the list but the shipped two is queued, in 4 sessions", queued_total == 4998 && got.size() == 4998 && sessions == 4);
+        CHECK("then nothing is left", sr::select_new(list, shipped, sr::sent_decode(file)).count == 0);
+        CHECK("room: none once the cap is used", sr::session_room(sr::kMaxRecords) == 0 && sr::session_room(sr::kMaxRecords + 5) == 0 && sr::session_room(0) == sr::kMaxRecords);
+    }
+
     // the encoding
     CHECK("base64", sr::base64("") == "" && sr::base64("f") == "Zg==" && sr::base64("fo") == "Zm8=" && sr::base64("foo") == "Zm9v" && sr::base64("foobar") == "Zm9vYmFy");
     CHECK("base64 of every byte", unbase64(sr::base64(std::string("\x00\xff\x10\x80\x7f", 5))) == std::string("\x00\xff\x10\x80\x7f", 5));

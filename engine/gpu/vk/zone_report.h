@@ -136,9 +136,11 @@ inline std::string payload_json(const Meta& m, const std::vector<std::string>& p
     return o + "]}";
 }
 
-/// hookshot_zones_sent.bin: "HKZSENT1" and the hashes (u64, little endian) of the maps already queued, each the hash of
+/// hookshot_zones_sent.bin: "HKZSENT2" and the hashes (u64, little endian) of the maps already queued, each the hash of
 /// the map's name with this version and these stamps. A file that is not one reads as empty
-constexpr char kSentMagic[8] = {'H', 'K', 'Z', 'S', 'E', 'N', 'T', '1'};
+/// The sent-memory's version: bumping the digit makes a release queue every map's keys again once (an older file is ignored and
+/// replaced at the next queue: state_report.h kSentMagic says why and how the reset holds once)
+constexpr char kSentMagic[8] = {'H', 'K', 'Z', 'S', 'E', 'N', 'T', '2'};
 
 inline uint64_t fnv_add(uint64_t h, const void* d, size_t n) {
     for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t*)d)[i]) * 1099511628211ull;
@@ -167,6 +169,10 @@ inline std::unordered_set<uint64_t> sent_decode(const std::string& bytes, bool* 
         out.insert(h);
     }
     return out;
+}
+/// Whether the bytes are a sent file of another version (ignored, to be replaced)
+inline bool sent_is_older(const std::string& bytes) {
+    return bytes.size() >= 8 && !memcmp(bytes.data(), kSentMagic, 7) && memcmp(bytes.data(), kSentMagic, 8) != 0;
 }
 /// What to append to the sent file (the header too when it is new: `fresh`)
 inline std::string sent_encode(const std::vector<uint64_t>& hashes, bool fresh) {

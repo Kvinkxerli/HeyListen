@@ -33,7 +33,11 @@ constexpr size_t kCore = 388;          // (what both start with)
 constexpr size_t kHeaderSize = 12;     // ("HKSTATE2", u32 record size)
 constexpr char kListMagic1[8] = {'H', 'K', 'S', 'T', 'A', 'T', 'E', '1'};
 constexpr char kListMagic[8] = {'H', 'K', 'S', 'T', 'A', 'T', 'E', '2'};
-constexpr char kSentMagic[8] = {'H', 'K', 'S', 'E', 'N', 'T', '1', 0};
+/// The sent-memory's version. THE RESET: a release that must have every record queued again once bumps this digit (2 on 3 Dec 2026: the
+/// reports a server limit refused from 20 Nov to 3 Dec were remembered as sent and lost). A file with another digit is ignored and
+/// replaced by a new one at the next queue (sent_is_older), so the reset happens once per install: the new file keeps its digit
+/// across restarts, and a later release that does not bump it keeps the memory
+constexpr char kSentMagic[8] = {'H', 'K', 'S', 'E', 'N', 'T', '2', 0};
 /// The records one session queues at most: 1400 of them are 0.97 MB, 1.3 MB as base64. More wait for the next session
 constexpr size_t kMaxRecords = 1400;
 constexpr size_t kMaxSentFile = 4u << 20;   // (the memory of what was sent: read to here)
@@ -188,6 +192,10 @@ inline std::unordered_set<uint64_t> sent_decode(const std::string& bytes, bool* 
     for (size_t at = 8; at + 8 <= bytes.size(); at += 8) out.insert(detail::u64((const uint8_t*)bytes.data(), at));
     return out;
 }
+/// Whether the bytes are a sent file of another version (an older "HKSENT" + digit file: ignored, to be replaced)
+inline bool sent_is_older(const std::string& bytes) {
+    return bytes.size() >= 8 && !memcmp(bytes.data(), kSentMagic, 6) && memcmp(bytes.data(), kSentMagic, 8) != 0;
+}
 /// What to append to the sent file (the header too when it is new: `fresh`)
 inline std::string sent_encode(const std::vector<uint64_t>& hashes, bool fresh) {
     std::string out;
@@ -204,6 +212,10 @@ struct Batch {
     size_t count = 0;
     size_t in_shipped = 0, already_sent = 0, refused = 0, twice = 0, over_cap = 0;
 };
+
+/// The records one more queue may take this session: the session's cap less what was queued already (the window's close and the exit both
+/// queue: together they stay under kMaxRecords)
+inline size_t session_room(size_t queued_this_session, size_t cap = kMaxRecords) { return queued_this_session >= cap ? 0 : cap - queued_this_session; }
 
 /// The records of the player's list that are not in the shipped list, not queued before, pass record_ok and are not repeated: the
 /// first `cap` of them in the list's order

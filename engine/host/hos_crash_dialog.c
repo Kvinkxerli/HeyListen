@@ -2043,16 +2043,17 @@ static int perf_cmp(const void *a, const void *b) {
    performance summaries and the pipeline state records (gpu/vk/state_report.h) are sent by the same code, each from its own folders */
 typedef struct PerfFeed {
     const char *pending, *sent, *path, *agent;
+    const char *forget;   /* the renderer's sent-memory file in the game folder, forgotten after a server refusal (NULL: none) */
     long max_body;
     int max_pending, max_sends, keep_sent;
 } PerfFeed;
-static const PerfFeed perf_summaries = {HOS_PERF_PENDING, HOS_PERF_SENT, HOS_TELEMETRY_PERF_PATH, "heylisten-perf-report",
+static const PerfFeed perf_summaries = {HOS_PERF_PENDING, HOS_PERF_SENT, HOS_TELEMETRY_PERF_PATH, "heylisten-perf-report", NULL,
                                         HOS_PERF_MAX_BODY, HOS_PERF_MAX_PENDING, HOS_PERF_MAX_SENDS, HOS_PERF_MAX_PENDING};
 static const PerfFeed pipeline_states = {HOS_PIPES_PENDING, HOS_PIPES_SENT, HOS_TELEMETRY_PIPELINES_PATH, "heylisten-pipeline-states",
-                                         HOS_PIPES_MAX_BODY, HOS_PIPES_MAX_PENDING, HOS_PIPES_MAX_SENDS, HOS_PIPES_KEEP_SENT};
+                                         "hookshot_pipeline_states_sent.bin", HOS_PIPES_MAX_BODY, HOS_PIPES_MAX_PENDING, HOS_PIPES_MAX_SENDS, HOS_PIPES_KEEP_SENT};
 static const PerfFeed zone_usage = {HOS_ZONES_PENDING, HOS_ZONES_SENT, HOS_TELEMETRY_ZONES_PATH, "heylisten-zone-usage",
-                                    HOS_ZONES_MAX_BODY, HOS_ZONES_MAX_PENDING, HOS_ZONES_MAX_SENDS, HOS_ZONES_KEEP_SENT};
-static const PerfFeed profile_usage = {HOS_PROFILE_PENDING, HOS_PROFILE_SENT, HOS_TELEMETRY_PROFILE_PATH, "heylisten-profile",
+                                    "hookshot_zones_sent.bin", HOS_ZONES_MAX_BODY, HOS_ZONES_MAX_PENDING, HOS_ZONES_MAX_SENDS, HOS_ZONES_KEEP_SENT};
+static const PerfFeed profile_usage = {HOS_PROFILE_PENDING, HOS_PROFILE_SENT, HOS_TELEMETRY_PROFILE_PATH, "heylisten-profile", NULL,
                                        HOS_PROFILE_MAX_BODY, HOS_PROFILE_MAX_PENDING, HOS_PROFILE_MAX_SENDS, HOS_PROFILE_KEEP_SENT};
 /* (the sent summaries kept as they went, perf_sent/: what the team got, for the player to read; the newest 48) */
 static void perf_keep_sent(const char *dir, const PerfFeed *feed, const char *name, const char *body, size_t n) {
@@ -2066,6 +2067,20 @@ static void perf_keep_sent(const char *dir, const PerfFeed *feed, const char *na
     qsort(kept.names, (size_t)kept.n, sizeof kept.names[0], perf_cmp);
     for (int i = 0; i + feed->keep_sent < kept.n; i++)
         if (join(path, sizeof path, sent, kept.names[i])) remove_utf8(path);
+}
+/* The server refused a report: the feed's sent-memory goes (the records are queued again), at most HOS_PERF_FORGET_MOST times, counted
+   in <pending>/.forgot. Returns 1 when it was forgotten */
+static int perf_forget(const char *dir, const PerfFeed *feed, const char *pending) {
+    char note[PATH_MAX_UTF8], memory[PATH_MAX_UTF8], text[24];
+    if (!feed->forget || !join(note, sizeof note, pending, HOS_PERF_FORGOT) || !join(memory, sizeof memory, dir, feed->forget)) return 0;
+    char *old = read_text(note, 64, NULL);
+    const int count = hos_perf_forget_count(old);
+    free(old);
+    if (!hos_perf_forget_ok(count)) return 0;
+    const int k = snprintf(text, sizeof text, "%d\n", count + 1);
+    if (k > 0) replace_text(note, text, (size_t)k);
+    remove_utf8(memory);
+    return 1;
 }
 /* One summary posted: the server's HTTP status (0: no answer), its Retry-After in *retry (-1 none) */
 static int perf_post(const char *dir, const PerfFeed *feed, const char *url, const char *file, long *retry) {
@@ -2130,7 +2145,7 @@ static int perf_feed_run(const char *dir, const PerfFeed *feed) {
         free(text);
     }
     const long most = hos_perf_env_number(getenv("HL_PERF_MAX_SENDS"), feed->max_sends, 1, feed->max_pending);
-    int done = 0, all = 1;
+    int done = 0, all = 1, forgot = 0;
     for (int i = skip; i < waiting.n && done < most; i++) {
         if (!join(path, sizeof path, pending, waiting.names[i])) continue;
         size_t n = 0;
@@ -2146,6 +2161,7 @@ static int perf_feed_run(const char *dir, const PerfFeed *feed) {
                 break;
             }
             result = hos_perf_answer(status);
+            if (result == HOS_PERF_REFUSED && !forgot) forgot = perf_forget(dir, feed, pending);   /* (the server said no: not a local drop) */
             if (result == HOS_PERF_BUSY) {
                 if (backoff) {
                     char note[64];

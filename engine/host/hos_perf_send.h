@@ -30,6 +30,14 @@ enum {
 };
 enum { HOS_PERF_SENT_OK, HOS_PERF_REFUSED, HOS_PERF_BUSY };
 
+/* A report the server refused (a 4xx: "never better next time") is deleted, but the renderer has remembered its records as queued
+   (the sent-memory files of the pipeline states and the per-zone keys): without more they would never be queued again (3 Dec: 443
+   pipeline and 306 zone reports lost to a server limit). So the first refusal of such a feed forgets that feed's sent-memory
+   (the renderer queues its records again, at most its session cap a session), at most HOS_PERF_FORGET_MOST times for the
+   install, counted in <pending>/.forgot: a server that refuses forever costs two more rounds, then the old rule applies */
+#define HOS_PERF_FORGOT ".forgot"
+enum { HOS_PERF_FORGET_MOST = 2 };
+
 /* The pipeline state records (gpu/vk/state_report.h) go the same way from their own folders: one file a session at most
    1.5 MiB (the server's limit must be over it), 4 waiting, 2 a start, the last 3 sent kept for the player to read */
 #define HOS_PIPES_PENDING "pipelines_pending"
@@ -47,6 +55,16 @@ enum { HOS_ZONES_MAX_PENDING = 4, HOS_ZONES_MAX_SENDS = 2, HOS_ZONES_KEEP_SENT =
 #define HOS_PROFILE_PENDING "profile_pending"
 #define HOS_PROFILE_SENT "profile_sent"
 enum { HOS_PROFILE_MAX_PENDING = 8, HOS_PROFILE_MAX_SENDS = 2, HOS_PROFILE_KEEP_SENT = 3, HOS_PROFILE_MAX_BODY = 256 * 1024 };
+
+/* How many times the sent-memory was forgotten after a refusal: the count in the .forgot note (0 when it cannot be read) */
+static inline int hos_perf_forget_count(const char *text) {
+    if (!text || !isdigit((unsigned char)*text)) return 0;
+    long n = 0;
+    for (; isdigit((unsigned char)*text) && n < 1000; text++) n = n * 10 + (*text - '0');
+    return (int)n;
+}
+/* Whether a refusal may forget the sent-memory once more, given the count so far */
+static inline int hos_perf_forget_ok(int count) { return count < HOS_PERF_FORGET_MOST; }
 
 /* A summary's name, "<unix time>-<n>.json": 1 with its time and n, 0 for any other name */
 static inline int hos_perf_name(const char *name, int64_t *at, int64_t *n) {

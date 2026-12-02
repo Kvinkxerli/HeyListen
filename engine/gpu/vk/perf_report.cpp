@@ -598,6 +598,7 @@ bool write_summary(const fsys::path& dir, const std::string& name, const std::st
 constexpr int kMaxPipelinesPending = 4;   // (batches waiting in pipelines_pending at most: host/hos_perf_send.h HOS_PIPES_MAX_PENDING)
 std::mutex states_mu;
 int states_runs = 0;
+size_t states_queued = 0;   // (the records this session queued: the cap holds over the window's close and the exit together)
 uint64_t state_stamp = 0, shader_stamp = 0;
 bool stamps_read = false;
 
@@ -644,8 +645,16 @@ void states_queue() {
     }
     bool valid = false;
     const std::string sent_bytes = read_file(dir / sr::kSentFile, sr::kMaxSentFile);
-    const std::unordered_set<uint64_t> sent = sr::sent_decode(sent_bytes, &valid);
-    const sr::Batch batch = sr::select_new(list, shipped, sent, sr::kMaxRecords, &shipped_poor);
+    if (sr::sent_is_older(sent_bytes)) {   // (the reset, once: the file of an older version is dropped for one of this version, empty; every record is new again)
+        std::ofstream(dir / sr::kSentFile, std::ios::binary | std::ios::trunc).write(sr::kSentMagic, 8);
+        logf("vk: pipeline states: the old memory of what was sent (%zu records, an older version) is dropped: the player's records are queued again, %zu a session",
+             (sent_bytes.size() - 8) / 8, sr::kMaxRecords);
+    }
+    const std::unordered_set<uint64_t> sent = sr::sent_is_older(sent_bytes) ? std::unordered_set<uint64_t>() : sr::sent_decode(sent_bytes, &valid);
+    if (sr::sent_is_older(sent_bytes)) valid = true;
+    const size_t room = sr::session_room(states_queued);
+    if (!room) return;   // (this session's cap was queued at the window's close: the exit has nothing more to take)
+    const sr::Batch batch = sr::select_new(list, shipped, sent, room, &shipped_poor);
     if (!batch.count) {
         if (first) logf("vk: pipeline states: 0 new records (%zu in the shipped list, %zu sent before, %zu not fit to send)", batch.in_shipped, batch.already_sent, batch.refused);
         return;
@@ -670,6 +679,7 @@ void states_queue() {
         const std::string add = sr::sent_encode(batch.hashes, !valid);
         f.write(add.data(), (std::streamsize)add.size());
     }
+    states_queued += batch.count;
     logf("vk: pipeline states: %zu new records queued in pipelines_pending, sent at the next start (%zu in the shipped list, %zu sent before, %zu left for the next session)",
          batch.count, batch.in_shipped, batch.already_sent, batch.over_cap);
 }
@@ -699,7 +709,13 @@ void zones_queue() {
     read_stamps();
     bool valid = false;
     const std::string sent_bytes = read_file(dir / zr::kSentFile, zr::kMaxSentFile);
-    const std::unordered_set<uint64_t> sent = zr::sent_decode(sent_bytes, &valid);
+    const bool older = zr::sent_is_older(sent_bytes);
+    if (older) {   // (the reset, once: the file of an older version is dropped for one of this version, empty; every map is new again)
+        std::ofstream(dir / zr::kSentFile, std::ios::binary | std::ios::trunc).write(zr::kSentMagic, 8);
+        logf("vk: zones: the old memory of what was sent (%zu maps, an older version) is dropped: the maps are queued again", (sent_bytes.size() - 8) / 8);
+    }
+    const std::unordered_set<uint64_t> sent = older ? std::unordered_set<uint64_t>() : zr::sent_decode(sent_bytes, &valid);
+    if (older) valid = true;
     const uint64_t seed = zr::stamp_seed(machine.version, state_stamp, shader_stamp);
     size_t already = 0;
     const std::vector<const zr::Zone*> fresh = zr::unsent_zones(all, seed, sent, &already);

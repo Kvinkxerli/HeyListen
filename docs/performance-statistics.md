@@ -186,6 +186,7 @@ the order the translation lists them) and which constant buffer words it took fo
 (and when the window closes) the game takes the records that are **not in the shipped list**, once each, and leaves out the ones
 it queued before (`hookshot_pipeline_states_sent.bin` keeps their hashes). At most 1,400 a session (under 1 MB); the rest
 wait for the next session. With nothing new, or no shipped list to compare with, nothing is queued.
+The memory of what was queued is versioned (`HKSENT2`, the per-zone one `HKZSENT2`): a file of an older version is dropped once and replaced, so the release that bumps the digit queues every record and map again (3 Dec 2026: a server limit refused 443 pipeline and 306 zone reports from 20 Nov to 3 Dec, and the game had already remembered them as sent). The window's close and the exit together stay under the 1,400 cap, so a long list drains over successive sessions. When the server refuses a report (a 4xx), the game forgets that feed's memory so the records are queued again, at most twice an install (`pipelines_pending/.forgot`, `zones_pending/.forgot`): a server that refuses forever costs two more rounds, then the old rule applies.
 
 | Field | Type | Limits | What it is |
 |---|---|---|---|

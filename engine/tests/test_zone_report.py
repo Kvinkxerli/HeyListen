@@ -63,6 +63,8 @@ def wiring():
     enter = function(cpp, "void zone_enter(const std::string& name) {")
     check("->visits = 1" in enter and "->visits++" in enter,
           "a map's first entry counts as a visit (a map toured once is 1, as the payload's visits says)")
+    check("zr::sent_is_older(sent_bytes)" in queue and "is dropped" in queue and queue.index("sent_is_older") < queue.index("zr::unsent_zones("),
+          "an older sent-memory is dropped once, for one of this version, before the maps are picked")
     off = function(cpp, "void switch_off() {")
     check('"zones_pending", "zones_sent"' in off and "zr::kSentFile" in off, "turning the row off deletes the zone records too, and the memory of what was sent")
     check("kMaxZonesPending = 4" in cpp and re.search(r"HOS_ZONES_MAX_PENDING = 4,", source("host/hos_perf_send.h")), "the renderer and the sender agree on how many batches wait")

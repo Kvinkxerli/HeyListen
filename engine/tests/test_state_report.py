@@ -77,6 +77,10 @@ def wiring():
           "meta.driver = machine.driver" in queue, "the payload's meta is the version, the release flag, the driver, the GPU's vendor and the stamps, nothing else")
     check("states_queue();" in function(cpp, "void at_exit() {") and "states_queue();" in function(cpp, "void perf_report_final(int event) {"),
           "the batch is queued at the exit and at the window's close")
+    check("sr::sent_is_older(sent_bytes)" in queue and "sr::kSentMagic, 8" in queue and "is dropped" in queue and queue.index("sent_is_older") < queue.index("sr::select_new("),
+          "an older sent-memory is dropped once, for one of this version, before the records are picked (and says so in the log)")
+    check("sr::session_room(states_queued)" in queue and "states_queued += batch.count" in queue and queue.index("write_summary(") < queue.index("states_queued += batch.count"),
+          "the session's cap holds over the window's close and the exit together, counted once queued")
     off = function(cpp, "void switch_off() {")
     check('"pipelines_pending", "pipelines_sent"' in off and "kSentFile" in off, "turning the row off deletes the pipeline records too, and the memory of what was sent")
     check("kMaxPipelinesPending = 4" in cpp and re.search(r"HOS_PIPES_MAX_PENDING = 4,", source("host/hos_perf_send.h")), "the renderer and the sender agree on how many batches wait")
@@ -87,6 +91,11 @@ def wiring():
     dialog = source("host/hos_crash_dialog.c")
     run = function(dialog, "int hos_pipes_send_run(const char *dir) {")
     check("hos_telemetry_pipelines_on(getenv(HOS_TELEMETRY_PIPELINES_ENV))" in run and "&pipeline_states" in run, "the sender checks the switch")
+    forget = function(dialog, "static int perf_forget(")
+    check("HOS_PERF_FORGET_MOST = 2" in source("host/hos_perf_send.h") and "hos_perf_forget_ok(count)" in forget and "remove_utf8(memory)" in forget and
+          '"hookshot_pipeline_states_sent.bin"' in dialog and '"hookshot_zones_sent.bin"' in dialog and
+          "kSentFile = \"hookshot_pipeline_states_sent.bin\"" in source("gpu/vk/state_report.h"),
+          "a refusal forgets the feed's sent-memory, at most twice an install (the .forgot note)")
     feed = function(dialog, "static int perf_feed_run(const char *dir, const PerfFeed *feed) {")
     check("hos_telemetry_opt_on(ini, HOS_TELEMETRY_KEY_PERF)" in feed and "feed->path" in feed, "and the same row, and the feed's own path")
     check('HOS_TELEMETRY_PIPELINES_PATH' in dialog and '"/telemetry/pipelines"' in source("host/hos_telemetry.h"), "to <address>/telemetry/pipelines")
@@ -161,7 +170,7 @@ def unit(cxx):
             for x in b:
                 h = ((h ^ x) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
             return h
-        (tmp / "sent.bin").write_bytes(b"HKSENT1\0" + b"".join(struct.pack("<Q", fnv(r[:388])) for r in first))
+        (tmp / "sent.bin").write_bytes(b"HKSENT2\0" + b"".join(struct.pack("<Q", fnv(r[:388])) for r in first))
         code, out, err = run(exe, "payload", tmp / "player.bin", tmp / "shipped.bin", tmp / "sent.bin", 1400)
         again = base64.b64decode(json.loads(out.decode())["states"])
         check([again[12 + i * SIZE:12 + (i + 1) * SIZE] for i in range((len(again) - 12) // SIZE)] == [good(5), good(7), good(8)], "records sent before are not in the next batch")

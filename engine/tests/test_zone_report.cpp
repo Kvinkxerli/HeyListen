@@ -142,6 +142,9 @@ int main(int argc, char** argv) {
         bool valid = true;
         CHECK("no file: nothing sent, not valid", zr::sent_decode("", &valid).empty() && !valid);
         CHECK("another file's magic: empty", zr::sent_decode("HKSENT1xxxxxxxx", &valid).empty() && !valid);
+        CHECK("the old version's file is older: ignored (the reset), this version's is not",
+              zr::sent_is_older("HKZSENT1xxxxxxxx") && zr::sent_decode("HKZSENT1xxxxxxxx", &valid).empty() && !valid &&
+              !zr::sent_is_older(zr::sent_encode({1}, true)) && !zr::sent_is_older("") && zr::kSentMagic[7] == '2');
         const std::string first = zr::sent_encode({1, 2}, true), more = zr::sent_encode({3}, false);
         CHECK("a new file has its header, an appended batch none", first.size() == 8 + 16 && more.size() == 8);
         CHECK("appended", zr::sent_decode(first + more, &valid).size() == 3 && valid);

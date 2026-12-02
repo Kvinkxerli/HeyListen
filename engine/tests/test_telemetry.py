@@ -55,6 +55,7 @@ int main(int argc, char **argv) {
         printf("%d|%lld|%lld\n", ok, (long long)a, (long long)n);
     } else if (!strcmp(cmd, "older")) printf("%d\n", hos_perf_older(argv[2], argv[3]));
     else if (!strcmp(cmd, "answer")) printf("%d\n", hos_perf_answer(atoi(argv[2])));
+    else if (!strcmp(cmd, "forget")) printf("%d|%d\n", hos_perf_forget_count(argv[2]), hos_perf_forget_ok(hos_perf_forget_count(argv[2])));
     else if (!strcmp(cmd, "retry")) printf("%ld\n", hos_perf_header_retry(argv[2]));
     else if (!strcmp(cmd, "wait")) printf("%ld\n", hos_perf_busy_wait(atol(argv[2]), atol(argv[3])));
     else if (!strcmp(cmd, "next")) {
@@ -197,6 +198,8 @@ def rules(tmp):
     check([int(pure(tmp, "answer", s)) for s in (200, 202, 400, 404, 429, 500, 503)] == [0, 0, 1, 1, 2, 2, 2], "the answers: sent, refused, busy")
     check(int(pure(tmp, "retry", "HTTP/1.1 429 X\r\nRetry-After: 120\r\n\r\n")) == 120, "Retry-After in seconds")
     check(int(pure(tmp, "retry", "HTTP/1.1 429 X\r\nRetry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n\r\n")) == -1, "an HTTP date is not read")
+    check([pure(tmp, "forget", t) for t in ("0\n", "1\n", "2\n", "", "x", "7")] == ["0|1", "1|1", "2|0", "0|1", "0|1", "7|0"],
+          "the refusal's forget budget: two a feed, then none; a note that cannot be read counts as none used")
     check(int(pure(tmp, "retry", "HTTP/1.1 301 X\r\nRetry-After: 5\r\n\r\nHTTP/1.1 200 OK\r\n\r\n")) == -1, "the last answer's headers only")
     check([int(pure(tmp, "wait", r, b)) for r, b in ((60, 0), (999999, 0), (-1, 0), (-1, 3600), (-1, 50000), (-1, 90000))] ==
           [60, 86400, 3600, 7200, 86400, 86400], "the busy wait: Retry-After, else an hour doubled, a day at most")
@@ -370,6 +373,28 @@ def pipelines(tmp):
     (f / "pipelines_pending" / "1763366400-0.json").write_bytes(b"x" * (1536 * 1024 + 1))
     n, calls = run(f)
     check(n == 1 and calls == [] and waiting(f) == [], "a batch over 1.5 MiB is dropped, never posted")
+    # a refusal forgets the memory of what was queued (the records are queued again), twice an install, then the old rule
+    f = folder(waiting=1)
+    memory = f / "hookshot_pipeline_states_sent.bin"
+    zmemory = f / "hookshot_zones_sent.bin"
+    memory.write_bytes(b"HKSENT2\0" + b"\1" * 8)
+    zmemory.write_bytes(b"HKZSENT2" + b"\1" * 8)
+    n, calls = run(f, "refused")
+    check(n == 1 and waiting(f) == [] and not memory.exists() and zmemory.exists() and (f / "pipelines_pending" / ".forgot").read_text(encoding="utf-8").strip() == "1",
+          "a refused batch: its feed's sent-memory is forgotten (not the zones'), once counted")
+    for k in (2, 3):
+        (f / "pipelines_pending" / "1763366400-0.json").write_text('{"v":1}', encoding="utf-8")
+        memory.write_bytes(b"HKSENT2\0" + b"\1" * 8)
+        run(f, "refused")
+        check(memory.exists() == (k == 3) and (f / "pipelines_pending" / ".forgot").read_text(encoding="utf-8").strip() == "2",
+              "refused again: forgotten the second time, the third time kept (a server that refuses forever costs two more rounds)" if k == 3 else "refused again: forgotten the second time")
+    f = folder(waiting=1)
+    memory = f / "hookshot_pipeline_states_sent.bin"
+    memory.write_bytes(b"HKSENT2\0" + b"\1" * 8)
+    run(f, "sent")
+    check(memory.exists() and not (f / "pipelines_pending" / ".forgot").exists(), "a batch the server took: the memory stays")
+    run(f, "busy")
+    check(memory.exists(), "a busy server forgets nothing")
     f = folder()
     n, calls = run(f, "busy")
     check(n == 0 and len(waiting(f)) == 1 and (f / "pipelines_pending" / ".next").exists() and not (f / "perf_pending" / ".next").exists(),
