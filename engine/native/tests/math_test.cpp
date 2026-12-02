@@ -17,6 +17,7 @@
 #include "hl/math/Cloth.h"
 #include "hl/math/Exact.h"
 #include "hl/math/MotionStep.h"
+#include "hl/math/Solver.h"
 #include "hl/math/SubStep.h"
 #include "hl/math/Vec.h"
 
@@ -1839,6 +1840,138 @@ void sub_step_matches_the_registers() {
     CHECK(hl_math_sub_step_fast(a2, b2, d, 1) == 0 && bits(fl_at(a2, 0)) == bits(sub));
 }
 
+
+// the contact solver's normal rows of a form 0x100 record (docs/native-engine/physics-loops.md 20): the kernel against the
+// same rows written as plain scalar code, over random ordinary records, and the cases it gives up on
+void contact_rows() {
+    uint32_t seed = 777;
+    auto rnd = [&](float lo, float hi) {
+        seed = seed * 1664525u + 1013904223u;
+        return lo + (hi - lo) * (float)(seed >> 8) / 16777216.0f;
+    };
+    int skipped_points = 0, updated_points = 0, clamped = 0;
+    for (int round = 0; round < 3000; round++) {
+        alignas(16) uint8_t frame[math::kRowsFrame] = {}, ref[math::kRowsFrame];
+        alignas(16) uint8_t rec[0x40 + 32 * 5 + 16] = {};
+        float imp[5] = {}, imp_ref[5] = {};
+        auto F = [&](uint8_t* b, unsigned off) { return reinterpret_cast<float*>(b + off); };
+        const unsigned n = round % 6 > 4 ? 0 : 1 + round % 5;
+        uint16_t flags = 0x500 | ((round & 4) ? 4 : 0);
+        std::memcpy(rec, &flags, 2);
+        rec[4] = (uint8_t)n;
+        rec[5] = (round & 8) ? 0x40 : 0;
+        rec[7] = (uint8_t)(round % 7);
+        for (int j = 0; j < 4; j++) F(rec, 0x10)[j] = rnd(-1, 1);
+        F(rec, 0x10)[3] = rnd(0.5f, 4);
+        for (unsigned i = 0; i < n; i++) {
+            for (int j = 0; j < 8; j++) F(rec, 0x40 + 32 * i)[j] = rnd(-2, 2);
+            F(rec, 0x40 + 32 * i)[3] = rnd(0.1f, 3);   // the effective mass
+            F(rec, 0x40 + 32 * i)[7] = rnd(-2, 2);     // the target
+            imp[i] = (round % 3 == 0 && i == 0) ? 0.0f : rnd(0, 2);
+        }
+        for (unsigned off : {0x3830u, 0x3860u, 0x3870u, 0x3880u, 0x3890u, 0x38e0u, 0x38f0u})
+            for (int j = 0; j < 4; j++) F(frame, off)[j] = rnd(-3, 3);
+        for (int j = 0; j < 2; j++) F(frame, 0xd0)[j] = rnd(-2, 0), F(frame, 0xe0)[j] = rnd(-4, -1);
+        F(frame, 0x3910)[0] = rnd(-1, 1), F(frame, 0x3910)[1] = rnd(-1, 1);
+        const float v9[2] = {rnd(0.5f, 2), rnd(0.5f, 2)};
+        const uint32_t mask_sum = 0xfffffffeu;   // (as the guest's constant sums)
+        std::memcpy(ref, frame, sizeof ref);
+        std::memcpy(imp_ref, imp, sizeof imp);
+        // the rows as plain scalar code
+        float c30[4], c40[4], c50[4], c60[4];
+        std::memcpy(c30, frame + 0x3860, 16), std::memcpy(c40, frame + 0x3870, 16);
+        std::memcpy(c50, frame + 0x3880, 16), std::memcpy(c60, frame + 0x3890, 16);
+        const float* N = F(rec, 0x10);
+        const float* cb0 = F(frame, 0x38e0);
+        const float* cc0 = F(frame, 0x38f0);
+        const float* pr = F(frame, (flags & 4) ? 0xd0 : 0xe0);
+        float pw[2] = {v9[0] * (float)rec[7] * N[3], v9[1] * (float)rec[7] * N[3]};
+        float sum0 = 0, sum1 = 0;
+        uint32_t flag = 0, w14 = 0;
+        for (unsigned i = 0; i < n; i++) {
+            const float* J0 = F(rec, 0x40 + 32 * i);
+            const float* J1 = J0 + 4;
+            float s[4];
+            for (int j = 0; j < 4; j++) s[j] = N[j] * (c50[j] - c60[j]) + (c30[j] * J0[j] + c40[j] * J1[j]);
+            const float dot = (s[0] + s[1]) + s[2];
+            const float vel = F(frame, 0x3830)[i & 3] + dot, tgt = J1[3];
+            w14 = vel >= tgt ? mask_sum : 0;
+            const float a = imp_ref[i];
+            if (w14 != 0 && a == 0.0f) { skipped_points++; continue; }
+            updated_points++;
+            const float diff = tgt - vel;
+            float dr[2], dc[2];
+            for (int j = 0; j < 2; j++) {
+                const float e = diff * J0[3], pa = pr[j] * a;
+                dr[j] = pa > e ? pa : e;
+            }
+            if (dr[0] > N[3]) flag = 0xffffffffu, clamped++;
+            w14 = flag;
+            for (int j = 0; j < 2; j++) dc[j] = dr[j] > N[3] ? pw[j] : dr[j];
+            sum0 = dr[0] + sum0, sum1 = dc[0] + sum1;
+            imp_ref[i] = a + dc[0];
+            const float v31[4] = {dc[0], dc[1], dc[0], dc[1]};
+            float m0[4], m1[4];
+            for (int j = 0; j < 4; j++) m0[j] = v31[j] * cb0[j], m1[j] = v31[j] * cc0[j];
+            float n0[4], n1[4];
+            for (int j = 0; j < 4; j++) n0[j] = N[j] * m0[3], n1[j] = N[j] * m1[3];
+            for (int j = 0; j < 4; j++) {
+                c30[j] = J0[j] * m0[j] + c30[j];
+                c40[j] = J1[j] * m1[j] + c40[j];
+                c50[j] = c50[j] + n0[j];
+                c60[j] = c60[j] - n1[j];
+            }
+        }
+        const float nw2[2] = {N[3], N[3]};
+        std::memcpy(ref + 0x37d8, nw2, 8), std::memcpy(ref + 0x37e0, pw, 8);
+        std::memcpy(ref + 0x37e8, &sum0, 4), std::memcpy(ref + 0x37ec, &sum1, 4), std::memcpy(ref + 0x37f0, &flag, 4);
+        const uint32_t b5 = rec[5] & 0x40u;
+        std::memcpy(ref + 0x37f4, &b5, 4), std::memcpy(ref + 0x37f8, pr, 8);
+        uint32_t last = 0;
+        int why = 0;
+        CHECK(hl_math_contact_rows(frame, rec, imp, v9, mask_sum, round & 1, &last, &why) == 1);
+        for (unsigned i = 0; i < n; i++) CHECK(bits(imp[i]) == bits(imp_ref[i]));
+        CHECK(std::memcmp(frame + 0x37d8, ref + 0x37d8, 0x28) == 0);
+        float cc[4][4] = {};
+        std::memcpy(cc[0], frame + 0x3860, 16), std::memcpy(cc[1], frame + 0x3870, 16);
+        std::memcpy(cc[2], frame + 0x3880, 16), std::memcpy(cc[3], frame + 0x3890, 16);
+        for (int j = 0; j < 4; j++)
+            CHECK(bits(cc[0][j]) == bits(c30[j]) && bits(cc[1][j]) == bits(c40[j]) && bits(cc[2][j]) == bits(c50[j]) &&
+                  bits(cc[3][j]) == bits(c60[j]));
+        if (n) CHECK(last == w14);
+    }
+    CHECK(skipped_points > 50 && updated_points > 1000 && clamped > 50);
+    // a record of another form, a NaN and a subnormal under FZ: it gives up having written nothing
+    alignas(16) uint8_t frame[math::kRowsFrame] = {}, copy[math::kRowsFrame];
+    alignas(16) uint8_t rec[0x40 + 32] = {};
+    float imp[1] = {0.5f};
+    const float v9[2] = {1, 1};
+    uint16_t flags = 0x500;
+    std::memcpy(rec, &flags, 2);
+    rec[4] = 1;
+    const float one = 1.0f;
+    for (int j = 0; j < 12; j++) std::memcpy(rec + 0x10 + 4 * j, &one, 4);
+    uint32_t last = 0;
+    int why = 0;
+    std::memcpy(copy, frame, sizeof frame);
+    flags = 0x600;
+    std::memcpy(rec, &flags, 2);
+    CHECK(hl_math_contact_rows(frame, rec, imp, v9, 1, 0, &last, &why) == 0 && why == 1);
+    flags = 0x540;
+    std::memcpy(rec, &flags, 2);
+    CHECK(hl_math_contact_rows(frame, rec, imp, v9, 1, 0, &last, &why) == 0 && why == 1);
+    flags = 0x500;
+    std::memcpy(rec, &flags, 2);
+    const float nan = f32(0x7fc00000u);
+    std::memcpy(frame + 0x3860, &nan, 4);
+    CHECK(hl_math_contact_rows(frame, rec, imp, v9, 1, 0, &last, &why) == 0 && why == 3);
+    std::memcpy(frame + 0x3860, &one, 4);
+    const float sub = 1e-40f;
+    std::memcpy(frame + 0x3830, &sub, 4);
+    std::memcpy(copy, frame, sizeof frame);
+    CHECK(hl_math_contact_rows(frame, rec, imp, v9, 1, 1, &last, &why) == 0 && why == 3);
+    CHECK(std::memcmp(copy, frame, sizeof frame) == 0 && imp[0] == 0.5f);
+}
 }   // namespace
 
 int main() {
@@ -1872,6 +2005,7 @@ int main() {
     vector_blocks();
     motion_fast_matches_the_step();
     sub_step_matches_the_registers();
+    contact_rows();
     std::puts("math: ok");
     return 0;
 }

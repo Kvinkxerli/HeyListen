@@ -115,6 +115,14 @@ int hl_math_sub_after(const float a[6], const float x[4], const void *data, cons
 /* the slot with A's word at +24 clear in one four-lane block, in place (hl::math::sub_step_fast): 1 written, 0 nothing */
 int hl_math_sub_step_fast(void *a, void *b, const void *data, int fz);
 
+/* 0x8177b2a0's normal rows of one record of the second form (hl/math/Solver.h; physics-loops.md 20): frame = the solver's
+   frame (its stack pointer), rec = the record, imp = the impulses' output (read and written), v9 = the guest's v9 pair,
+   mask_sum = the sum of the four words of the constant its compare is masked with, fz = the FPCR's FZ. Returns 1 (the
+   frame, the cache and the impulses written; *last_w14 the guest's w14 after the last point), 0 having written nothing
+   (*why: 1 the record's form, 2 too many points, 3 a value outside the rules). */
+int hl_math_contact_rows(void *frame, const void *rec, void *imp, const float v9[2], uint32_t mask_sum, int fz,
+                         uint32_t *last_w14, int *why);
+
 /* 0x817472e0, the support point of a small vertex set: set = the vertex array's header (relative offset, count), dir = the
    direction (4 floats), t = the guest's constants (read by the OS layer), out = 16 bytes: the vertex and its index word.
    Returns 0, writing nothing, when the inputs are not ones it is exact on. */

@@ -11,6 +11,7 @@
 #include "hl/math/Cloth.h"
 #include "hl/math/Exact.h"
 #include "hl/math/MotionStep.h"
+#include "hl/math/Solver.h"
 #include "hl/math/SubStep.h"
 #include "hl/math/Support.h"
 
@@ -320,6 +321,15 @@ extern "C" int hl_math_sub_after(const float a[6], const float x[4], const void*
 
 extern "C" int hl_math_sub_step_fast(void* a, void* b, const void* data, int fz) {
     return math::sub_step_fast(static_cast<float*>(a), static_cast<float*>(b), static_cast<const uint8_t*>(data), fz != 0);
+}
+
+extern "C" int hl_math_contact_rows(void* frame, const void* rec, void* imp, const float v9[2], uint32_t mask_sum, int fz,
+                                    uint32_t* last_w14, int* why) {
+    math::RowsWhy w = math::RowsWhy::none;
+    const bool ok = math::contact_rows_100(static_cast<uint8_t*>(frame), static_cast<const uint8_t*>(rec),
+                                           static_cast<float*>(imp), v9, mask_sum, fz != 0, last_w14, &w);
+    if (why) *why = static_cast<int>(w);
+    return ok;
 }
 
 extern "C" int hl_math_cell_lanes(const float pos[4], float cx, const hl_math_exact* ex, int32_t acc[4]) {

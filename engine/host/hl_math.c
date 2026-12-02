@@ -40,6 +40,9 @@
                          stored pointer, x0, the registers and every record header and velocity entry named
      solskip 0x8177b2a0  the same records inside the other calls: runs of them taken at once from the lift hook at the record loop's
                          head (sk_hook); exact (checked against the translation's own walk), no measurable gain: off
+     rows    0x8177b2a0  the same function's normal rows of a record of the second form (flags 0x100, one body moving, no friction),
+                         from the lift hook at 0x8177b9d0 that may jump to 0x8177cbc8 (rows_hook); its check compares the frame, the
+                         impulses and the registers where the translation reaches 0x8177cbc8
      subint  0x8182d2c0  subIntegrate, the solver's non-last substeps (the slots' arithmetic native, the phive timer around
                          it and the motion callbacks called as the guest does), called directly: HL_GATE (run_subint); its
                          check replays the call and compares the two arrays' entries of the range
@@ -181,7 +184,7 @@ static int relxf_inputs(const Ctx *c, Span *s) {
 }
 
 extern volatile int hl_gate_on_81c7bd00, hl_gate_on_81b38800, hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0, hl_gate_on_81b5a3c0, hl_gate_on_81b8c000, hl_gate_on_8182d2c0;
-enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, STRETCH, BONEDEFORM, COLLIDE, SUBINT, SOLVER, SOLSKIP, UNITS };
+enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, STRETCH, BONEDEFORM, COLLIDE, SUBINT, SOLVER, SOLSKIP, ROWS, UNITS };
 /* validated: HL_MATH_CHECK=1 over full runs of kokiri-idle, castle-move and hyrule-walk (PC 3050, 2026-11-13) compared
    0.95 M (u2), 27 M (affine), 2.0 M (u1), 1.9 M (sphere) calls with no mismatch (physics-loops.md section 8); u3 over
    the three scenes on the main PC (2026-11-14): 1.01 M calls compared, no mismatch; sil (the whole function, replayed)
@@ -232,6 +235,8 @@ static Unit units[UNITS] = {
     [SOLVER] = {.name = "solver", .guest = 0x8177b2a0ULL, .validated = 1},
     /* (the same function's record loop, runs of report-only records skipped from a hook inside the translation: sk_hook) */
     [SOLSKIP] = {.name = "solskip", .guest = 0x8177b2a0ULL, .validated = 0},
+    /* (the same function's normal rows of a record of the second form, from a hook inside the translation: rows_hook) */
+    [ROWS] = {.name = "rows", .guest = 0x8177b2a0ULL, .validated = 1},
 };
 
 /* ---- switches ---- */
@@ -252,10 +257,12 @@ static volatile LONG64 t_calls[UNITS][2], t_ticks[UNITS][2];
 static void col_time_report(void);
 static void sv_time_report(void);
 static void ct_report(void);
+static void rw_report(void);
 static void time_report(void) {
     col_time_report();
     sv_time_report();
     ct_report();
+    rw_report();
     for (int i = 0; i < UNITS; i++) {
         if (!t_calls[i][0] && !t_calls[i][1]) continue;
         hos_log("hl math time: %s: native %lld calls, %.0f ticks a call; translated %lld calls, %.0f ticks a call",
@@ -1808,6 +1815,182 @@ static void sk_hook(Ctx *c) {
     sk_apply(c, &e);
 }
 
+/* ---- rows: the contact solver's normal rows of a record of the second form, inside the translated 0x8177b2a0 (physics-loops.md 20) ----
+   A lift hook at the label 0x8177b9d0 ("8177b9d0>8177cbc8": hl_math_probe_jump, id 70) sees every record that reaches the
+   normal rows after the cache of the two bodies' velocities is loaded. For a record of the form 0x100 with no friction kind,
+   no "two bodies" bit and flag bit 1 clear (one point after another against one moving body: the Market's 8.5 M records) the
+   native rows (hl/math/Solver.h) are run on the frame, the registers the guest would hold are set and the hook takes the jump
+   to the label 0x8177cbc8, where the guest leaves the rows (the write-back of the velocities, then the contact-point output
+   and the tail, all of which stay translated). Anything else, or a value outside the rules, leaves the translation to run.
+   Registers: x0, x8 .. x15 as the rows' loop leaves them (x14 the guest's w14 after the last point), x23 zero (0x8177cb58),
+   x26 the saved block, x15 the module's data page; the vector registers and the flags are the loop's scratch (dead at the label:
+   the code after it loads what it reads from memory) and are not set.
+   The check (HL_MATH_CHECK=1, unit "rows") replays: the hook runs the native rows on copies of the frame and the impulses
+   (the real ones untouched), keeps the result and the registers it would set, and lets the translation run the rows; the hit of
+   the label 0x8177cbc8 (id 81) then compares the real frame (0x3920 bytes), the impulses, the registers x0 .. x30, sp and FPSR
+   with the plan's. HL_MATH_TIME=1 times the rows: the native path, or (the unit off) the translation from the hook to the label. */
+enum { RW_HITS, RW_ANSWERED, RW_FORM, RW_FPCR, RW_FLAG1, RW_POINTS, RW_VALUES, RW_FRAME, RW_COMPARED, RW_MISMATCH,
+       RW_UNRESOLVED, RW_REGS_DIFFER, RW_COUNT };
+static const char *const rw_name[RW_COUNT] = {"hits", "answered", "other-form", "fpcr", "flag1", "points", "values", "bad-frame",
+                                              "compared", "mismatches", "unresolved", "flags-differ"};
+static volatile LONG64 rw_hist[RW_COUNT];
+static volatile LONG64 rw_time[2][2];   /* HL_MATH_TIME: [0] native, [1] translated: calls, ticks */
+static volatile LONG rw_logged;
+static void rw_report(void) {
+    if (!rw_hist[RW_HITS]) return;
+    char line[600];
+    int n = 0;
+    for (int h = 0; h < RW_COUNT; h++) n += snprintf(line + n, sizeof line - n, " %s %lld", rw_name[h], (long long)rw_hist[h]);
+    hos_log("hl math: rows:%s", line);
+    for (int k = 0; k < 2; k++)
+        if (rw_time[k][0])
+            hos_log("hl math time: rows %s: %lld calls, %.0f ticks a call", k ? "translated" : "native", (long long)rw_time[k][0],
+                    (double)rw_time[k][1] / rw_time[k][0]);
+}
+enum { RW_KFRAME = 0x3920, RW_MASKS = 0x83e40bc0ULL, RW_PAGE = 0x83e40000ULL };
+typedef struct {
+    int valid;
+    uint64_t rec, sp, x22, regs[32], fpsr, t0;
+    uint32_t n;
+    uint8_t frame[RW_KFRAME];
+    float imp[32];
+} RwPlan;
+static _Thread_local RwPlan rw_pending;
+static _Thread_local uint64_t rw_t0;   /* (HL_MATH_TIME, the unit off: the rdtsc at the hook, 0 when none) */
+
+/* the registers the rows' loop and its set-up leave, from a context's, for a record that passed the kernel */
+static void rw_regs(uint64_t *x, uint64_t sp, uint64_t rec, uint64_t x22, uint32_t flags, uint32_t n, uint32_t w14) {
+    x[0] = G64(G64(sp + 0x118) + 0x10);
+    x[8] = flags;
+    x[9] = *(const uint8_t *)GP(rec + 5);
+    x[10] = n;
+    if (n) {
+        x[11] = rec + 0x50 + 32ULL * n;
+        x[12] = x22 + 4ULL * n;
+        x[13] = 0;
+        x[14] = w14;
+    }
+    x[15] = RW_PAGE;
+    x[23] = 0;
+    x[26] = G64(sp + 0x140);
+}
+static void rw_span(void *p, size_t n) { HOS_WRITTEN(p, n); }
+
+static int rw_run(Ctx *c, uint8_t *frame, float *imp, uint32_t *w14, int *why) {
+    float v9[2];
+    memcpy(v9, c->vreg[9], 8);
+    uint32_t m = 0;
+    for (int k = 0; k < 4; k++) m += G32(RW_MASKS + 4 * k);
+    return hl_math_contact_rows(frame, GP(c->x[24]), imp, v9, m, (c->fpcr & FPCR_FZ) != 0, w14, why);
+}
+
+static int rows_hook(Ctx *c) {
+    Unit *u = &units[ROWS];
+    if (started != 1) start();
+    if (!u->native_on && !u->check_on && !time_on) return 0;
+    const uint64_t rec = c->x[24], sp = c->x[31];
+    const uint32_t flags = *(const uint16_t *)GP(rec);
+    if ((flags & 0x370) != 0x100) return 0;   /* (not the form: the translation's, uncounted) */
+    InterlockedIncrement64(&rw_hist[RW_HITS]);
+    if (log_on) {
+        static volatile LONG once;
+        if (!InterlockedExchange(&once, 1)) atexit(rw_report);
+        static volatile LONG64 last;
+        const int64_t now = hos_now_ns(), was = last;
+        if (now - was >= 10000000000LL && InterlockedCompareExchange64(&last, now, was) == was) rw_report();
+    }
+    RwPlan *p = &rw_pending;
+    if (p->valid) {   /* (a plan the translation never closed) */
+        InterlockedIncrement64(&rw_hist[RW_UNRESOLVED]);
+        InterlockedIncrement64(&u->mismatches);
+        p->valid = 0;
+    }
+    const uint32_t n = *(const uint8_t *)GP(rec + 4);
+    if (c->fpcr & ~FPCR_FZ) { InterlockedIncrement64(&rw_hist[RW_FPCR]); return 0; }
+    if (flags & 2) { InterlockedIncrement64(&rw_hist[RW_FLAG1]); return 0; }
+    if (c->x[20] != sp + 0x3830) { InterlockedIncrement64(&rw_hist[RW_FRAME]); return 0; }
+    if (n > 32) { InterlockedIncrement64(&rw_hist[RW_POINTS]); return 0; }
+    uint32_t w14 = 0;
+    int why = 0;
+    if (!u->native_on && !u->check_on) {   /* (HL_MATH_TIME with the unit off: time the translation from here to the label) */
+        rw_t0 = __builtin_ia32_rdtsc();
+        return 0;
+    }
+    if (u->check_on) {
+        memcpy(p->frame, GP(sp), RW_KFRAME);
+        memcpy(p->imp, GP(c->x[22]), 4 * n);
+        if (!rw_run(c, p->frame, p->imp, &w14, &why)) {
+            InterlockedIncrement64(&rw_hist[why == 1 ? RW_FORM : why == 2 ? RW_POINTS : RW_VALUES]);
+            return 0;
+        }
+        p->valid = 1;
+        p->rec = rec;
+        p->sp = sp;
+        p->x22 = c->x[22];
+        p->n = n;
+        memcpy(p->regs, c->x, sizeof p->regs);
+        rw_regs(p->regs, sp, rec, c->x[22], flags, n, w14);
+        p->fpsr = c->fpsr;
+        return 0;   /* (the translation runs the rows; the label's hit compares) */
+    }
+    const uint64_t t0 = time_on ? __builtin_ia32_rdtsc() : 0;
+    if (!rw_run(c, (uint8_t *)GP(sp), (float *)GP(c->x[22]), &w14, &why)) {
+        InterlockedIncrement64(&rw_hist[why == 1 ? RW_FORM : why == 2 ? RW_POINTS : RW_VALUES]);
+        return 0;
+    }
+    rw_span(GP(sp + 0x37d8), 0x28);
+    rw_span(GP(sp + 0x3860), 0x40);
+    rw_span(GP(sp + 0x3910), 8);
+    if (n) rw_span(GP(c->x[22]), 4 * n);
+    rw_regs(c->x, sp, rec, c->x[22], flags, n, w14);
+    InterlockedIncrement64(&rw_hist[RW_ANSWERED]);
+    InterlockedIncrement64(&u->answered);
+    if (time_on) {
+        InterlockedIncrement64(&rw_time[0][0]);
+        InterlockedAdd64(&rw_time[0][1], (LONG64)(__builtin_ia32_rdtsc() - t0));
+    }
+    return 1;
+}
+
+/* the hit of the label 0x8177cbc8: where the rows end (the check's comparison, the translation's timing) */
+static void rows_arrive(Ctx *c) {
+    Unit *u = &units[ROWS];
+    if (rw_t0) {
+        const uint64_t t = __builtin_ia32_rdtsc() - rw_t0;
+        rw_t0 = 0;
+        InterlockedIncrement64(&rw_time[1][0]);
+        InterlockedAdd64(&rw_time[1][1], (LONG64)t);
+    }
+    RwPlan *p = &rw_pending;
+    if (!p->valid || c->x[24] != p->rec) return;
+    p->valid = 0;
+    InterlockedIncrement64(&u->compared);
+    InterlockedIncrement64(&rw_hist[RW_COMPARED]);
+    const uint64_t sp = c->x[31];
+    int bad = sp != p->sp || c->fpsr != p->fpsr;
+    int reg = -1, off = -1;
+    for (int k = 0; k < 32 && reg < 0; k++)
+        if (c->x[k] != p->regs[k]) reg = k;
+    if (reg >= 0) bad = 1;
+    const uint8_t *now = (const uint8_t *)GP(sp);
+    for (int i = 0; i < RW_KFRAME && off < 0; i++)
+        if (now[i] != p->frame[i]) off = i;
+    if (off >= 0) bad = 1;
+    int impbad = -1;
+    for (uint32_t i = 0; i < p->n && impbad < 0; i++)
+        if (memcmp((const uint8_t *)GP(p->x22) + 4 * i, &p->imp[i], 4) != 0) impbad = (int)i;
+    if (impbad >= 0) bad = 1;
+    if (bad) {
+        InterlockedIncrement64(&rw_hist[RW_MISMATCH]);
+        InterlockedIncrement64(&u->mismatches);
+        if (InterlockedIncrement(&rw_logged) <= LOG_FIRST)
+            hos_log("hl math: rows MISMATCH: %u points, register %d (%#llx / plan %#llx), frame byte %#x, impulse %d, sp %#llx / %#llx, "
+                    "fpsr %#llx / %#llx", p->n, reg, reg >= 0 ? (unsigned long long)c->x[reg] : 0ULL,
+                    reg >= 0 ? (unsigned long long)p->regs[reg] : 0ULL, off, impbad, (unsigned long long)sp, (unsigned long long)p->sp,
+                    (unsigned long long)c->fpsr, (unsigned long long)p->fpsr);
+    }
+}
+
 /* ---- bend: 0x81c7f880, one pass of a cloth's bend constraints (physics-loops.md 14.1) ----
    A leaf: it moves the cloth's particles in place, four a constraint, in order. The native pass writes in place too;
    when a value is outside the Guard's rules it puts every particle back and makes the pass again with the translation's
@@ -2845,6 +3028,7 @@ void hl_math_probe_hit(Ctx *A64_NOESC c, unsigned i) {
     if (i >= 64) {   /* (the contact solver's heads: its hook starts at 64) */
         ps_hit(i - 64);
         if (i == 65) sk_hook(c);   /* (0x8177b480, the record loop's head) */
+        if (i == 81) rows_arrive(c);   /* (0x8177cbc8, where the normal rows end) */
         return;
     }
     if (!probe_cloth || i >= PROBE_HEADS) return;
@@ -2853,6 +3037,12 @@ void hl_math_probe_hit(Ctx *A64_NOESC c, unsigned i) {
         ph_seen[i] = ph_call;
         InterlockedIncrement64(&ph_calls[ph_mode][i]);
     }
+}
+/* a label of the contact solver's hook written "A>B": 0x8177b9d0 (id 70), where the normal rows begin; non-zero takes the jump */
+int hl_math_probe_jump(Ctx *A64_NOESC c, unsigned i) {
+    if (i < 64) return 0;
+    ps_hit(i - 64);
+    return i == 70 ? rows_hook(c) : 0;
 }
 static void probe_heads_report(void) {
     for (int m = 0; m < 3; m++) {
@@ -3043,7 +3233,7 @@ static void solver_probe_answer(Ctx *A64_NOESC c) {
     }
 }
 HL_ANSWER(0x8177b2a0ULL, solver_probe_answer, solver_probe_on, "the contact solver's solveJacobians (a probe)")
-HL_PROBE_HOOK(8177b2a0, "876a71bb9a7880cc,44e85d5d5495e07f", "8177b428 8177b480 8177b790 8177b9b0 8177b9c8 8177b9cc 8177b9d0 8177baa0 8177bb40 8177be60 8177bee8 8177c4e0 8177c538 8177c978 8177cb60 8177cb94 8177cbc4 8177cbc8 8177cbd0 8177cec8 8177cee4 8177d218 8177d234 8177d484 8177d4a8 8177d4ac 8177d4b0 8177d568 8177d5d0 8177d9dc 8177db00 8177dba0 8177dbe4 8177dc80 8177dcc8 8177df98 8177e0e8 8177e3ec 8177e460 8177e4ec 8177e5a4 8177e5cc 8177e6ac 8177e728 8177e7a8 8177e7c4 8177e9e0 8177e9fc 8177ed40 8177eedc", 64);
+HL_PROBE_HOOK(8177b2a0, "876a71bb9a7880cc,44e85d5d5495e07f", "8177b428 8177b480 8177b790 8177b9b0 8177b9c8 8177b9cc 8177b9d0>8177cbc8 8177baa0 8177bb40 8177be60 8177bee8 8177c4e0 8177c538 8177c978 8177cb60 8177cb94 8177cbc4 8177cbc8 8177cbd0 8177cec8 8177cee4 8177d218 8177d234 8177d484 8177d4a8 8177d4ac 8177d4b0 8177d568 8177d5d0 8177d9dc 8177db00 8177dba0 8177dbe4 8177dc80 8177dcc8 8177df98 8177e0e8 8177e3ec 8177e460 8177e4ec 8177e5a4 8177e5cc 8177e6ac 8177e728 8177e7a8 8177e7c4 8177e9e0 8177e9fc 8177ed40 8177eedc", 64);
 
 /* ---- HL_MATH_PROBE_CLOTH=1: what Havok Cloth's collide and solve (0x81b5a3c0) is called with (a measurement) ----
    Gates on 0x81b5a3c0 and on 0x81b8c000 that only count and let the translation run: calls a second of each; the mode
