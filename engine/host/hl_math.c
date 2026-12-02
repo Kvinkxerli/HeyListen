@@ -262,6 +262,7 @@ static _Thread_local int bypass;   /* the check is running the translated functi
    under the gate and counts in "translated". Counts and mean ticks every 10 s with the other counters. One run with the
    units native and one with HL_MATH_UNITS naming none of them give the two sides on the same calls. */
 static int time_on;
+static int body_scalar;   /* HL_MATH_BODY_SCALAR=1: u3's every operation tested one at a time (the exact path, the check's twin) */
 static volatile LONG64 t_calls[UNITS][2], t_ticks[UNITS][2];
 static void col_time_report(void);
 static void sv_time_report(void);
@@ -270,7 +271,9 @@ static void rw_report(void);
 static void dl_report(void);
 static void tc_report(void);
 static void live_log(void);
+static void bp_report(void);
 static void time_report(void) {
+    bp_report();
     col_time_report();
     sv_time_report();
     ct_report();
@@ -338,6 +341,9 @@ __attribute__((constructor)) static void hl_math_switches(void) {
     {
         const char *t = getenv("HL_MATH_TIME");   /* (1: every unit's call timed, native or translated: timed() below) */
         time_on = t && atoi(t) == 1;
+        const char *bs = getenv("HL_MATH_BODY_SCALAR");   /* (1: u3 through the scalar Guard only: the exact path, for A/B and the check's twin) */
+        body_scalar = bs && atoi(bs) == 1;
+        hl_math_set_body_scalar(body_scalar);
     }
     if (chosen && !chosen[0]) chosen = NULL;
     for (int i = 0; i < UNITS; i++) {
@@ -545,28 +551,73 @@ static void body_mismatch(Unit *u, const Ctx *in, const char *what, const uint8_
     }
 }
 
+/* (the u3 call's counters, batched: the calls, the answers and the FPCR bits seen were four locked operations a call on lines
+   every executor thread writes; the unit's totals are now added from a thread's own counts every 256 calls, and the FPCR masks
+   only when this thread sees a bit it has not seen. Only the counters' timing changes: with the log or the check on, the
+   exact per-call counts are kept as before) */
+static _Thread_local struct { uint32_t n; LONG64 calls, answered; uint32_t or_seen, and_seen; } u3c = {.and_seen = ~0u};
+static void u3_flush(Unit *u) {
+    if (u3c.calls) InterlockedAdd64(&u->calls, u3c.calls);
+    if (u3c.answered) InterlockedAdd64(&u->answered, u3c.answered);
+    u3c.calls = u3c.answered = 0;
+    u3c.n = 0;
+}
+/* HL_MATH_TIME=1: where a u3 call's ticks go (a measurement), per thread slot, no shared line: the shape lookup and the arguments
+   (BP_KIND), the native function with its copies in and out (BP_BOX), the writes into the guest (BP_WRITE) */
+enum { BP_KIND, BP_BOX, BP_WRITE, BP_CALLS, BP_N };
+static volatile LONG64 bp_ticks[64][8];
+static volatile LONG bp_slots;
+static _Thread_local int bp_slot = -1;
+static void bp_add(int phase, uint64_t t) {
+    if (bp_slot < 0) bp_slot = (InterlockedIncrement(&bp_slots) - 1) & 63;
+    bp_ticks[bp_slot][phase] += (LONG64)t;
+}
+static void bp_report(void) {
+    LONG64 sum[BP_N] = {0};
+    for (int i = 0; i < 64; i++)
+        for (int k = 0; k < BP_N; k++) sum[k] += bp_ticks[i][k];
+    if (!sum[BP_CALLS]) return;
+    hos_log("hl math time: u3 phases, %lld answered calls: shape lookup and arguments %.0f, native function and copies %.0f, "
+            "writes %.0f ticks a call", (long long)sum[BP_CALLS], (double)sum[BP_KIND] / sum[BP_CALLS],
+            (double)sum[BP_BOX] / sum[BP_CALLS], (double)sum[BP_WRITE] / sum[BP_CALLS]);
+}
+
 static int run_body(Unit *u, Ctx *c) {
     if (bypass) return 0;
     /* (start() is safe from any thread; the unit's state is tested on every call, after it: a thread that read the gate's
        switch before another thread's start() turned the unit off must not go on, review B3) */
     if (started != 1) start();
     if (!u->native_on && !u->check_on) return 0;
-    InterlockedIncrement64(&u->calls);
-    InterlockedOr(&u->fpcr_or, (LONG)c->fpcr);
-    InterlockedAnd(&u->fpcr_and, (LONG)c->fpcr);
     if (log_on) {
+        InterlockedIncrement64(&u->calls);
+        InterlockedOr(&u->fpcr_or, (LONG)c->fpcr);
+        InterlockedAnd(&u->fpcr_and, (LONG)c->fpcr);
         static volatile LONG once;
         if (!InterlockedExchange(&once, 1)) atexit(report_at_exit);
         report(0);
+    } else {
+        const uint32_t f = (uint32_t)c->fpcr;
+        u3c.calls++;
+        if ((u3c.or_seen | f) != u3c.or_seen) {
+            u3c.or_seen |= f;
+            InterlockedOr(&u->fpcr_or, (LONG)f);
+        }
+        if ((u3c.and_seen & f) != u3c.and_seen) {
+            u3c.and_seen &= f;
+            InterlockedAnd(&u->fpcr_and, (LONG)f);
+        }
+        if (++u3c.n >= 256) u3_flush(u);
     }
     if (c->fpcr & ~FPCR_FZ) {
         InterlockedIncrement64(&u->declined_fpcr);
         return 0;
     }
+    const uint64_t p0 = time_on ? __builtin_ia32_rdtsc() : 0;
     const hl_math_body_args args = {.ctx = c->x[0], .motion = c->x[1], .record = c->x[2], .prev = c->x[3],
                                     .body = c->x[4], .state = c->x[5], .global = G64(BOX_BIAS_PTR),
                                     .start = VERTEX_START, .shape_kind = shape_kind(u, c->x[4])};
     static _Thread_local hl_math_body_plan plan;
+    const uint64_t p1 = time_on ? __builtin_ia32_rdtsc() : 0;
     if (!hl_math_body_box(hl_host(), &args, &plan)) {
         InterlockedIncrement64(&u->declined_inputs);
         if (plan.decline > 0 && plan.decline < BODY_DECLINES) InterlockedIncrement64(&u->body[plan.decline]);
@@ -607,6 +658,7 @@ static int run_body(Unit *u, Ctx *c) {
             }
         return 1;
     }
+    const uint64_t p2 = time_on ? __builtin_ia32_rdtsc() : 0;
     for (int i = 0; i < 192;) {   /* (the bytes the function stores, in runs) */
         if (!plan.written[i]) { i++; continue; }
         int j = i;
@@ -624,7 +676,15 @@ static int run_body(Unit *u, Ctx *c) {
         HOS_WRITTEN(at, 4);
     }
     c->fpsr |= FPSR_IXC;
-    InterlockedIncrement64(&u->answered);
+    if (log_on) InterlockedIncrement64(&u->answered);
+    else u3c.answered++;
+    if (time_on) {
+        const uint64_t p3 = __builtin_ia32_rdtsc();
+        bp_add(BP_KIND, p1 - p0);
+        bp_add(BP_BOX, p2 - p1);
+        bp_add(BP_WRITE, p3 - p2);
+        bp_add(BP_CALLS, 1);
+    }
     return 1;
 }
 

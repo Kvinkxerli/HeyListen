@@ -2,7 +2,7 @@
  "schema": 1,
  "generated_by": "engine/scripts/list_switches.py",
  "scope": "C, C++ and headers under engine/ (engine/tests and vendored trees other than a64-kit excluded) and the Python the builder, the lifter and the scripts run: getenv, std::getenv, _wgetenv, the code's own env helpers and table-driven reads, and os.environ.",
- "count": 1680,
+ "count": 1681,
  "switches": [
   {
    "name": "A64_",
@@ -2389,13 +2389,34 @@
    "files": [
     {
      "path": "host/hl_math.c",
-     "line": 325
+     "line": 328
     }
    ],
    "default": "unset",
    "values": "text (`1` named)",
    "explanation": "Native under HL_MATH=1: zero mismatches over full runs in the three scenes the bytes the function writes at out_at (0: 32) the answer into out: 1, or 0 when the kernel declines where the function writes its 32 bytes what it reads (at most SPANS ranges) its gate's switch; NULL: answered through the pointer.",
    "comment": "Native under HL_MATH=1: zero mismatches over full runs in the three scenes the bytes the function writes at out_at (0: 32) the answer into out: 1, or 0 when the kernel declines where the function writes its 32 bytes what it reads (at most SPANS ranges) its gate's switch; NULL: answered through the pointer.",
+   "documented_in": null,
+   "source": "comment at host/hl_math.c",
+   "documented": true,
+   "set_via": "In `hookshot_env.txt`, or in the environment.",
+   "use": null
+  },
+  {
+   "name": "HL_MATH_BODY_SCALAR",
+   "area": "native",
+   "group": "Native engine",
+   "audience": "developer",
+   "files": [
+    {
+     "path": "host/hl_math.c",
+     "line": 344
+    }
+   ],
+   "default": "unset",
+   "values": "text (`1` named)",
+   "explanation": "HL_MATH_BODY_SCALAR=1: u3's every operation tested one at a time (the exact path, the check's twin).",
+   "comment": "HL_MATH_BODY_SCALAR=1: u3's every operation tested one at a time (the exact path, the check's twin).",
    "documented_in": null,
    "source": "comment at host/hl_math.c",
    "documented": true,
@@ -2410,7 +2431,7 @@
    "files": [
     {
      "path": "host/hl_math.c",
-     "line": 325
+     "line": 328
     }
    ],
    "default": "unset",
@@ -2431,7 +2452,7 @@
    "files": [
     {
      "path": "host/hl_math.c",
-     "line": 328
+     "line": 331
     }
    ],
    "default": "off (unset)",
@@ -2452,7 +2473,7 @@
    "files": [
     {
      "path": "host/hl_math.c",
-     "line": 331
+     "line": 334
     }
    ],
    "default": "unset",
@@ -2473,7 +2494,7 @@
    "files": [
     {
      "path": "host/hl_math.c",
-     "line": 334
+     "line": 337
     }
    ],
    "default": "unset",
@@ -2494,7 +2515,7 @@
    "files": [
     {
      "path": "host/hl_math.c",
-     "line": 339
+     "line": 342
     }
    ],
    "default": "unset",
@@ -2515,12 +2536,12 @@
    "files": [
     {
      "path": "host/hl_math.c",
-     "line": 329
+     "line": 332
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: host/hl_math.c:329 reads it as a text value: `chosen = getenv(\"HL_MATH_UNITS\");`. No comment in the source says what it changes.",
+   "explanation": "undocumented: host/hl_math.c:332 reads it as a text value: `chosen = getenv(\"HL_MATH_UNITS\");`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",

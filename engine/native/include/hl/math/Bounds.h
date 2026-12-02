@@ -32,20 +32,23 @@ static_assert(sizeof(Box) == 32);
 // Box of n vertices (packed x, y, z, 12 bytes each) under a precise transform: each vertex rotated (three products, then
 // (row0 x + row1 y) + row2 z, separately rounded), the lanes' Arm FMIN / FMAX from start (min = start, max = -start),
 // then the translation added in binary64 and rounded outward to binary32.
-bool vertex_set_box(const float* vertices, int32_t n, const PreciseTransform& t, const float start[4], Box& out);
+// (`blocks` false: every operation through the Guard, the exact path of the four-lane blocks and the reference of their fuzz.)
+bool vertex_set_box(const float* vertices, int32_t n, const PreciseTransform& t, const float start[4], Box& out,
+                    bool blocks = true);
 
 // Box of a segment (two vertices, packed xyz) under a precise transform, then grown by a radius, all in binary32 (guest
 // 0x8174bb00, a capsule's box): each end rotated as (row2 z + (row0 x + row1 y)) for the first and ((row0 x + row1 y)
 // + row2 z) for the second, the low then the high translation added, Arm FMIN / FMAX of the two ends, minus / plus
 // the radius.
-bool segment_box(const float v[6], const PreciseTransform& t, float radius, Box& out);
+bool segment_box(const float v[6], const PreciseTransform& t, float radius, Box& out, bool blocks = true);
 
 // Box of a body's oriented box under a precise transform A. q: the body's four float4 at its +128 (its local frame: the
 // rows' w lanes hold the half extents, q[3] the centre); radius: its convex radius; g: two floats added to the extents
 // (lanes x, y, x, y). The body's frame is composed with A (rows, then the precise translation in two parts), the
 // extents are the absolute rows times the half extents plus the radius, and the box is the binary64 centre minus / plus
 // the extents, rounded outward.
-bool oriented_box_box(const PreciseTransform& a, const float q[4][4], float radius, const float g[2], Box& out);
+bool oriented_box_box(const PreciseTransform& a, const float q[4][4], float radius, const float g[2], Box& out,
+                      bool blocks = true);
 
 // A box given as centre (3 floats) and half extents (3 floats) under a 3x4 affine matrix m (four float4 columns: the
 // rotation's three, then the translation): centre' = m0 cx + m1 cy + m2 cz + m3 with the guest's two fused

@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "hl/math/Exact.h"
+#include "hl/math/Vec.h"
 
 #if defined(__clang__)
 #pragma clang fp contract(off)
@@ -49,12 +50,70 @@ void rows_from_quaternion(Guard& g, const float q[4], float r[3][3]) {
     r[2][2] = g.sub(g.sub(1.0f, xx), yy);
 }
 
+
+// The orientation step in blocks (physics-loops.md 31): the quaternion product, the rows and the rotated centre of mass,
+// computed four lanes at a time by the clean operations. The block gives up (false, nothing used) on exactly the values the
+// scalar code's Guard gives up on: every operation the scalar sequence tests is tested here on the lanes it uses (the lanes
+// the guest computes and nothing reads are left out of the masks), with the Block built with FZ set (the Guard refuses any
+// subnormal operand whatever the FPCR). The results are the scalar sequence's, operation for operation.
+bool orientation_fast(const float mo[4], const float bo[4], const float com[3], float r[3][3], float cm[3]) {
+    Block bk(true);
+    const F4 sign3 = fb(_mm_setr_epi32((int)0x80000000u, (int)0x80000000u, (int)0x80000000u, 0));
+    const F4 mq = load4(mo), cq = load4(bo);
+    bk.chk(mq, lanes(15));
+    bk.chk(cq, lanes(15));
+    const F4 cn = _mm_xor_ps(cq, sign3);   // the conjugate
+    const F4 m1 = _mm_shuffle_ps(mq, mq, _MM_SHUFFLE(1, 3, 2, 0)), m2 = _mm_shuffle_ps(mq, mq, _MM_SHUFFLE(2, 0, 1, 3));
+    const F4 c1 = _mm_shuffle_ps(cn, cn, _MM_SHUFFLE(2, 1, 3, 0)), c2 = _mm_shuffle_ps(cn, cn, _MM_SHUFFLE(1, 2, 0, 3));
+    const F4 p5 = bk.mulc(m1, c1), p4 = bk.mulc(m2, c2), p0 = bk.mulc(m1, c2), p1 = bk.mulc(m2, c1);
+    const F4 d = bk.subc(p4, p5), e = bk.addc(p1, p0);
+    const F4 dp = _mm_shuffle_ps(d, d, _MM_SHUFFLE(0, 1, 2, 3));
+    const F4 Q = _mm_xor_ps(bk.subc(dp, e), sign3);
+    // 0x80168130
+    const F4 T = bk.addc(Q, Q);
+    const F4 TQ0 = bk.mulc(T, bcast<0>(Q), lanes(7));    // xx, yx, zx
+    const F4 TQ1 = bk.mulc(T, bcast<1>(Q), lanes(6));    // -, yy, zy
+    const F4 TQ3 = bk.mulc(T, bcast<3>(Q), lanes(7));    // xw, yw, zw
+    const F4 ZZ = bk.mulc(Q, T, lanes(4));               // lane 2: zz = q2 t2
+    const F4 U = _mm_blend_ps(TQ0, ZZ, 4);               // xx, yx, zz
+    const F4 OM = bk.subc(splat(1.0f), U, lanes(5));     // 1 - xx, -, 1 - zz
+    const F4 A = _mm_shuffle_ps(OM, OM, _MM_SHUFFLE(0, 0, 2, 2));                        // (1 - zz, 1 - zz, 1 - xx)
+    const F4 P = _mm_shuffle_ps(TQ1, TQ0, _MM_SHUFFLE(0, 0, 1, 1));                      // yy, yy, xx, xx
+    const F4 B = _mm_shuffle_ps(P, P, _MM_SHUFFLE(3, 1, 2, 0));                          // yy, xx, yy
+    const F4 Dg = bk.subc(A, B, lanes(7));                                               // r00, r11, r22
+    const F4 Sv = _mm_shuffle_ps(TQ0, TQ1, _MM_SHUFFLE(0, 2, 2, 1));                     // yx, zx, zy
+    const F4 Tv = _mm_shuffle_ps(TQ3, TQ3, _MM_SHUFFLE(3, 0, 1, 2));                     // zw, yw, xw
+    const F4 pl = bk.addc(Sv, Tv, lanes(7));                                             // r01, r20, r12
+    const F4 mi = bk.subc(Sv, Tv, lanes(7));                                             // r10, r02, r21
+    // the rotated centre of mass: cm = r2 cz + (r0 cx + r1 cy), per lane
+    bk.chk(_mm_setr_ps(com[0], com[1], com[2], 0.0f), lanes(7));
+    alignas(16) float dg[4], plv[4], miv[4];
+    store4(dg, Dg);
+    store4(plv, pl);
+    store4(miv, mi);
+    r[0][0] = dg[0], r[0][1] = plv[0], r[0][2] = miv[1];
+    r[1][0] = miv[0], r[1][1] = dg[1], r[1][2] = plv[2];
+    r[2][0] = plv[1], r[2][1] = miv[2], r[2][2] = dg[2];
+    const F4 R0 = _mm_setr_ps(r[0][0], r[0][1], r[0][2], 0.0f), R1 = _mm_setr_ps(r[1][0], r[1][1], r[1][2], 0.0f),
+             R2 = _mm_setr_ps(r[2][0], r[2][1], r[2][2], 0.0f);
+    const F4 x = bk.mulc(R0, splat(com[0]), lanes(7)), y = bk.mulc(R1, splat(com[1]), lanes(7)),
+             z = bk.mulc(R2, splat(com[2]), lanes(7));
+    alignas(16) float cmv[4];
+    store4(cmv, bk.addc(z, bk.addc(x, y, lanes(7)), lanes(7)));
+    if (!bk.ok()) return false;
+    cm[0] = cmv[0], cm[1] = cmv[1], cm[2] = cmv[2];
+    return true;
+}
+
 // all of lanes 0..2
 template <class F> bool all3(F f) { return f(0) && f(1) && f(2); }
 
 }   // namespace
 
-bool body_box_update(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& why) {
+namespace {
+
+template <bool Fast>
+bool update_impl(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& why) {
     Guard g;
     out.body = in.body;
     std::memset(out.written, 0, sizeof out.written);
@@ -101,34 +160,41 @@ bool body_box_update(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& wh
         mark(out, 76, 4);
         mark(out, 94, 2);
 
-        // the orientation: the motion's quaternion times the conjugate of the body's own, then rows
-        float m[4], c[4];
-        for (int k = 0; k < 4; k++) {
-            m[k] = g.in(in.orient[k]);
-            c[k] = g.in(b.orient[k]);
+        // the orientation: the motion's quaternion times the conjugate of the body's own, then rows; the centre of mass
+        // rotated (the rows' w lanes hold it locally), the precise position from the state's
+        float r[3][3], cm[3];
+        bool fast = false;
+        if constexpr (Fast) {
+            const float cmass[3] = {b.xf.row[0][3], b.xf.row[1][3], b.xf.row[2][3]};
+            fast = orientation_fast(in.orient, b.orient, cmass, r, cm);
         }
-        for (int k = 0; k < 3; k++) c[k] = f32(bits(c[k]) ^ 0x80000000u);
-        const float m1[4] = {m[0], m[2], m[3], m[1]}, m2[4] = {m[3], m[1], m[0], m[2]};
-        const float c1[4] = {c[0], c[3], c[1], c[2]}, c2[4] = {c[3], c[0], c[2], c[1]};
-        float d[4], e[4];
-        for (int k = 0; k < 4; k++) {
-            const float p5 = g.mul(m1[k], c1[k]);
-            const float p4 = g.mul(m2[k], c2[k]);
-            const float p0 = g.mul(m1[k], c2[k]);
-            const float p1 = g.mul(m2[k], c1[k]);
-            d[k] = g.sub(p4, p5);
-            e[k] = g.add(p1, p0);
+        if (!fast) {
+            float m[4], c[4];
+            for (int k = 0; k < 4; k++) {
+                m[k] = g.in(in.orient[k]);
+                c[k] = g.in(b.orient[k]);
+            }
+            for (int k = 0; k < 3; k++) c[k] = f32(bits(c[k]) ^ 0x80000000u);
+            const float m1[4] = {m[0], m[2], m[3], m[1]}, m2[4] = {m[3], m[1], m[0], m[2]};
+            const float c1[4] = {c[0], c[3], c[1], c[2]}, c2[4] = {c[3], c[0], c[2], c[1]};
+            float d[4], e[4];
+            for (int k = 0; k < 4; k++) {
+                const float p5 = g.mul(m1[k], c1[k]);
+                const float p4 = g.mul(m2[k], c2[k]);
+                const float p0 = g.mul(m1[k], c2[k]);
+                const float p1 = g.mul(m2[k], c1[k]);
+                d[k] = g.sub(p4, p5);
+                e[k] = g.add(p1, p0);
+            }
+            const float dp[4] = {d[3], d[2], d[1], d[0]};
+            float qn[4];
+            for (int k = 0; k < 4; k++) qn[k] = g.sub(dp[k], e[k]);
+            for (int k = 0; k < 3; k++) qn[k] = f32(bits(qn[k]) ^ 0x80000000u);
+            rows_from_quaternion(g, qn, r);
+            // the centre of mass rotated (the rows' w lanes hold it locally), the precise position from the state's
+            const float cx = g.in(b.xf.row[0][3]), cy = g.in(b.xf.row[1][3]), cz = g.in(b.xf.row[2][3]);
+            for (int k = 0; k < 3; k++) cm[k] = g.add(g.mul(r[2][k], cz), g.add(g.mul(r[0][k], cx), g.mul(r[1][k], cy)));
         }
-        const float dp[4] = {d[3], d[2], d[1], d[0]};
-        float qn[4];
-        for (int k = 0; k < 4; k++) qn[k] = g.sub(dp[k], e[k]);
-        for (int k = 0; k < 3; k++) qn[k] = f32(bits(qn[k]) ^ 0x80000000u);
-        float r[3][3];
-        rows_from_quaternion(g, qn, r);
-        // the centre of mass rotated (the rows' w lanes hold it locally), the precise position from the state's
-        const float cx = g.in(b.xf.row[0][3]), cy = g.in(b.xf.row[1][3]), cz = g.in(b.xf.row[2][3]);
-        float cm[3];
-        for (int k = 0; k < 3; k++) cm[k] = g.add(g.mul(r[2][k], cz), g.add(g.mul(r[0][k], cx), g.mul(r[1][k], cy)));
         for (int j = 0; j < 3; j++)
             for (int k = 0; k < 3; k++) b.xf.row[j][k] = r[j][k];
         for (int k = 0; k < 3; k++) {
@@ -157,7 +223,7 @@ bool body_box_update(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& wh
     Box box;
     if (!(b.flags140 & 8)) {
         if (in.shape_kind == 1) {   // 0x8173e2ac: the vertex set's box, then the convex radius
-            if (!vertex_set_box(in.vertices, in.vertex_count, b.xf, in.vertex_start, box)) return values();
+            if (!vertex_set_box(in.vertices, in.vertex_count, b.xf, in.vertex_start, box, Fast)) return values();
             const float rr = g.mul(g.in(in.convex_radius), g.in(high_half(in.radius_scale)));
             for (int k = 0; k < 4; k++) {
                 box.max[k] = g.add(box.max[k], rr);
@@ -167,9 +233,9 @@ bool body_box_update(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& wh
             float frame[4][4];
             std::memcpy(frame, in.box_frame, sizeof frame);
             const float bias[2] = {in.g80[0], in.g80[1]};
-            if (!oriented_box_box(b.xf, frame, in.box_radius, bias, box)) return values();
+            if (!oriented_box_box(b.xf, frame, in.box_radius, bias, box, Fast)) return values();
         } else if (in.shape_kind == 3) {   // 0x8174bb00
-            if (!segment_box(in.vertices, b.xf, in.convex_radius, box)) return values();
+            if (!segment_box(in.vertices, b.xf, in.convex_radius, box, Fast)) return values();
         } else {
             return decline(BodyDecline::shape);
         }
@@ -199,10 +265,25 @@ bool body_box_update(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& wh
     // grown by the margin, then by the motion
     const float f4[4] = {f[0], f[1], f[0], f[1]};
     float up[4], dn[4];
-    for (int k = 0; k < 4; k++) {
-        up[k] = g.add(f4[k], box.max[k]);
-        dn[k] = g.sub(box.min[k], f4[k]);
+    bool grown = false;
+    if constexpr (Fast) {   // (the box's values and the margin are tested once; every sum by the clean operations)
+        Block bk(true);
+        const F4 fv = load4(f4);
+        bk.chk(fv, lanes(15));
+        bk.chk(load4(box.max), lanes(15));
+        bk.chk(load4(box.min), lanes(15));
+        const F4 uv = bk.addc(fv, load4(box.max)), dv = bk.subc(load4(box.min), fv);
+        if (bk.ok()) {
+            store4(up, uv);
+            store4(dn, dv);
+            grown = true;
+        }
     }
+    if (!grown)
+        for (int k = 0; k < 4; k++) {
+            up[k] = g.add(f4[k], box.max[k]);
+            dn[k] = g.sub(box.min[k], f4[k]);
+        }
     float sv[12];
     for (int k = 0; k < 12; k++) sv[k] = g.in(in.s40[k]);
     const float lin[3] = {sv[6], sv[7], sv[8]};          // state +64, +68, +72
@@ -225,12 +306,27 @@ bool body_box_update(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& wh
             float pad[2];
             for (int k = 0; k < 2; k++) pad[k] = g.mul(fmin(g.mul(m120[k], ll), g.in(in.g96[k])), sc);
             const double com[4] = {g.in(in.com[0]), g.in(in.com[1]), g.in(in.com[2]), 0.0};
+            float los[4], his[4];
             for (int k = 0; k < 4; k++) {
-                const float lo = g.narrow(outward_min_bits(g.sub(com[k], reach)));
-                const float hi = g.narrow(outward_max_bits(k < 3 ? g.add(com[k], reach) : g.add(reach, 0.0)));
-                up[k] = fmin(g.add(up[k], pad[k & 1]), hi);
-                dn[k] = fmax(g.sub(dn[k], pad[k & 1]), lo);
+                los[k] = g.narrow(outward_min_bits(g.sub(com[k], reach)));
+                his[k] = g.narrow(outward_max_bits(k < 3 ? g.add(com[k], reach) : g.add(reach, 0.0)));
             }
+            bool done = false;
+            if constexpr (Fast) {   // (up, dn clean: the sums above; pad, los, his: results of the Guard's tested operations)
+                Block bk(true);
+                const F4 pv = _mm_setr_ps(pad[0], pad[1], pad[0], pad[1]);
+                const F4 uv = bk.minc(bk.addc(load4(up), pv), load4(his)), dv = bk.maxc(bk.subc(load4(dn), pv), load4(los));
+                if (bk.ok() && g.ok) {
+                    store4(up, uv);
+                    store4(dn, dv);
+                    done = true;
+                }
+            }
+            if (!done)
+                for (int k = 0; k < 4; k++) {
+                    up[k] = fmin(g.add(up[k], pad[k & 1]), his[k]);
+                    dn[k] = fmax(g.sub(dn[k], pad[k & 1]), los[k]);
+                }
             add2[0] = pad[0];
             add2[1] = pad[1];
         } else {
@@ -243,23 +339,50 @@ bool body_box_update(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& wh
         if ((in.r32 & 0x380) == 0x80) {
             const float t = g.add(g.mul(v6[2], v6[2]), g.add(g.mul(v6[0], v6[0]), g.mul(v6[1], v6[1])));
             const float s = g.sqrt(t);
-            for (int k = 0; k < 4; k++) {
-                const float gk = g.in(in.g336[k & 1]);
-                const float v1 = g.mul(gk, v6[k]);
-                const float a0 = g.mul(gk, s);
-                const float lo = g.sub(v1, a0), hi = g.add(v1, a0);
-                up[k] = g.add(up[k], hi);
-                dn[k] = g.add(dn[k], lo);
+            bool done = false;
+            if constexpr (Fast) {
+                Block bk(true);
+                const F4 gv = _mm_setr_ps(in.g336[0], in.g336[1], in.g336[0], in.g336[1]);
+                bk.chk(gv, lanes(15));
+                const F4 v1 = bk.mulc(gv, load4(v6)), a0 = bk.mulc(gv, splat(s));
+                const F4 lo = bk.subc(v1, a0), hi = bk.addc(v1, a0);
+                const F4 uv = bk.addc(load4(up), hi), dv = bk.addc(load4(dn), lo);
+                if (bk.ok() && g.ok) {
+                    store4(up, uv);
+                    store4(dn, dv);
+                    done = true;
+                }
             }
+            if (!done)
+                for (int k = 0; k < 4; k++) {
+                    const float gk = g.in(in.g336[k & 1]);
+                    const float v1 = g.mul(gk, v6[k]);
+                    const float a0 = g.mul(gk, s);
+                    const float lo = g.sub(v1, a0), hi = g.add(v1, a0);
+                    up[k] = g.add(up[k], hi);
+                    dn[k] = g.add(dn[k], lo);
+                }
         } else if ((in.r32 & 0x20000) && lin2 > g.mul(kCast, g.mul(g.in(in.m104[0]), in.m104[0]))) {
             return decline(BodyDecline::cast);
         } else {
-            for (int k = 0; k < 4; k++) {
-                const float hi = g.add(v6[k], up[k]);
-                const float lo = g.add(dn[k], v6[k]);
-                up[k] = fmax(up[k], hi);
-                dn[k] = fmin(dn[k], lo);
+            bool done = false;
+            if constexpr (Fast) {
+                Block bk(true);
+                const F4 vv = load4(v6), uo = load4(up), dd = load4(dn);
+                const F4 uv = bk.maxc(uo, bk.addc(vv, uo)), dv = bk.minc(dd, bk.addc(dd, vv));
+                if (bk.ok() && g.ok) {
+                    store4(up, uv);
+                    store4(dn, dv);
+                    done = true;
+                }
             }
+            if (!done)
+                for (int k = 0; k < 4; k++) {
+                    const float hi = g.add(v6[k], up[k]);
+                    const float lo = g.add(dn[k], v6[k]);
+                    up[k] = fmax(up[k], hi);
+                    dn[k] = fmin(dn[k], lo);
+                }
         }
     }
     const float z0 = g.mul(g.add(v8, f[0]), m64);
@@ -339,6 +462,13 @@ bool body_box_update(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& wh
     mark(out, 96, 24);
     why = BodyDecline::none;
     return true;
+}
+
+}   // namespace
+
+bool body_box_update(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& why) { return update_impl<true>(in, out, why); }
+bool body_box_update_scalar(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& why) {
+    return update_impl<false>(in, out, why);
 }
 
 }   // namespace hl::math

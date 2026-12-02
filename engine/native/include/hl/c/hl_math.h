@@ -51,6 +51,9 @@ typedef struct {
     int decline;
 } hl_math_body_plan;
 int hl_math_body_box(const hl_guest_host *host, const hl_math_body_args *a, hl_math_body_plan *plan);
+/* 1: hl_math_body_box answers through the scalar function only (hl::math::body_box_update_scalar: every operation tested one
+   at a time), the fast path's twin and the exact one; 0 (the default): the block form. For A/B runs. */
+void hl_math_set_body_scalar(int on);
 
 /* 0x8182dc20's step of one motion (hl/math/MotionStep.h; physics-loops.md 9.3), on host pointers: motion = its 128 bytes
    (or a copy), a / b = the two solver velocity entries, data = the solver step data, global = the physics module's
