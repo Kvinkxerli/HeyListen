@@ -1131,7 +1131,7 @@ bool collect_by_gaps(uint32_t** pages_out, int64_t* n_out) {
                         while (k < owned0.size() && owned0[k].second <= lo) k++;
                         for (size_t q = k; lo < hi; q++) {
                             // (the captures' ranges are byte ranges: a page they cover only in part stays in the gaps, whole)
-                            const uint64_t olo = q < owned0.size() ? std::max(lo, (owned0[q].first + 4095) & ~4095ull) : hi;
+                            const uint64_t olo = q < owned0.size() ? std::max(lo, (uint64_t)((owned0[q].first + 4095) & ~4095ull)) : hi;
                             const uint64_t ohi = q < owned0.size() ? owned0[q].second & ~4095ull : hi;
                             const uint64_t cut = std::min(olo, hi);
                             if (cut > lo) gaps->push_back(lo), gaps->push_back(cut), gap_bytes += cut - lo;
