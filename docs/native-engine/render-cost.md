@@ -92,3 +92,20 @@ None of these is cut in this block (they are the refactor's own steps, by other 
 walls. The first code on that side that a single build can carry is (a): split the bind generation so that a per-draw uniform buffer change does not force a descriptor
 rebuild of the unchanged texture slots. It is not started: it needs the descriptor reuse rules of `RX_VK_DESC_REUSE` read first (`replay-cost.md` DESC1), and a
 picture-neutral proof by `RX_VK_DRAW_CHECK=1`.
+
+## RENDER2 (2 Dec 2026): the descriptor partial rebuild, `RX_VK_DESC_PARTIAL=1` (off by default, build `rn2a`)
+
+The per-draw table above says 88 % of the draws rebuild their descriptors, 70 % of those because `bind_gen` moved (a rebind), and that the built content equals the
+last draw's in 0.1 % (`RX_VK_DRAW_DESCCMP`, WP3 step 9): a draw's set is not reusable whole, since each has its own uniform buffer range. What is reusable is the part
+that did not move. The push already sends only changed writes; what stayed was the build: the texture slots' lookups (handle from the banks, slot cache, view and sampler)
+for every draw. `RX_VK_DESC_PARTIAL=1`: a draw of the same program as the draw before, with no texture, sampler or image bind since (`tex_gen`, `ssbo_gen` of its stages not
+past the last build's `bind_gen`), no registration or destroyed texture, whose program has no storage buffer, no handle table or program and every texture handle read
+from the driver banks only (`program_partial_ok`), keeps the writer's texture writes and makes only its uniform buffer slots again (`rebuild_uniform_slots`, in place).
+Exact by construction; `RX_VK_DRAW_CHECK=1` makes a whole build into the same writer for one in sixteen of those draws and compares the texture, sampler and view writes:
+Market, main PC, 130,000 compared, 0 differed; 540-790 of about 2,300 draws a frame take the path (log line "made only their uniform buffer slots again").
+Programs with storage buffers (the mesh and compute programs, whose addresses are read from uniform words) are out of it by rule, not by measurement.
+Not measured on the 3050 yet: request 02 (B against D, Market and Field, 3 rounds, the replay time line).
+
+Notes on request 01's translator arms: `--prepare-shaders` alone translated nothing on the 3050 ("0 programs ... from N notes carried over"); an arm that changes the stamp needs one full
+game run before its timed rounds and a second one that logs "translation 0 ms in all". Check each arm's log for that (and for F the line "float atomic add on storage buffers:
+native") before using its number.
