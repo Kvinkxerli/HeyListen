@@ -51,3 +51,21 @@ record counted as made when the descriptors it named existed, whatever the trans
 
 Several records are one pipeline (draw state that is dynamic is in the record but not in the pipeline's key): 22,130 noted records come to
 11,457 distinct pipelines, all built before play.
+
+## What a start with the list did (2 Dec, the main PC, RTX 5070, a cold start: no program cache, no pipeline caches, an empty driver cache)
+
+The list of 24,990 records (25,351 of the earlier list merged by identity, and 117 pipelines a tour of 19 zones made in play), a seed made
+by today's census, `RX_VK_STATE_LIST_DIAG=1`:
+
+- `state list: 2859 records not noted: ... 503 whose variant kept no answers ..., 2356 whose recorded answers do not fit the translation here; 22130 records are 11457 distinct pipelines`,
+  `precompile: 11457 graphics (11457 made, 0 not)`: every pipeline the noted records come to is built before play; 0 programs "with stages not
+  in the seed" (149 with the slots' seed of 8 Nov). The 2,859 records left are 11.4 % of the list: 503 are version 1 records that kept nothing
+  (a new record of the same pipeline replaces them when a run or a player makes it), 2,356 are variants whose play had one or two texture
+  descriptors more than the translation here has.
+- A warp tour of 19 zones (Market, Hyrule Field, Kakariko, Kokiri, Lost Woods, Death Mountain Trail, Goron City, Dodongo's Cavern,
+  Zora's River and Domain, the Castle, the Sacred Forest Meadow, the Graveyard, the Crater, Zora's Fountain, Gerudo Valley, the Wasteland): 0
+  draws left out, 0 waits for shaders or pipelines, 21 programs failed to translate (the same at the start: none in play), and one pipeline
+  made in play, a state the list did not hold (it is in the list now). The same tour with the version 1 list and the slots' seed made 723 pipelines in play.
+- Cost against the 9,854-state list of 26 Nov (same build, seed and cold caches): start to play 384 s against 393 s, the precompile 6,264
+  pipelines in 86 s against 11,457 in 130 s, the driver's cache 354 MB against 555 MB.
+
