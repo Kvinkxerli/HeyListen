@@ -169,6 +169,12 @@ const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t
 /// Whether the last seed_variant_of of this thread had as many descriptors as the answers it was given: a variant of the other layout's
 /// stages (a mesh program recorded on a GPU that makes it with a fallback) is made then with the descriptors of this one, under its own hash
 bool seed_variant_fit();
+/// (RX_VK_STATE_LIST_DIAG) the same record translated as a GPU of the other kind would (handle tables on where this device has them off, off
+/// where on), kept nowhere: the number of answers that translation has when it fits the record's order, else ~0
+size_t seed_variant_other_mode(const uint64_t code[3], bool mesh, const uint32_t attributes[16], const uint8_t color_types[8],
+                               const std::vector<uint8_t>& questions, const std::vector<uint8_t>& order, const std::vector<uint32_t>* pointer_words);
+/// Whether this device translates with handle tables (descriptor arrays for a handle read from a table)
+bool handle_tables_here();
 /// (RX_VK_STATE_LIST_DIAG) the stage a code key is in the seed (-1: absent), and why the last seed_variant_of of this thread gave what it gave
 int seed_stage_of(uint64_t code);
 const char* seed_variant_why(const char** desc, size_t* questions_used);

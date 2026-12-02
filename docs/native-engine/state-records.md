@@ -41,8 +41,8 @@ record counted as made when the descriptors it named existed, whatever the trans
 | Reason | Where | Now |
 |---|---|---|
 | a stage is not in the seed | `state_list_prepare`, `seed_program_of` | The development slots had a seed of 8 Nov (36,397 stages); the census of today (nx2/shader_census.py, 42,856 stages) has all 222 stages the 149 programs lack. A player's seed is made at each install or update (make_game.py). Replace a slot's seed |
-| the record kept no answers | version 1 past 24 answers or 32 questions | Version 2 has room for 128 / 96 (the most seen in play: 24 / 41). Old records stay poor until a player or a run makes the pipeline again |
-| the recorded answers do not fit the translation | `seed_variant_of` | The start's translation has one or two texture descriptors fewer than play's had (a handle table array where play had a single). Not caused by the uniform buffer words (none is asked at the start: the pointer words stay 0), nor by the GPU, nor the stamp. Open |
+| the record kept no answers | version 1 past 24 answers or 32 questions | Version 2 has room for 128 / 96 (the most seen in play: 24 / 41). 503 records (236 variants of 193 programs; 372 of them from the earlier shipped list, 9 from the relay) stay poor: no answers and no questions to translate with, and the 19-zone tour does not draw their pipelines with the present build (a v2 record of the same identity replaces one the day a run or a player draws it). Only 54 of them are of programs that have any record with answers |
+| the recorded answers do not fit the translation | `seed_variant_of` | Explained (2 Dec): 2,354 of the shipped list's 2,356 were recorded by a build or a GPU without handle tables (`RX_VK_HANDLE_TABLES=0`, or before 17 Nov: a handle read from a table was one or two single descriptors, not one array of 64), so their translation had one or two descriptors more. They come from the development slots' and the earlier shipped list's records (the same list's records from after 17 Nov all fit). Their questions are asked again by the translation here (876 of 877 variants took exactly as many as the record has), the textures' types follow from the questions, and the variant it has is the one a draw makes here: the start notes the record under that variant ("from their questions" in the log). 1,872 of the 2,400 records had a twin of the same draw state that fits, so the pipelines they come to were mostly built already (11,458 distinct pipelines before, 11,545 after). `RX_VK_STATE_LIST_DIAG=1` translates each such record again as the other kind of GPU would (kept nowhere) and says how many fit that one. 2 records remain (a translation that took 24 of 25 questions; one that has neither) |
 | a mesh program on a GPU without mesh shaders | `state_list_prepare` | Skipped: the fallback's pipelines need the vertex input a native mesh record does not hold. Per GPU |
 | a header-only stage | `state_list_prepare` | None in the list |
 | a program too big for the driver's compile (memory rule) | `precompile_run` | Linux, Mesa's Intel driver only |
@@ -69,3 +69,13 @@ by today's census, `RX_VK_STATE_LIST_DIAG=1`:
 - Cost against main's list of 9,854 states (same build, seed and cold caches, one zone): start to play 384 s against 393 s, the precompile 6,264
   pipelines in 86 s against 11,457 in 130 s, the driver's cache 354 MB against 555 MB.
 
+
+### Again after the handle table finding (2 Dec, later: the same list, a cold start again, without the diagnostics)
+
+- `state list: 505 records not noted: ... 503 whose variant kept no answers ..., 2 whose recorded answers do not fit the translation here; 24485 records are
+  12855 ...` (the precompile built `11545 graphics (11545 made, 0 not)` from the cold start's own notes), `1564 variants by their textures (687 made, 876 from
+  their questions)`: 99.0 % of the list is noted (24,485 of 24,990 records; 11.4 % were not before).
+- The 19-zone tour again (23 warps, 30 s each, the `map:` line of each zone confirmed): the pipeline counter stayed at 11,905 from the first frame of play to the
+  last (0 pipelines made in play, against 1 before and 723 with the version 1 list), 0 draws left out, 0 waits for shaders or pipelines, 21 programs
+  failed (the same at the start).
+- The start: play began 388 s after the process started (a cold start, no program cache, no pipeline caches), the precompile 135 s; the driver's cache 567 MB.

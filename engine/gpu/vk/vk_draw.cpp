@@ -1931,6 +1931,8 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
     for (const size_t k : rec_program) program_recs[k]++;
     std::mutex diag_mu;
     std::unordered_map<uint64_t, std::string> diag_why;   // (a variant by mix(key, variant): what the translation said of it)
+    std::unordered_set<uint64_t> rederived;   // (the variants noted by the questions of a record whose answers belong to another translation)
+    std::unordered_set<uint64_t> diag_other_mode;   // (the variants whose answers fit the other kind of GPU's translation: handle tables)
     std::unordered_map<uint64_t, uint64_t> variant_alias;   // (a record's variant by mix(key, variant): the hash it was made under here, when that is another)
     std::atomic<size_t> next{0}, made{0}, missing{0};
     const auto worker = [&] {
@@ -1993,7 +1995,7 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
                 variant_of.push_back(i);
         }
     }
-    std::atomic<size_t> variants_made{0};
+    std::atomic<size_t> variants_made{0}, variants_rederived{0};
     next = 0;
     const auto variant_worker = [&] {
         SetThreadPriority(GetCurrentThread(), background ? THREAD_PRIORITY_IDLE : THREAD_PRIORITY_BELOW_NORMAL);
@@ -2027,8 +2029,29 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
                     variant_alias[mix(want[rec_program[variant_of[i]]].key, r.variant)] = p->variant;
                 }
             }
+            // (answers that are not the translation's: a record made before handle tables, whose translation had other texture descriptors
+            // (RX_VK_STATE_LIST_DIAG says so of 2,354 of the shipped list's 2,356). The questions it was translated with, though, were all
+            // asked again, and the textures' types follow from them: the variant the translation has is the one a draw with those textures
+            // makes here, and it is noted for the record)
+            else if (p && r.nquestions) {
+                const char* d2 = "";
+                size_t used = 0;
+                seed_variant_why(&d2, &used);
+                if (used == r.nquestions) {
+                    variants_rederived++;
+                    std::lock_guard lk(diag_mu);
+                    variant_alias[mix(want[rec_program[variant_of[i]]].key, r.variant)] = p->variant;
+                    rederived.insert(mix(want[rec_program[variant_of[i]]].key, r.variant));
+                }
+            }
             if (p && !background) ensure_layout(const_cast<Program&>(*p));
             if (diag && !background && !fit) {
+                // (whether the other kind of GPU's translation, with handle tables where this one has none or the reverse, has the record's answers)
+                const size_t other = seed_variant_other_mode(r.code, r.mesh != 0, r.vattr, r.color_types, questions, order, r.v2 ? &ptrs : nullptr);
+                if (other != ~size_t{0}) {
+                    std::lock_guard lk(diag_mu);
+                    diag_other_mode.insert(mix(want[rec_program[variant_of[i]]].key, r.variant));
+                }
                 const char* desc = "";
                 size_t qused = 0;
                 std::string why = seed_variant_why(&desc, &qused);
@@ -2064,7 +2087,7 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
     }
     size_t noted_n = 0, no_variant = 0, d_trunc = 0, d_noans = 0, d_tried = 0, d_other = 0;
     // (why a record was not noted, always counted: the log line after the list's says how many records each reason left out)
-    size_t r_header = 0, r_mesh_hw = 0, r_absent = 0, r_trunc = 0, r_unfit = 0, r_variant0 = 0;
+    size_t r_header = 0, r_mesh_hw = 0, r_absent = 0, r_trunc = 0, r_unfit = 0, r_variant0 = 0, r_other_mode = 0, r_rederived = 0;
     std::unordered_set<uint64_t> distinct;   // (the pipelines the noted records come to: several records can be one pipeline)
     std::unordered_set<uint64_t> diag_told;
     auto s = std::make_unique<NvnState>();
@@ -2081,7 +2104,10 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
             no_variant++;
             if (!r.nanswers && !r.nquestions && r.variant) r_trunc++;
             else if (!r.variant) r_variant0++;
-            else r_unfit++;
+            else {
+                r_unfit++;
+                if (diag && diag_other_mode.count(mix(key, r.variant))) r_other_mode++;
+            }
             if (diag) {
                 // (a record that kept no answers: more than 24 answers or 32 questions at the time: state_record keeps neither)
                 if (!r.nanswers && !r.nquestions && r.variant) d_trunc++;
@@ -2092,10 +2118,14 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
                     const auto w = diag_why.find(mix(key, r.variant));
                     logf("vk: state diag: variant not made: %s%s", (!r.nanswers && !r.nquestions) ? "no answers kept (record truncated or none): " : "",
                          w != diag_why.end() ? w->second.c_str() : "not tried (seed_variant_of was not asked: see the counts)");
+                    if (!r.nanswers && !r.nquestions && r.variant)
+                        logf("vk: state diag: truncated: key %016llx variant %016llx codes %016llx %016llx", (unsigned long long)key, (unsigned long long)r.variant,
+                             (unsigned long long)r.code[0], (unsigned long long)r.code[1]);
                 }
             }
             continue;
         }
+        if (alias != variant_alias.end() && rederived.count(mix(key, r.variant))) r_rederived++;
         *s = NvnState{};
         for (int k = 0; k < 16; k++) s->vattr[k] = r.vattr[k], s->vstream[k].stride = r.stride[k], s->vstream[k].divisor = r.divisor[k];
         s->nvattr = (int)r.nvattr;
@@ -2113,15 +2143,19 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
         noted_n++;
     }
     if (diag)
+        logf("vk: state diag: of the %zu records whose answers do not fit, %zu fit the translation of a GPU with handle tables %s (this device: %s)", r_unfit,
+             r_other_mode, handle_tables_here() ? "off" : "on", handle_tables_here() ? "on" : "off");
+    if (diag)
         logf("vk: state diag: %zu records without their variant: %zu kept no answers (truncated), %zu with variant 0 and none, %zu asked of the seed, %zu not asked",
              no_variant, d_trunc, d_noans, d_tried, d_other);
     logf("vk: state list: %zu records not noted: %zu in a header-only stage's program, %zu mesh programs on a GPU without mesh shaders, %zu with a stage not in "
          "the seed or one that does not translate, %zu whose variant kept no answers (more than the record has room for, or a version 1 record cut), "
-         "%zu whose recorded answers do not fit the translation here; %zu records are %zu distinct pipelines", recs.size() - noted_n, r_header, r_mesh_hw,
-         r_absent, r_trunc, r_unfit + r_variant0, noted_n, distinct.size());
+         "%zu whose recorded answers do not fit the translation here; %zu records are %zu distinct pipelines (%zu of them noted from the questions of a "
+         "record whose answers belong to another translation)", recs.size() - noted_n, r_header, r_mesh_hw,
+         r_absent, r_trunc, r_unfit + r_variant0, noted_n, distinct.size(), r_rederived);
     logf("vk: state list: %zu pipelines (%zu shipped), %zu programs (%zu translated now, %zu with stages not in the seed), %zu variants "
-         "by their textures (%zu made), %zu noted, %zu whose program variant was not made, in %.1f s", recs.size(), shipped,
-         want.size(), made.load(), missing.load(), variant_of.size(), variants_made.load(), noted_n, no_variant,
+         "by their textures (%zu made, %zu from their questions), %zu noted, %zu whose program variant was not made, in %.1f s", recs.size(), shipped,
+         want.size(), made.load(), missing.load(), variant_of.size(), variants_made.load(), variants_rederived.load(), noted_n, no_variant,
          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 }
 

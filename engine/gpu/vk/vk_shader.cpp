@@ -632,6 +632,7 @@ private:
 /// https://github.com/NotRexed/Hookshot/issues/2509). Needs nonuniform sampled image array indexing (Vulkan 1.2's descriptor
 /// indexing) and room for the arrays in the descriptor limits. RX_VK_HANDLE_TABLES=0: off, the translation as without them
 /// (a test; in the cache's stamp). The log line names the check that turned them off
+bool handle_tables_can = false;   // (the device's limits allow them, whatever RX_VK_HANDLE_TABLES says: set with handle_tables_on's first call)
 bool handle_tables_on() {
     static const bool on = [] {
         const VkPhysicalDeviceLimits& l = dev.props.limits;
@@ -649,6 +650,7 @@ bool handle_tables_on() {
         need("maxDescriptorSetSampledImages", l.maxDescriptorSetSampledImages, 512);
         need("maxDescriptorSetSamplers", l.maxDescriptorSetSamplers, 512);
         const bool can = !why[0];
+        handle_tables_can = can;
         const char* e = getenv("RX_VK_HANDLE_TABLES");
         const bool want = !e || atoi(e) != 0;
         if (!want) logf("vk: handle tables as descriptor arrays: off (RX_VK_HANDLE_TABLES=0)");
@@ -658,6 +660,10 @@ bool handle_tables_on() {
     }();
     return on;
 }
+
+/// (RX_VK_STATE_LIST_DIAG: a state list variant translated again as a GPU of the other kind would, with handle tables on where this
+/// device has them off and off where it has them on: whether a record that does not fit was recorded by the other kind of GPU)
+thread_local bool handle_tables_other_mode = false;
 
 Shader::Profile make_profile(bool wide) {
     Shader::Profile p{};
@@ -703,7 +709,7 @@ Shader::Profile make_profile(bool wide) {
 
 Shader::HostTranslateInfo host_info() {
     Shader::HostTranslateInfo h{};
-    h.support_handle_table_arrays = handle_tables_on();
+    h.support_handle_table_arrays = handle_tables_other_mode ? (handle_tables_on() ? false : handle_tables_can) : handle_tables_on();
     h.support_float64 = true;
     h.support_float16 = float16_shaders();   // (without shaderFloat16 the game's f16 math lowered to f32: GTX 10xx, issue 98)
     h.support_int64 = true;
@@ -3584,7 +3590,17 @@ thread_local const char* seed_why = "";
 thread_local char seed_desc[64];
 thread_local bool seed_fit = false;   // (the last seed_variant_of's answers fitted the translation's descriptors)
 thread_local size_t seed_qused = 0;   // (the questions the translation took of those given)
+thread_local size_t seed_other_answers = 0;   // (the probe's translation: how many answers it had)
 bool seed_variant_fit() { return seed_fit; }
+size_t seed_variant_other_mode(const uint64_t code[3], bool mesh, const uint32_t attributes[16], const uint8_t color_types[8],
+                               const std::vector<uint8_t>& questions, const std::vector<uint8_t>& order, const std::vector<uint32_t>* pointer_words) {
+    handle_tables_other_mode = true;
+    seed_other_answers = ~size_t{0};
+    seed_variant_of(code, mesh, attributes, color_types, questions, {}, &order, pointer_words);
+    handle_tables_other_mode = false;
+    return seed_fit ? seed_other_answers : ~size_t{0};   // (~0: it does not translate, or its answers do not fit either)
+}
+bool handle_tables_here() { return handle_tables_on(); }
 const char* seed_variant_why(const char** desc, size_t* questions_used) {
     *desc = seed_desc, *questions_used = seed_qused;
     return seed_why;
@@ -3655,6 +3671,12 @@ const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t
         for (size_t k = 0; k < p->stages.size() && at + 12 < sizeof seed_desc; k++)
             at += (size_t)snprintf(seed_desc + at, sizeof seed_desc - at, "%s%zu/%zu", k ? "," : "", p->stages[k].info.texture_descriptors.size(),
                                    p->stages[k].info.image_descriptors.size());
+    }
+    if (handle_tables_other_mode) {   // (a probe of the diagnostics: what the translation of the other kind of GPU has; kept nowhere)
+        for (Stage& st : p->stages)
+            if (st.module) vkDestroyShaderModule(dev.device, st.module, nullptr);
+        seed_other_answers = p->answers.size();
+        return nullptr;
     }
     std::lock_guard lk(shader_mu);
     auto& variants = programs[p->key];
