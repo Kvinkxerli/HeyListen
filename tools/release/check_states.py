@@ -165,7 +165,7 @@ def main(argv=None):
         for b in bad:
             print("  " + b)
         return 1
-    print("%s: %d pipeline states, nothing but hashes, formats and draw state" % (a.list, (len(data) - 12) // SIZE))
+    print("%s: %d pipeline states, nothing but hashes, formats and draw state" % (a.list, (len(data) - 12) // SIZES[data[:8]]))
     return 0
 
 
