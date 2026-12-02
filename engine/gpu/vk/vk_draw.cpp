@@ -1054,8 +1054,8 @@ void pcache_bound_check(std::vector<uint8_t>& data) {
         fclose(f);
         base = pcache_bound::parse_base(std::string(b, got));
     }
-    // (RX_VK_PCACHE_MAX_MB=<n>: the pipeline cache file is let go at the start when it is over n MB, whatever the first-start note says; 0: no bound. Unset: 3 times the note's size and 256 MB, or 1 GB (3 GB on NVIDIA) with no note)
-    const uint64_t limit = pcache_bound::limit_bytes(base, dev.props.vendorID, pcache_bound::env_cap_bytes(getenv("RX_VK_PCACHE_MAX_MB")));
+    // (RX_VK_PCACHE_MAX_MB=<n>: the pipeline cache file is let go at the start when it is over n MB, whatever the first-start note says; 0: no bound. Unset: 3 times the note's size and 256 MB, or 1 GB with no note)
+    const uint64_t limit = pcache_bound::limit_bytes(base, pcache_bound::env_cap_bytes(getenv("RX_VK_PCACHE_MAX_MB")));
     if (!pcache_bound::too_big(data.size(), limit)) return;
     logf("vk: the pipeline cache file is %zu MB, over the %llu MB it may reach (%s): it is let go and built again from the state list "
          "(RX_VK_PCACHE_MAX_MB=0: no bound)", data.size() >> 20, (unsigned long long)(limit >> 20),

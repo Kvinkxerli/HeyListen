@@ -11,9 +11,10 @@
 // finds no cache builds them all again. So a file that has outgrown what that rebuild yields is let go at the start, and
 // the next precompile writes a fresh one of the right size.
 //
-// "What that rebuild yields" is measured, not assumed (NVIDIA's full cache is 1.1 to 2.1 GB, an AMD one 145 MB): the size of
-// the cache right after a start that began with none is kept in a note beside the file (mkw_vk_pipelines.bin.base). With the
-// note, the file may be 3 times that plus 256 MB. Without it (a file from before this), 1 GB, 3 GB on NVIDIA.
+// "What that rebuild yields" is measured, not assumed (an AMD one 145 MB; an RTX 3050's 9,800 graphics and 860 compute pipelines
+// 371 MB, where the files this PC had grown to were 2.3 to 2.8 GB): the size of the cache right after a start that began with none
+// is kept in a note beside the file (mkw_vk_pipelines.bin.base). With the note, the file may be 3 times that plus 256 MB. Without
+// it (a file from before this), 1 GB.
 // RX_VK_PCACHE_MAX_MB=<n>: that many MB at most, whatever the note says; 0: no bound.
 #pragma once
 #include <cstdint>
@@ -26,8 +27,6 @@ constexpr uint64_t kMB = 1ull << 20;
 constexpr uint64_t kGrowthFactor = 3;
 constexpr uint64_t kGrowthSlackMB = 256;
 constexpr uint64_t kLegacyCapMB = 1024;
-constexpr uint64_t kLegacyCapNvidiaMB = 3072;
-constexpr uint32_t kVendorNvidia = 0x10DE;
 /// Caches up to this size are saved in play with a small spare of memory; larger ones keep the 4 GB spare (below)
 constexpr uint64_t kSmallCacheMB = 512;
 constexpr uint64_t kSmallSpareMB = 1024;
@@ -43,10 +42,10 @@ inline uint64_t env_cap_bytes(const char* value) {
 }
 /// The largest file kept at the start: base_bytes is the note's size (0: no note), env the RX_VK_PCACHE_MAX_MB value
 /// in bytes (env_cap_bytes). 0: no bound at all
-inline uint64_t limit_bytes(uint64_t base_bytes, uint32_t vendor, uint64_t env) {
+inline uint64_t limit_bytes(uint64_t base_bytes, uint64_t env) {
     if (env != UINT64_MAX) return env;
     if (base_bytes) return base_bytes * kGrowthFactor + kGrowthSlackMB * kMB;
-    return (vendor == kVendorNvidia ? kLegacyCapNvidiaMB : kLegacyCapMB) * kMB;
+    return kLegacyCapMB * kMB;
 }
 /// Whether a file of file_bytes is let go at the start
 inline bool too_big(uint64_t file_bytes, uint64_t limit) {

@@ -20,26 +20,24 @@ int main() {
     CHECK(env_cap_bytes("0") == 0);
     CHECK(env_cap_bytes("300") == 300 * kMB);
     // with the note: 3 times the first start's size and 256 MB (the RX 6600 player's 145 MB: 691 MB; her 1207 MB goes)
-    const uint64_t amd = limit_bytes(145 * kMB, 0x1002, UNSET);
+    const uint64_t amd = limit_bytes(145 * kMB, UNSET);
     CHECK(amd == 145 * 3 * kMB + 256 * kMB);
     CHECK(!too_big(300 * kMB, amd));       // a few sessions of growth stay
     CHECK(!too_big(amd, amd));
     CHECK(too_big(amd + 1, amd));
     CHECK(too_big(1207 * kMB, amd));       // the 1.2 GB file is let go
-    // the NVIDIA owner's full cache (1.1 GB made by the precompile itself): its own note keeps it
-    const uint64_t nv = limit_bytes(1146 * kMB, 0x10DE, UNSET);
-    CHECK(!too_big(1500 * kMB, nv));
-    CHECK(too_big(4000 * kMB, nv));
-    // without a note (a file from before): 1 GB, 3 GB on NVIDIA, so the 1.1 GB cache of an NVIDIA PC is not thrown away
-    CHECK(limit_bytes(0, 0x1002, UNSET) == 1024 * kMB);
-    CHECK(limit_bytes(0, 0x8086, UNSET) == 1024 * kMB);
-    CHECK(limit_bytes(0, 0x10DE, UNSET) == 3072 * kMB);
-    CHECK(too_big(1207 * kMB, limit_bytes(0, 0x1002, UNSET)));
-    CHECK(!too_big(1146 * kMB, limit_bytes(0, 0x10DE, UNSET)));
+    // an RTX 3050's first start came to 371 MB: its 2.3 to 2.8 GB files go, a cache of 900 MB stays
+    const uint64_t nv = limit_bytes(371 * kMB, UNSET);
+    CHECK(!too_big(900 * kMB, nv));
+    CHECK(too_big(2328 * kMB, nv));
+    // without a note (a file from before): 1 GB
+    CHECK(limit_bytes(0, UNSET) == 1024 * kMB);
+    CHECK(too_big(1207 * kMB, limit_bytes(0, UNSET)));
+    CHECK(!too_big(900 * kMB, limit_bytes(0, UNSET)));
     // the variable wins over the note; 0 is no bound
-    CHECK(limit_bytes(145 * kMB, 0x1002, 300 * kMB) == 300 * kMB);
-    CHECK(!too_big(64ull << 30, limit_bytes(145 * kMB, 0x1002, 0)));
-    CHECK(!too_big(0, limit_bytes(0, 0x1002, UNSET)));
+    CHECK(limit_bytes(145 * kMB, 300 * kMB) == 300 * kMB);
+    CHECK(!too_big(64ull << 30, limit_bytes(145 * kMB, 0)));
+    CHECK(!too_big(0, limit_bytes(0, UNSET)));
     // the note's text
     CHECK(parse_base(base_text(152043520)) == 152043520);
     CHECK(parse_base("152043520") == 152043520);

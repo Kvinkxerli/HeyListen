@@ -5,7 +5,7 @@
 A cache file that grew to 1.2 GB (an RX 6600 after hours of play; 145 MB fresh) took one save in play 134 s, and the save's gate
 (twice the cache and 4 GB more of free memory) could not open on a 16 GB PC before it. The driver's data cannot be trimmed or
 written in parts, so the file is let go at the start when it has outgrown what a rebuild from the state list yields (3 times
-the first start's size and 256 MB, or 1 GB / 3 GB on NVIDIA when no size was noted), and the gate wants 1 GB of spare, not 4,
+the first start's size and 256 MB, or 1 GB when no size was noted), and the gate wants 1 GB of spare, not 4,
 for a small cache. This compiles tests/pcache_bound_test.cpp and checks the wiring in vk_draw.cpp.
 
 python -I -B tests/test_pcache_bound.py [--cxx c++]
