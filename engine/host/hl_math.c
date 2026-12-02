@@ -35,6 +35,11 @@
      sil     0x8182dc20  subIntegrateLastStep (u3's caller), called directly: HL_GATE; the whole function for the solver
                          task's calls, its callees called as the guest calls them (run_sil, sil_native); its check
                          replays the call on the entry state and compares every byte it may write
+     solver  0x8177b2a0  the contact solver's solveJacobians, the calls whose records all only advance the impulse pointer (60 % of
+                         the calls, 8 % of its time), reached through a pointer: HL_ANSWER (run_solver); its check compares the
+                         stored pointer, x0, the registers and every record header and velocity entry named
+     solskip 0x8177b2a0  the same records inside the other calls: runs of them taken at once from the lift hook at the record loop's
+                         head (sk_hook); exact (checked against the translation's own walk), no measurable gain: off
      subint  0x8182d2c0  subIntegrate, the solver's non-last substeps (the slots' arithmetic native, the phive timer around
                          it and the motion callbacks called as the guest does), called directly: HL_GATE (run_subint); its
                          check replays the call and compares the two arrays' entries of the range
@@ -176,7 +181,7 @@ static int relxf_inputs(const Ctx *c, Span *s) {
 }
 
 extern volatile int hl_gate_on_81c7bd00, hl_gate_on_81b38800, hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0, hl_gate_on_81b5a3c0, hl_gate_on_81b8c000, hl_gate_on_8182d2c0;
-enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, STRETCH, BONEDEFORM, COLLIDE, SUBINT, UNITS };
+enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, STRETCH, BONEDEFORM, COLLIDE, SUBINT, SOLVER, SOLSKIP, UNITS };
 /* validated: HL_MATH_CHECK=1 over full runs of kokiri-idle, castle-move and hyrule-walk (PC 3050, 2026-11-13) compared
    0.95 M (u2), 27 M (affine), 2.0 M (u1), 1.9 M (sphere) calls with no mismatch (physics-loops.md section 8); u3 over
    the three scenes on the main PC (2026-11-14): 1.01 M calls compared, no mismatch; sil (the whole function, replayed)
@@ -222,6 +227,11 @@ static Unit units[UNITS] = {
     [COLLIDE] = {.name = "collide", .guest = 0x81b5a3c0ULL, .validated = 1, .gate = &hl_gate_on_81b5a3c0},
     /* (subIntegrate, the solver's non-last substeps: run_subint, the whole function as sil's) */
     [SUBINT] = {.name = "subint", .guest = 0x8182d2c0ULL, .validated = 1, .gate = &hl_gate_on_8182d2c0},
+    /* (the contact solver's solveJacobians, reached through a pointer: run_solver, the calls whose records only advance
+       the impulse pointer; checked, build ph5c: no mismatch) */
+    [SOLVER] = {.name = "solver", .guest = 0x8177b2a0ULL, .validated = 1},
+    /* (the same function's record loop, runs of report-only records skipped from a hook inside the translation: sk_hook) */
+    [SOLSKIP] = {.name = "solskip", .guest = 0x8177b2a0ULL, .validated = 0},
 };
 
 /* ---- switches ---- */
@@ -240,8 +250,12 @@ static _Thread_local int bypass;   /* the check is running the translated functi
 static int time_on;
 static volatile LONG64 t_calls[UNITS][2], t_ticks[UNITS][2];
 static void col_time_report(void);
+static void sv_time_report(void);
+static void ct_report(void);
 static void time_report(void) {
     col_time_report();
+    sv_time_report();
+    ct_report();
     for (int i = 0; i < UNITS; i++) {
         if (!t_calls[i][0] && !t_calls[i][1]) continue;
         hos_log("hl math time: %s: native %lld calls, %.0f ticks a call; translated %lld calls, %.0f ticks a call",
@@ -1449,6 +1463,351 @@ static int run_subint(Unit *u, Ctx *c) {
     return 1;
 }
 
+/* ---- solver: 0x8177b2a0, the contact solver's solveJacobians (physics-loops.md 19) ----
+   Reached through the stream contact solver's vtable (HL_ANSWER). The native driver answers the calls whose every
+   record takes the path 0x8177e0ec with the parameters' flag bit 1 clear (flag bit 10 of the record: the "report only"
+   records): for those the whole function does nothing but walk the stream and advance the impulse pointer, its frame
+   (the modifier lists' set-up 0x81775920, the monitor cell) being dead: no velocity entry, no record and no list is
+   written, no floating-point operation runs. The one result is the impulse pointer stored through x5 and the last
+   range's address in x0. The walk is the guest's (ranges from x4 by their stream id; records by their size byte; a
+   block's next at +8); a call with a record of another kind, the parameters' bit 1 or bit 3 set, a null link or a walk
+   past SV_GUARD steps is declined (the translation runs), nothing having been written.
+   The check (HL_MATH_CHECK=1, unit "solver") replays: every record's header and the four velocity entries it names are
+   copied, the native answer is computed and its stored pointer taken back, the translation runs for real, and the
+   stored pointer, x0, the callee-saved registers, the flags and every copied span are compared. */
+enum { SV_GUARD = 1 << 22, SV_MAXREC = 4096 };
+enum {
+    V_CALLS, V_NATIVE, V_P_BIT3, V_P_BIT1, V_BIT7, V_RECORD_OTHER, V_BAD, V_EMPTY, V_RECORDS, V_RANGES, V_COMPARED,
+    V_MISMATCH, V_CHECK_SKIPPED, V_COUNT
+};
+static const char *const sv_name[V_COUNT] = {"calls",   "native",   "p-bit3",  "p-bit1",   "bit7",     "other-record",
+                                              "bad-walk", "no-range", "records", "ranges",   "compared", "mismatches",
+                                              "check-skipped"};
+static volatile LONG64 sv_hist[V_COUNT];
+static volatile LONG sv_logged;
+static _Thread_local int sv_why;   /* the last decline's reason (0: none) */
+static void sv_count(int h) { InterlockedIncrement64(&sv_hist[h]); }
+static void sv_report(void) {
+    if (!sv_hist[V_CALLS]) return;
+    char line[800];
+    int n = 0;
+    for (int h = 0; h < V_COUNT && n < (int)sizeof line - 40; h++)
+        n += snprintf(line + n, sizeof line - n, " %s %lld", sv_name[h], (long long)sv_hist[h]);
+    hos_log("hl math: solver:%s", line);
+}
+
+typedef struct {
+    uint64_t x22, x23;   /* the impulse pointer after the walk, the range the walk ended on (the function's result) */
+    uint32_t records, ranges;
+    int why;             /* 0: every record only advances; else the decline's reason (V_...) */
+} SvWalk;
+
+/* the guest's walk (0x8177b438 to 0x8177b480, 0x8177e718 to 0x8177e748) over a call whose records all take 0x8177e0ec's
+   first test; recs (when given) receives the record addresses */
+static void sv_walk(const Ctx *c, SvWalk *w, uint64_t *recs, uint32_t maxrec, uint32_t *nrecs) {
+    const uint8_t pf = *(const uint8_t *)GP(c->x[3] + 16);
+    w->x22 = G64(c->x[5]);
+    w->x23 = 0;
+    w->records = w->ranges = 0;
+    w->why = 0;
+    if (nrecs) *nrecs = 0;
+    if (pf & 8) { w->why = V_P_BIT3; return; }
+    if (pf & 2) { w->why = V_P_BIT1; return; }
+    const uint64_t first = c->x[4];
+    if (!first) return;
+    const uint8_t id = *(const uint8_t *)GP(first + 0x18);
+    int64_t guard = 0;
+    for (uint64_t r = first;;) {
+        if (*(const uint8_t *)GP(r + 0x18) != id) { w->x23 = r; return; }
+        w->ranges++;
+        int32_t left = (int32_t)G32(r + 0xc);
+        if (left) {
+            uint64_t blk = G64(r);
+            uint64_t p = blk + 0x20 + *(const uint16_t *)GP(r + 8);
+            uint64_t end = blk + 0x20 + *(const uint16_t *)GP(blk);
+            for (;;) {
+                if (++guard > SV_GUARD || !p) { w->why = V_BAD; return; }
+                const uint16_t f = *(const uint16_t *)GP(p);
+                if (!(f & 0x400)) { w->why = (f & 0x80) ? V_BIT7 : V_RECORD_OTHER; return; }
+                if (recs && nrecs && *nrecs < maxrec) recs[*nrecs] = p;
+                if (nrecs) (*nrecs)++;
+                w->x22 += (uint64_t)(*(const uint8_t *)GP(p + 6) & 7) * 4;
+                w->records++;
+                if (left < 2) break;
+                p += (uint64_t)*(const uint8_t *)GP(p + 3) << 4;
+                left--;
+                if (!(end > p)) {
+                    blk = G64(blk + 8);
+                    if (!blk) { w->why = V_BAD; return; }
+                    p = blk + 0x20;
+                    end = p + *(const uint16_t *)GP(blk);
+                }
+            }
+        }
+        r = G64(r + 0x10);
+        if (!r) { w->x23 = 0; return; }
+        if (++guard > SV_GUARD) { w->why = V_BAD; return; }
+    }
+}
+
+static void sv_apply(Ctx *c, const SvWalk *w) {
+    memcpy(GP(c->x[5]), &w->x22, 8);
+    HOS_WRITTEN(GP(c->x[5]), 8);
+    c->x[0] = w->x23;
+}
+
+/* the entries a record names: its two bodies' in both velocity arrays (the cache the guest builds from x6 and x7) */
+static void sv_spans(const Ctx *c, uint64_t rec, uint64_t *at) {
+    const uint64_t I = c->x[2];
+    const uint32_t f = *(const uint16_t *)GP(rec);
+    const uint64_t i6 = (uint64_t)(int64_t)(int32_t)G32(c->x[6]) * 32, i7 = (uint64_t)(int64_t)(int32_t)G32(c->x[7]) * 32;
+    for (int a = 0; a < 2; a++) {
+        const uint64_t base = G64(I + (a ? 0x80 : 0x68));
+        const uint64_t set[3] = {base + i6, base + i7, base + i6};
+        at[a * 2] = set[f & 1] + (uint64_t)G32(rec + 0x28) * 32;
+        at[a * 2 + 1] = set[(f & 1) + 1] + (uint64_t)G32(rec + 0x2c) * 32;
+    }
+}
+
+static void sv_check(Unit *u, Ctx *c, const SvWalk *w, const uint64_t *recs, uint32_t nrecs) {
+    enum { SPAN = 32, HEAD = 64 };
+    const uint32_t n = nrecs < SV_MAXREC ? nrecs : SV_MAXREC;
+    const size_t each = HEAD + 4 * SPAN;
+    uint8_t *mem = (uint8_t *)malloc(each * n * 2 + 1);
+    uint64_t (*at)[4] = (uint64_t(*)[4])malloc(sizeof(uint64_t[4]) * n + 8);
+    if (!mem || !at) {
+        free(mem);
+        free(at);
+        sv_count(V_CHECK_SKIPPED);
+        return;
+    }
+    uint8_t *before = mem, *after = mem + each * n;
+    for (uint32_t i = 0; i < n; i++) {
+        sv_spans(c, recs[i], at[i]);
+        memcpy(before + each * i, GP(recs[i]), HEAD);
+        for (int k = 0; k < 4; k++) memcpy(before + each * i + HEAD + SPAN * k, GP(at[i][k]), SPAN);
+    }
+    SilRegs entry;
+    regs_save(&entry, c);
+    uint64_t old5;
+    memcpy(&old5, GP(c->x[5]), 8);
+    sv_apply(c, w);   /* (the native answer) */
+    regs_load(c, &entry);
+    memcpy(GP(c->x[5]), &old5, 8);
+    bypass = 1;
+    u->translated(c);
+    bypass = 0;
+    InterlockedIncrement64(&u->compared);
+    sv_count(V_COMPARED);
+    uint64_t got5;
+    memcpy(&got5, GP(c->x[5]), 8);
+    int bad = got5 != w->x22 || c->x[0] != w->x23 || c->x[31] != entry.x[31] || c->x[29] != entry.x[29] ||
+              c->x[30] != entry.x[30] || c->fpsr != entry.fpsr;
+    for (int k = 19; k < 29; k++) bad |= c->x[k] != entry.x[k];
+    for (uint32_t i = 0; i < n && !bad; i++) {
+        memcpy(after + each * i, GP(recs[i]), HEAD);
+        for (int k = 0; k < 4; k++) memcpy(after + each * i + HEAD + SPAN * k, GP(at[i][k]), SPAN);
+        bad |= memcmp(before + each * i, after + each * i, each) != 0;
+    }
+    if (bad) {
+        sv_count(V_MISMATCH);
+        InterlockedIncrement64(&u->mismatches);
+        if (InterlockedIncrement(&sv_logged) <= LOG_FIRST)
+            hos_log("hl math: solver MISMATCH: x22 translated %#llx / native %#llx, x0 %#llx / %#llx, fpsr %#llx / %#llx, "
+                    "sp %#llx / %#llx, %u records, %u ranges", (unsigned long long)got5, (unsigned long long)w->x22,
+                    (unsigned long long)c->x[0], (unsigned long long)w->x23, (unsigned long long)c->fpsr,
+                    (unsigned long long)entry.fpsr, (unsigned long long)c->x[31], (unsigned long long)entry.x[31],
+                    w->records, w->ranges);
+    }
+    free(mem);
+    free(at);
+}
+
+static int run_solver(Unit *u, Ctx *c) {
+    if (bypass) return 0;
+    if (started != 1) start();
+    if (!u->native_on && !u->check_on) return 0;
+    InterlockedIncrement64(&u->calls);
+    sv_count(V_CALLS);
+    if (log_on) {
+        static volatile LONG once;
+        if (!InterlockedExchange(&once, 1)) atexit(sv_report);
+        static volatile LONG64 last;
+        const int64_t now = hos_now_ns(), was = last;
+        if (now - was >= 10000000000LL && InterlockedCompareExchange64(&last, now, was) == was) sv_report();
+    }
+    SvWalk w;
+    uint64_t *recs = NULL;
+    uint32_t nrecs = 0;
+    if (u->check_on) recs = (uint64_t *)malloc(sizeof(uint64_t) * SV_MAXREC);
+    sv_walk(c, &w, recs, SV_MAXREC, &nrecs);
+    if (w.why) {
+        sv_why = w.why;
+        sv_count(w.why);
+        InterlockedIncrement64(&u->declined_inputs);
+        free(recs);
+        return 0;
+    }
+    if (!c->x[4]) sv_count(V_EMPTY);
+    InterlockedAdd64(&sv_hist[V_RECORDS], w.records);
+    InterlockedAdd64(&sv_hist[V_RANGES], w.ranges);
+    if (u->check_on) {
+        sv_check(u, c, &w, recs, nrecs);
+        free(recs);
+        return 1;
+    }
+    sv_apply(c, &w);
+    sv_count(V_NATIVE);
+    InterlockedIncrement64(&u->answered);
+    return 1;
+}
+
+/* ---- solskip: the contact solver's record loop, runs of "report only" records skipped (physics-loops.md 19) ----
+   Inside the translated 0x8177b2a0 (a lift hook at the loop head 0x8177b480, shared with the probe: hl_math_probe_hit
+   id 65). A record with flag bit 10, in a call whose parameters' flag bits 1 and 3 are clear and while the frame's three
+   deferred lists are empty, does nothing but advance the impulse pointer by (byte +6 & 7) * 4 and the walk to the next
+   record (0x8177e0ec -> 0x8177e718). The hook takes a whole run of them at once: x22 advanced, x24 / x26 / x27 (the next
+   record, its block and the block's end) and x21 (the count) as the guest would have left them at the loop head
+   (a block change included), and the previous-record slot [sp + 0x7b0] and the slot [sp + 0x148] it writes; it stops
+   before a record that is not of that kind, before the last record of a range (the guest ends the range there) and
+   before a block link that is null. Nothing else is written. The check (HL_MATH_CHECK=1, unit "solskip") plans the run at
+   its first record and lets the translation walk it: where the translation reaches the record the plan stops at, its
+   registers (x21, x22, x26, x27), the previous-record slot and the whole frame (14,624 bytes, but the two slots) are
+   compared with the plan's and with the frame as it was. */
+enum { K_HITS, K_RUNS, K_SKIPPED, K_LONGEST, K_COMPARED, K_MISMATCH, K_UNRESOLVED, K_COUNT };
+static const char *const sk_name[K_COUNT] = {"hits", "runs", "records-skipped", "longest-run", "compared", "mismatches", "unresolved"};
+static volatile LONG64 sk_hist[K_COUNT];
+static volatile LONG sk_logged;
+static void sk_report(void) {
+    if (!sk_hist[K_HITS]) return;
+    char line[400];
+    int n = 0;
+    for (int h = 0; h < K_COUNT; h++) n += snprintf(line + n, sizeof line - n, " %s %lld", sk_name[h], (long long)sk_hist[h]);
+    hos_log("hl math: solskip:%s", line);
+}
+enum { SK_FRAME = 0x3920 };
+typedef struct {
+    uint64_t stop, x22, x26, x27, prev, lastend, sp;
+    uint32_t x21, m;
+    int valid;
+    uint8_t *frame;   /* (the check: the frame when the run began) */
+} SkPlan;
+static _Thread_local SkPlan sk_pending;
+
+/* the run starting at the loop head: its length, and the registers the guest would hold after it */
+static uint32_t sk_plan(const Ctx *c, SkPlan *e) {
+    const uint64_t sp = c->x[31];
+    if (G32(sp + 0x188) | G32(sp + 0x398) | G32(sp + 0x5a8)) return 0;
+    if (*(const uint8_t *)GP(c->x[19] + 16) & 0xa) return 0;
+    int32_t left = (int32_t)(uint32_t)c->x[21] - 1;
+    uint64_t rec = c->x[24], blk = c->x[26], end = c->x[27], x22 = c->x[22], prev = 0, lastend = 0;
+    uint32_t m = 0;
+    while (left >= 2 && rec) {
+        if (!(*(const uint16_t *)GP(rec) & 0x400)) break;
+        uint64_t nrec = rec + ((uint64_t)*(const uint8_t *)GP(rec + 3) << 4), nblk = blk, nend = end;
+        if (!(end > nrec)) {
+            nblk = G64(blk + 8);
+            if (!nblk) break;
+            nrec = nblk + 0x20;
+            nend = nrec + *(const uint16_t *)GP(nblk);
+        }
+        if (!nrec) break;
+        x22 += (uint64_t)(*(const uint8_t *)GP(rec + 6) & 7) * 4;
+        prev = rec;
+        lastend = end;
+        rec = nrec;
+        blk = nblk;
+        end = nend;
+        left--;
+        m++;
+    }
+    if (m) *e = (SkPlan){.stop = rec, .x22 = x22, .x26 = blk, .x27 = end, .prev = prev, .lastend = lastend, .sp = sp,
+                         .x21 = (uint32_t)c->x[21] - m, .m = m, .valid = 1, .frame = NULL};
+    return m;
+}
+static void sk_apply(Ctx *c, const SkPlan *e) {
+    c->x[21] = e->x21;
+    c->x[22] = e->x22;
+    c->x[24] = e->stop;
+    c->x[26] = e->x26;
+    c->x[27] = e->x27;
+    const uint64_t sp = e->sp;
+    memcpy(GP(sp + 0x7b0), &e->prev, 8);
+    memcpy(GP(sp + 0x148), &e->lastend, 8);   /* (b75c: the block end, stored with each record) */
+    HOS_WRITTEN(GP(sp + 0x148), 8);
+    HOS_WRITTEN(GP(sp + 0x7b0), 8);
+}
+/* a call of the solver begins (the answer): an expectation left over from the last call was never reached */
+static void sk_call_begin(void) {
+    SkPlan *p = &sk_pending;
+    if (p->valid) {
+        InterlockedIncrement64(&sk_hist[K_UNRESOLVED]);
+        InterlockedIncrement64(&units[SOLSKIP].mismatches);
+        if (InterlockedIncrement(&sk_logged) <= LOG_FIRST)
+            hos_log("hl math: solskip UNRESOLVED: the walk never reached %#llx (a run of %u)", (unsigned long long)p->stop, p->m);
+    }
+    free(p->frame);
+    *p = (SkPlan){0};
+}
+static void sk_hook(Ctx *c) {
+    Unit *u = &units[SOLSKIP];
+    if (!u->native_on && !u->check_on) return;
+    {
+        static volatile LONG once;
+        if (log_on && !InterlockedExchange(&once, 1)) atexit(sk_report);
+        static volatile LONG64 last;
+        if (log_on) {
+            const int64_t now = hos_now_ns(), was = last;
+            if (now - was >= 10000000000LL && InterlockedCompareExchange64(&last, now, was) == was) sk_report();
+        }
+    }
+    InterlockedIncrement64(&sk_hist[K_HITS]);
+    SkPlan *p = &sk_pending;
+    if (u->check_on && p->valid) {
+        if (c->x[24] != p->stop) return;   /* (the translation is still inside the run) */
+        InterlockedIncrement64(&u->compared);
+        InterlockedIncrement64(&sk_hist[K_COMPARED]);
+        const uint64_t sp = c->x[31];
+        int bad = (uint32_t)c->x[21] != p->x21 || c->x[22] != p->x22 || c->x[26] != p->x26 || c->x[27] != p->x27 ||
+                  G64(sp + 0x7b0) != p->prev || G64(sp + 0x148) != p->lastend || sp != p->sp;
+        int off = -1;
+        if (!bad && p->frame) {
+            const uint8_t *now = (const uint8_t *)GP(sp);
+            for (int i = 0; i < SK_FRAME && off < 0; i++) {
+                if ((i >= 0x7b0 && i < 0x7b8) || (i >= 0x148 && i < 0x150)) continue;   /* (compared above) */
+                if (now[i] != p->frame[i]) off = i;
+            }
+            bad = off >= 0;
+        }
+        if (bad) {
+            InterlockedIncrement64(&sk_hist[K_MISMATCH]);
+            InterlockedIncrement64(&u->mismatches);
+            if (InterlockedIncrement(&sk_logged) <= LOG_FIRST)
+                hos_log("hl math: solskip MISMATCH after %u records: x21 %#x / %#x, x22 %#llx / %#llx, x26 %#llx / %#llx, x27 %#llx / "
+                        "%#llx, prev %#llx / %#llx, frame byte %d", p->m, (uint32_t)c->x[21], p->x21, (unsigned long long)c->x[22],
+                        (unsigned long long)p->x22, (unsigned long long)c->x[26], (unsigned long long)p->x26,
+                        (unsigned long long)c->x[27], (unsigned long long)p->x27, (unsigned long long)G64(sp + 0x7b0),
+                        (unsigned long long)p->prev, off);
+        }
+        free(p->frame);
+        *p = (SkPlan){0};
+    }
+    if (p->valid) return;
+    SkPlan e;
+    const uint32_t m = sk_plan(c, &e);
+    if (!m) return;
+    InterlockedIncrement64(&sk_hist[K_RUNS]);
+    InterlockedAdd64(&sk_hist[K_SKIPPED], m);
+    for (LONG64 l = sk_hist[K_LONGEST]; (LONG64)m > l && InterlockedCompareExchange64(&sk_hist[K_LONGEST], m, l) != l; l = sk_hist[K_LONGEST]) {}
+    if (u->check_on) {
+        *p = e;
+        p->frame = (uint8_t *)malloc(SK_FRAME);
+        if (p->frame) memcpy(p->frame, GP(e.sp), SK_FRAME);
+        return;
+    }
+    sk_apply(c, &e);
+}
+
 /* ---- bend: 0x81c7f880, one pass of a cloth's bend constraints (physics-loops.md 14.1) ----
    A leaf: it moves the cloth's particles in place, four a constraint, in order. The native pass writes in place too;
    when a value is outside the Guard's rules it puts every particle back and makes the pass again with the translation's
@@ -2485,6 +2844,7 @@ void hl_math_probe_hit(Ctx *A64_NOESC c, unsigned i) {
     (void)c;
     if (i >= 64) {   /* (the contact solver's heads: its hook starts at 64) */
         ps_hit(i - 64);
+        if (i == 65) sk_hook(c);   /* (0x8177b480, the record loop's head) */
         return;
     }
     if (!probe_cloth || i >= PROBE_HEADS) return;
@@ -2527,6 +2887,7 @@ static const int ps_nheads = (int)(sizeof ps_head / sizeof ps_head[0]);
 static volatile LONG64 ps_calls, ps_records, ps_ranges, ps_points, ps_pflags[16], ps_form[4][4][2], ps_flag[16],
     ps_defer[8], ps_b5[16], ps_b6e0, ps_npoints[9], ps_size[16], ps_walk_cut;
 static volatile LONG64 ps_hcalls[PS_HEADS], ps_hiters[PS_HEADS], ps_first_ns;
+static volatile LONG64 ps_ticks[PS_HEADS + 1];   /* ticks from a head's hit to the next hit (or the call's end); [PS_HEADS]: the entry up to the first hit */
 static _Thread_local LONG64 ps_call, ps_seen[PS_HEADS];
 static volatile LONG64 ps_next;
 static void ps_report(void) {
@@ -2564,6 +2925,22 @@ static void ps_report(void) {
             n += snprintf(line + n, sizeof line - n, " %x %lld/%lld", ps_head[i], (long long)ps_hcalls[i],
                           (long long)ps_hiters[i]);
     hos_log("%s", line);
+    {
+        double tot = 0;
+        for (int i = 0; i <= PS_HEADS; i++) tot += (double)ps_ticks[i];
+        n = snprintf(line, sizeof line, "hl math probe solver: ticks from a head to the next, M ticks (%.0f in all):", tot / 1e6);
+        for (int i = 0; i <= PS_HEADS && n < (int)sizeof line - 40; i++)
+            if (ps_ticks[i] > 1000000) n += snprintf(line + n, sizeof line - n, " %x %.1f", i == PS_HEADS ? 0 : ps_head[i], (double)ps_ticks[i] / 1e6);
+        hos_log("%s", line);
+    }
+}
+static _Thread_local int ps_last_i = -1;
+static _Thread_local uint64_t ps_last_t;
+static void ps_tick(int to) {
+    const uint64_t now = __builtin_ia32_rdtsc();
+    if (ps_last_i >= 0) InterlockedAdd64(&ps_ticks[ps_last_i], (LONG64)(now - ps_last_t));
+    ps_last_i = to;
+    ps_last_t = now;
 }
 static void ps_hit(unsigned i) {
     if (!probe_solver || i >= PS_HEADS) return;
@@ -2572,6 +2949,7 @@ static void ps_hit(unsigned i) {
         ps_seen[i] = ps_call;
         InterlockedIncrement64(&ps_hcalls[i]);
     }
+    ps_tick((int)i);
 }
 static void ps_walk(const Ctx *c) {
     InterlockedIncrement64(&ps_pflags[(*(const uint8_t *)GP(c->x[3] + 16) >> 1) & 7]);
@@ -2615,18 +2993,54 @@ static void ps_walk(const Ctx *c) {
         }
     }
 }
-static int solver_probe_on(void) { return probe_solver && hl_supported_build(); }
+static int solver_probe_on(void) {
+    start();
+    return (probe_solver && hl_supported_build()) || units[SOLVER].native_on || units[SOLVER].check_on || time_on ||
+           units[SOLSKIP].check_on;
+}
+static volatile LONG64 sv_t[V_COUNT][2];   /* HL_MATH_TIME: by outcome (0 native, else the decline's reason), calls and ticks */
+static void sv_time_report(void) {
+    for (int k = 0; k < V_COUNT; k++)
+        if (sv_t[k][0])
+            hos_log("hl math time: solver %s: %lld calls, %.0f ticks a call, %.1f M ticks", k == 0 ? "native" : k == V_NATIVE ? "pure, translated" : sv_name[k],
+                    (long long)sv_t[k][0], (double)sv_t[k][1] / sv_t[k][0], sv_t[k][1] / 1e6);
+}
 static void solver_probe_answer(Ctx *A64_NOESC c) {
-    static A64Fn tr;
-    if (!tr) tr = hl_translated(0x8177b2a0ULL);
-    if (!ps_first_ns) InterlockedCompareExchange64(&ps_first_ns, hos_now_ns(), 0);
-    InterlockedIncrement64(&ps_calls);
-    ps_call = InterlockedIncrement64(&ps_next);
-    ps_walk(c);
-    tr(c);
+    if (units[SOLSKIP].check_on) sk_call_begin();
+    if (probe_solver) {
+        if (!ps_first_ns) InterlockedCompareExchange64(&ps_first_ns, hos_now_ns(), 0);
+        InterlockedIncrement64(&ps_calls);
+        ps_call = InterlockedIncrement64(&ps_next);
+        ps_walk(c);
+        ps_tick(PS_HEADS);
+    }
+    if (time_on && !bypass) {   /* (timed by outcome: native, or the translation by the reason it was declined) */
+        sv_why = 0;
+        int classified = 0;
+        if (!units[SOLVER].native_on && !units[SOLVER].check_on) {   /* (the unit is off: the calls still sorted, as a walk would) */
+            SvWalk w;
+            sv_walk(c, &w, NULL, 0, NULL);
+            sv_why = w.why ? w.why : V_NATIVE;
+            classified = 1;
+        }
+        const uint64_t t0 = __builtin_ia32_rdtsc();
+        const int r = classified ? 0 : run_solver(&units[SOLVER], c);
+        const int why = r ? 0 : sv_why;
+        if (!r) units[SOLVER].translated(c);   /* (an answer: calling the lifted function does not come back here) */
+        const uint64_t t1 = __builtin_ia32_rdtsc();
+        InterlockedIncrement64(&sv_t[why][0]);
+        InterlockedAdd64(&sv_t[why][1], (LONG64)(t1 - t0));
+        static volatile LONG64 lastt;
+        const int64_t now = hos_now_ns(), was = lastt;
+        if (now - was >= 10000000000LL && InterlockedCompareExchange64(&lastt, now, was) == was) sv_time_report();
+    } else if (!run_solver(&units[SOLVER], c))
+        units[SOLVER].translated(c);
     static volatile LONG64 last;
-    const int64_t now = hos_now_ns(), was = last;
-    if (now - was >= 10000000000LL && InterlockedCompareExchange64(&last, now, was) == was) ps_report();
+    if (probe_solver) {
+        ps_tick(-1);
+        const int64_t now = hos_now_ns(), was = last;
+        if (now - was >= 10000000000LL && InterlockedCompareExchange64(&last, now, was) == was) ps_report();
+    }
 }
 HL_ANSWER(0x8177b2a0ULL, solver_probe_answer, solver_probe_on, "the contact solver's solveJacobians (a probe)")
 HL_PROBE_HOOK(8177b2a0, "876a71bb9a7880cc,44e85d5d5495e07f", "8177b428 8177b480 8177b790 8177b9b0 8177b9c8 8177b9cc 8177b9d0 8177baa0 8177bb40 8177be60 8177bee8 8177c4e0 8177c538 8177c978 8177cb60 8177cb94 8177cbc4 8177cbc8 8177cbd0 8177cec8 8177cee4 8177d218 8177d234 8177d484 8177d4a8 8177d4ac 8177d4b0 8177d568 8177d5d0 8177d9dc 8177db00 8177dba0 8177dbe4 8177dc80 8177dcc8 8177df98 8177e0e8 8177e3ec 8177e460 8177e4ec 8177e5a4 8177e5cc 8177e6ac 8177e728 8177e7a8 8177e7c4 8177e9e0 8177e9fc 8177ed40 8177eedc", 64);
@@ -2711,11 +3125,49 @@ HL_GATE(81b8c000, "fca024621d3048d8") {
     run_probe_solver(c);
     return run_solve(c);
 }
+
+/* ---- HL_MATH_TIME=1: the contact solver's callees timed whole (a measurement, physics-loops.md 19): gates that call the
+   lifted function under the bypass and count its ticks ---- */
+enum { CT_N = 9 };
+static const uint64_t ct_addr[CT_N] = {0x81785c60ULL, 0x817893a0ULL, 0x81784840ULL, 0x81784a80ULL, 0x81784260ULL,
+                                       0x81784460ULL, 0x81784620ULL, 0x8178413cULL, 0x81775920ULL};
+static A64Fn ct_tr[CT_N];
+static volatile LONG64 ct_t[CT_N][2];
+static void ct_report(void) {
+    for (int i = 0; i < CT_N; i++)
+        if (ct_t[i][0])
+            hos_log("hl math time: callee %#llx: %lld calls, %.0f ticks a call, %.1f M ticks", (unsigned long long)ct_addr[i],
+                    (long long)ct_t[i][0], (double)ct_t[i][1] / ct_t[i][0], ct_t[i][1] / 1e6);
+}
+static int callee_timer(int i, Ctx *c) {
+    if (!time_on || bypass) return 0;
+    if (!ct_tr[i]) ct_tr[i] = hl_translated(ct_addr[i]);
+    if (!ct_tr[i]) return 0;
+    const uint64_t t0 = __builtin_ia32_rdtsc();
+    bypass = 1;
+    ct_tr[i](c);
+    bypass = 0;
+    const uint64_t t1 = __builtin_ia32_rdtsc();
+    InterlockedIncrement64(&ct_t[i][0]);
+    InterlockedAdd64(&ct_t[i][1], (LONG64)(t1 - t0));
+    return 1;
+}
+HL_GATE(81785c60, "e9e107f973d9c931") { return callee_timer(0, c); }
+HL_GATE(817893a0, "02272c7b3652f818") { return callee_timer(1, c); }
+HL_GATE(81784840, "854ab60d7c5c29a0") { return callee_timer(2, c); }
+HL_GATE(81784a80, "173937463fcd2b28") { return callee_timer(3, c); }
+HL_GATE(81784260, "42c2313aace9eee2") { return callee_timer(4, c); }
+HL_GATE(81784460, "2d9d0419711bbcde") { return callee_timer(5, c); }
+HL_GATE(81784620, "28594c4ff4e333c2") { return callee_timer(6, c); }
+HL_GATE(8178413c, "256912e95a61b6bd") { return callee_timer(7, c); }
+HL_GATE(81775920, "afcad463c0f949a0") { return callee_timer(8, c); }
 /* (the probe's and the collide unit's gates: 0x81b5a3c0 also for HL_MATH_PROBE_CLOTH, 0x81b8c000 for the probe, the
    collide check's capture and HL_MATH_TIME) */
 static void gates_extra(void) {
     if (probe_cloth) hl_gate_on_81b5a3c0 = 1;
     hl_gate_on_81b8c000 = probe_cloth || units[COLLIDE].check_on || time_on;
+    hl_gate_on_81785c60 = hl_gate_on_817893a0 = hl_gate_on_81784840 = hl_gate_on_81784a80 = time_on;
+    hl_gate_on_81784260 = hl_gate_on_81784460 = hl_gate_on_81784620 = hl_gate_on_8178413c = hl_gate_on_81775920 = time_on;
 }
 HL_GATE(81b38800, "aa5fe1163300bd2c") { return timed(&units[CLOTHBOX], c, run_clothbox); }
 HL_GATE(81c7bd00, "f1d6033f419bd56d") { return timed(&units[RANGE], c, run_range); }

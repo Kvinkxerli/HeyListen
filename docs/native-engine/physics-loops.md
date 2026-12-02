@@ -1730,3 +1730,92 @@ What this says for the driver: three paths carry every record in every scene: (1
 (2) the bit 7 records (two bodies, form 0) through `0x8177d2c8` and `0x81785c00` (the second Jacobian type, the deferred
 lists); (3) the per-call tail (`0x8177e460`, `0x8177e6ac`, `0x8177eedc`). The friction rows, the form 0x200 and the
 byte +5 bit 4 path (`0x8177ce38`) carry nothing in these scenes and can be declined before the first write.
+
+## 19. The contact solver `0x8177b2a0`: the calls that only walk the stream, and where its time is (unit `solver`, unit `solskip`, stream PHYS5)
+
+### 19.1 What a "report only" record does
+
+Read from the image's instructions (`0x8177b2a0 .. 0x8177b788`, `0x8177e0ec .. 0x8177e748`, the epilogue `0x8177ed44 ..`).
+A record with flag bit 10, in a call whose parameters' flag bits 1 and 3 are clear, goes `0x8177b768` -> `0x8177e0ec` ->
+`0x8177e718`: it advances the impulse pointer by `(byte +6 & 7) * 4` and the walk to the next record (size byte +3 times 16;
+the next block through the block's +8 when the record would start at or past the block's used bytes; the range ends when
+its remaining count is below 2) and does nothing else: no velocity entry, no record, no list, no floating-point operation.
+(The path of section 18's "bit 10" with the parameters' bit 1 set and byte +6 `0x60` is another one: `0x8177e0f4`, the
+contact-point output and the modifiers; byte +6 other than `0x60` goes to the normal rows.) When every record of a call is of
+that kind, the call's frame is dead: the modifier lists' set-up `0x81775920` only fills it, `0x8017188c` is a bare return, the
+three deferred lists stay empty (their counts and the "do not free" flag of their capacities), so nothing is freed. What the
+call leaves is the impulse pointer stored through x5 (the function reads `*x5` at its start and stores the advanced value at
+its end) and the last range's address in x0 (0, or the range whose stream id differs from the first range's).
+
+### 19.2 Unit `solver`: the whole call, when it is all such records
+
+`run_solver` in `engine/host/hl_math.c`, reached through the stream contact solver's vtable (HL_ANSWER, as `link`): walks
+the ranges and records as the guest does and stores x22 / x0. Declined (the translation runs), before anything is written: the
+parameters' bit 3 or bit 1 set, a record that is not flag-bit-10 (counted apart when it is a bit-7 record), a null block
+link, a walk past 4 M steps. FPCR and FPSR are not read or written (no floating-point operation runs).
+
+**Check** (`HL_MATH_CHECK=1 HL_MATH_UNITS=solver`): the record headers (64 bytes) and the four velocity entries every record
+names (both arrays, both bodies, through x6 / x7 as the function builds its cache) are copied, the native answer is taken
+back, the translation runs, and the stored pointer, x0, the callee-saved registers, sp, fp, lr, FPSR and every copied span
+are compared. Build `ph5c`, the four scenes, maps confirmed (KakarikoVillage_Child, KokiriForest_Child, HyruleField_Child,
+Market_Child), the last report of each run:
+
+| scene | calls | compared (all-record-only) | declined: parameters' bit 1 / bit-7 record / other record | mismatches |
+|---|---:|---:|---|---:|
+| Kakariko (castle-move, kakariko-village) | 97,319 | 60,753 | 14,593 / 21,972 / 0 | 0 |
+| Kokiri forest (kokiri-idle, kokiri-village) | 44,405 | 25,368 | 7,195 / 11,841 / 0 | 0 |
+| Hyrule Field (hyrule-walk, hyrule-field) | 43,126 | 20,643 | 5,181 / 16,236 / 1,065 | 0 |
+| Market (market-spin, market-mid) | 110,674 | 69,671 | 15,750 / 21,955 / 3,297 | 0 |
+
+About 60 % of the calls are of that kind in every scene (the brief's "85 %" is the parameters' bit 1 clear: the calls with a
+bit-7 record are in it).
+
+**Cost** (`HL_MATH_TIME=1`, the Market, build `ph5c`, every other validated unit native, ticks a call): native 1,751 (52,529
+calls), translated 4,158 (64,260 calls): **0.42**. But those calls are 8 % of the function's time.
+
+### 19.3 Where the function's time is (Market, translated, `ph5c`, one run each)
+
+Ticks by the class of call (the translation's, a call's whole time): record-only calls 4,158 a call, 267 M ticks in all;
+calls with the parameters' bit 1 set 112,188 a call, 1,635 M; calls with a bit-7 record 62,609 a call, 1,189 M; the others 28,365
+a call, 86 M. So **92 % of the function's time is in calls with the parameters' bit 1 set (46 %) or a bit-7 record (34 %)**.
+Callees timed whole (gates on the callees, `HL_MATH_TIME`): `0x81785c60` (the deferred rows) 4,609 ticks a call, 203,000 calls,
+936 M ticks = **29 % of the function**; `0x817893a0` 2 %; `0x81775920` (frame set-up) 2 %. The function's own code is the other
+two thirds.
+
+Ticks from each loop-head hit of the lift hook to the next hit (`HL_MATH_PROBE_SOLVER=1`, the Market, 3,582 M ticks in all, the
+callees included): the record loop's head `0x8177b480` 1,053 M (29 %: the records, the report-only ones above all), the range
+loop `0x8177b428` 390 M, the normal rows `0x8177b9d0` 344 M, the fire-modifiers loop `0x8177e6ac` 279 M, the bit-10 entry
+`0x8177e0e8` 200 M, `0x8177e728` (the advance after a record) 163 M, `0x8177e460` (the float copy of a contact point) 160 M,
+the bit-7 deferred loop `0x8177dcc8` 171 M. (A head's ticks include all the code up to the next hit, so these do not say what the report-only records alone cost: 19.4.)
+
+### 19.4 Unit `solskip`: the same records inside the other calls
+
+`sk_hook` (a hook of the probe's lift hook at the record loop's head `0x8177b480`, id 65): a run of report-only records is taken at
+once (registers x21, x22, x24, x26, x27 and the two frame slots `[sp+0x7b0]`, `[sp+0x148]` as the guest leaves them),
+stopping before any other record, before the last record of a range and before a null block link; only while the frame's
+three deferred lists are empty. The check plans the run and lets the translation walk it, comparing registers, slots and the
+whole 14,624-byte frame where it arrives.
+
+**Check, build `ph5d`** (`HL_MATH_CHECK=1 HL_MATH_UNITS=solskip`, maps confirmed): runs compared, no mismatch and no run left
+unresolved: Kakariko 42 runs (203 records; with the solver unit also on), Kokiri forest 336 (826), Hyrule Field 0 (its record-only
+calls are all whole-call ones), Market 571,102 runs / 2,917,964 records (longest 28). **Cost: none measurable.** The Market with
+solskip alone (1,971,510 hook hits, 4,064,606 records skipped, longest run 48): calls with a bit-7 record 68,024 ticks a call
+against 62,609 without it, record-only 4,194 against 4,158: run-to-run noise (the same call class moved by 40 % between two
+runs of the same build) is larger than the gain, which the record count bounds at about 3 % of the function (about 40 ticks
+saved a record, runs of 5 on average, and the hook's own work on every one of the 2 M hits). The tick table of 19.3 attributed to
+`0x8177b480` also the code of every record up to the next hook hit, not the report-only records alone: they are not half of the
+function's own time. So solskip stays **off** (`validated = 0`); `solver` is **native by default** (exact, 0.42 of the translation's
+ticks, but 8 % of the function's time).
+
+### 19.5 What remains, in order of the time it holds
+
+1. Calls with the parameters' bit 1 set (46 % of the function): the normal rows `0x8177b790 ..` (forms 0x100 / 0 / 0x200; the
+   0x100 row loop is `0x8177bdb0 .. 0x8177bfdc`, read above), the contact-point output `0x8177e0f4 ..` for byte +6 `0x60`
+   (copies the impulses into the contact point at `[record +0x20]`, then the "fire modifiers" loop `0x8177e6ac`: indirect calls
+   through vtable +0x78 / +0x80 of the lists at `*(T +0x40) +0xbc8 / +0xcd8`, unread targets).
+2. Calls with a bit-7 record (34 %): the inline rows `0x8177d2c8 .. 0x8177d6ac`, friction `0x8177d6ac ..`, the deferred-list appends
+   (`0x8177d8d8 ..`, the array reserve `0x8178413c` through the heap at `*0x84cb8168`), and the deferred solve through
+   `0x81785c00` -> `0x81785c60` (29 % of the whole function, 4,609 ticks a call, 7,059 lifted lines, 23 indirect calls, 90 double
+   operations: a native driver can call it translated, as `sil` calls its callees, once the frame it reads is laid out as the
+   guest's).
+3. The Jacobian build (`0x819aeae8`) was not started.
