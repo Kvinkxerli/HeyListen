@@ -66,6 +66,6 @@ by today's census, `RX_VK_STATE_LIST_DIAG=1`:
   Zora's River and Domain, the Castle, the Sacred Forest Meadow, the Graveyard, the Crater, Zora's Fountain, Gerudo Valley, the Wasteland): 0
   draws left out, 0 waits for shaders or pipelines, 21 programs failed to translate (the same at the start: none in play), and one pipeline
   made in play, a state the list did not hold (it is in the list now). The same tour with the version 1 list and the slots' seed made 723 pipelines in play.
-- Cost against the 9,854-state list of 26 Nov (same build, seed and cold caches): start to play 384 s against 393 s, the precompile 6,264
+- Cost against main's list of 9,854 states (same build, seed and cold caches, one zone): start to play 384 s against 393 s, the precompile 6,264
   pipelines in 86 s against 11,457 in 130 s, the driver's cache 354 MB against 555 MB.
 

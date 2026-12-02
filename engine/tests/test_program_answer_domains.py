@@ -118,12 +118,16 @@ def main():
         markers.append('uint8_t canonical_answer(')
     if 'bool answers_fit(' in source:   # (the answers from files checked against the stages and their slots)
         markers.append('bool answers_fit(')
-    markers += ['uint64_t answers_hash(', 'void record_answers(', 'bool still_valid(',
-                'void answer_handles(', 'uint32_t answer_stage_mask(']
+    markers += ['uint64_t answers_hash(']
+    if 'void record_answers_live(' in source:   # (state record version 2: the answers by their order; the live ones are the same function)
+        markers += ['void record_answers_live(']
+    markers += ['void record_answers(', 'bool still_valid(', 'void answer_handles(', 'uint32_t answer_stage_mask(']
     functions = '\n\n'.join(block(source, marker) for marker in markers)
     if 'if (answers_in' in functions:
         start = source.rfind('\n', 0, source.index(' answers_in =')) + 1
         functions = source[start:source.index(';', start) + 1] + '\n\n' + functions
+    if 'answers_order_in' in functions:
+        functions = ('thread_local const std::vector<uint8_t>* answers_order_in = nullptr;\nthread_local bool answers_order_fit = true;\n\n' + functions)
     fixture = FIXTURE.replace('#include MATCHER_FUNCTIONS', functions)
     flags = ['-std=c++20', '-O1', '-w', '-DNDEBUG', '-DVK_NO_PROTOTYPES', '-DMKWVK_INCLUDES=2']
     for header in ('algorithm', 'cstdio', 'cstdlib', 'cstring', 'functional', 'string', 'vector'):
