@@ -79,3 +79,5 @@ by today's census, `RX_VK_STATE_LIST_DIAG=1`:
   last (0 pipelines made in play, against 1 before and 723 with the version 1 list), 0 draws left out, 0 waits for shaders or pipelines, 21 programs
   failed (the same at the start).
 - The start: play began 388 s after the process started (a cold start, no program cache, no pipeline caches), the precompile 135 s; the driver's cache 567 MB.
+
+Note on the history: the subject of commit db737ea48 says "with the 140 the tour of 19 zones made in play"; the figure the notes above use is the one measured afterwards (117 pipelines the tour made in play that the earlier list lacked), and the list holds 24,990 records once merged by identity. Read the subject with that correction.
