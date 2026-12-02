@@ -544,6 +544,7 @@ __attribute__((constructor)) static void heylisten_env_defaults(void) {
     static const char *const more[][2] = {
         {"RX_VK_CAPTURE_PRECOPY", "1"}, {"RX_VK_PRECOPY_KICK", "2"}, {"HOS_PRECOPY_KICK", "1"},
         {"RX_VK_BARRIER_TRUST", "1"}, {"RX_VK_BARRIER_DEDUPE_PAR", "1"},
+        {"RX_VK_REAP", "1"}, {"RX_VK_MESH_CS_HOIST_MIN", "40"}, {"RX_VK_POLISH", "fneg2,emptyif"},
     };
     for (size_t i = 0; i < sizeof more / sizeof more[0]; i++)
         if (!getenv(more[i][0])) {
