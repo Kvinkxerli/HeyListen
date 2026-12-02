@@ -2976,7 +2976,9 @@ void swept_transform_matches_the_twin() {
     }
     std::printf("swept transform/twin: %d inputs, answered %d, differences %d; real tables %s: %d rotations, %d not orthonormal\n",
                 total, answered, mism, have ? "used" : "not available (HL_SWEPT_TBL)", rotations, bad_rotations);
-    CHECK(mism == 0 && answered > 50000 && bad_rotations * 10000 <= rotations);   // (a very large step leaves the polynomial's range)
+    // (the game's tables are local only: without them the index vectors are random and few inputs are answered, so only the
+    // twin comparison counts there; with them, the answered share and the rotations are checked too)
+    CHECK(mism == 0 && answered > (have ? 50000 : 100) && bad_rotations * 10000 <= rotations);   // (a very large step leaves the polynomial's range)
 }
 
 int main() {
