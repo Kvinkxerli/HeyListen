@@ -109,3 +109,39 @@ Not measured on the 3050 yet: request 02 (B against D, Market and Field, 3 round
 Notes on request 01's translator arms: `--prepare-shaders` alone translated nothing on the 3050 ("0 programs ... from N notes carried over"); an arm that changes the stamp needs one full
 game run before its timed rounds and a second one that logs "translation 0 ms in all". Check each arm's log for that (and for F the line "float atomic add on storage buffers:
 native") before using its number.
+
+## RENDER3 (2 Dec 2026): the Grass distance row, two defaults, the branch gate-ready (build `rn3a`, main PC 5070)
+
+**The 3050's verdict that decided the defaults** (2 Dec, Market | Field, 100 %): base 58.5 fps, GPU 12.2 ms | 64.0, 12.7; `RX_VK_NATIVE_FADD=1` -0.4 ms of GPU, no fps change, picture
+fine; `RX_VK_DESC_PARTIAL=1` submit 13.95 -> 13.80 ms, no fps change, `RX_VK_DRAW_CHECK=1` 120,001 compared, 0 differed. The frame there is held by the game's own CPU loop, so neither shows
+as fps; the owner's rule is that an exact change that cuts work stays. Both are now the default.
+
+1. **Native float atomic add on NVIDIA's driver by default** (`native_fadd_wanted`, `vk_main.cpp`): `VK_DRIVER_ID_NVIDIA_PROPRIETARY` returns true whatever the card; the extension is still asked
+   for only where the device lists it, so a card without `shaderBufferFloat32AtomicAdd` keeps the loop. `RX_VK_NATIVE_FADD=0` is the old path. The translator's stamp moves for NVIDIA players
+   (the programs made with the native add are another cache); the log's line now names the rule. `tests/test_native_float_atomic_add.py` has the new case table (NVIDIA on any card:
+   native; every other non-Intel driver: the loop; the switch's own values unchanged) and passes in WSL with the SPIR-V validator.
+2. **The descriptor partial rebuild by default** (`desc_partial_on`, `vk_draw.cpp`): `RX_VK_DESC_PARTIAL=0` gives the old whole build. Smoke on the main PC (default run, no switch): Hyrule Field 500-940 of
+   about 2,300 draws a frame made only their uniform buffer slots again, the Market 690, no device lost; the proof by `RX_VK_DRAW_CHECK=1` stands from RENDER2 (no code of the path changed).
+3. **The Grass distance row** (ported from Longshot #1382, winterelfeas; `engine/gpu/vk/grass_distance.h` keeps the authors' copyright lines, the README credits both authors). The game draws the short
+   decorative blades (Kokiri Forest's tufts, the moss on its stones) from three programs: one picks the patches around Link (its scene buffer's word 75 is the radius, 22 m) and the two that draw
+   them cut each blade by its distance (words 46 and 47, the two ends of a fade). The row changes only those words, in the copy of the scene buffer the GPU reads (`uniform_range`, scene buffer
+   index 3 of the three programs' keys), only where the word is positive, never the game's memory. The keys are the owner's lifted rule's case: our program keys are the same hashes as
+   Longshot's (the log line "Grass distance ...: program 383a566958350efe word 75 22 -> 5.5" proves it on this tree). Reach table: 1/4, 1/2, 3/4, **Game's (the default, index 3)**, 2x, 3x, 4x
+   (Longshot's has 1x to 4x); radius multiplied, both fades divided; at the game's reach nothing at all is patched (not even a copy: the path is not taken). It applies at once (the row is
+   read through `menu_grass_distance`, an atomic read), is saved as `grass_distance=` (0 to 6) in `hookshot_options.ini` and `RX_VK_GRASS_DISTANCE=<factor>` (0.25 to 8) wins for one run.
+   *The memo bypass RENDER2 asked about:* the uniform slot memo (`HL_UBO_MEMO`) answers a slot with the pool's own buffer, so a patched slot must never reach it: `uniform_range` decides `grass`
+   (program key, slot 3, reach other than 1) before the memo, skips both its lookup and its store, and makes a stream copy by the same three sources the normal path has (the bind's own
+   bytes, the stream's overlays, the guest's memory as submitted) before patching; `build_descriptors` and `rebuild_uniform_slots` (the partial path) both name the program first.
+   `tests/test_grass_distance.py` (+ `.cpp`) compiles the patch against factors above and below 1 (only the three keys, only slot 3, only positive words, the game's reach bit for bit), and checks
+   that the row, its labels and the reach table agree, that the default is the game's, the memo bypass and the two build sites.
+   Pictures (looked at, main PC): Kokiri village at 1/4, Game's and 4x (RX_VK_GRASS_DISTANCE; the first and last also from the options file: `grass_distance=0` logged the 0.25x lines, `=6` the
+   4x ones): at 1/4 the blades that grow beside Link's feet and on the rock path are gone and the moss textures and the ground are unchanged; at the game's reach and at 4x the blades are there
+   (4x shows no more nearby: it extends the distance, which only shows farther away). Hyrule Field at 1/4, Game's and 4x: no difference in the turf and no fault; its grass is the large-scale
+   simulated turf, which this row does not touch by design (Longshot's note). The walk scenes are not frame-exact between runs, so these are compared by eye, not by pixel.
+   Market, Kokiri and Field with the new defaults (the Market's run: native add and partial build on): the pictures are right, no device lost.
+4. **Linux**: `engine/gpu/vk/vk_memory.cpp` had a `std::max(uint64_t, unsigned long long)` (the RENDER1 gap collection) that `linux_syntax.sh` refused (uint64_t is `unsigned long` there): cast.
+5. **Not done: the second per-draw cut** (draws that repeat the previous draw's whole state recorded with no lookup). It needs the pipeline, vertex bind and dynamic-state caches
+   of `draw()` (about 1,000 lines) read as a whole and a `RX_VK_DRAW_CHECK` arm of its own; started nowhere. The next step is the table of RENDER2's per-draw costs: the program lookup (1.4 ms
+   left behind the memo), the pipeline lookup (0.30) and the dynamic state (0.29) are the three a "same as the previous draw" key could skip.
+
+Request 03 for the 3050 (D new defaults, O old paths, three grass factors) is written in `E:\OOT\scratch-render\requests\03.md`, not sent (the session was unreachable).

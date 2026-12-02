@@ -723,8 +723,8 @@ bool create_device() {
                                                      : "compare-exchange loop (no VK_EXT_shader_atomic_float)";
         if (fadd_env) logf("vk: float atomic add on storage buffers: %s, RX_VK_NATIVE_FADD=%s", how, fadd_env);
         else logf("vk: float atomic add on storage buffers: %s, %s", how,
-                  fadd_wanted ? "Intel's Windows driver, Battlemage"
-                              : "by default only with Intel's Windows driver on Battlemage (RX_VK_NATIVE_FADD=1: native where the GPU has it)");
+                  fadd_wanted ? "NVIDIA's driver, or Intel's Windows driver on Battlemage and newer"
+                              : "by default only with NVIDIA's driver and Intel's Windows driver on Battlemage and newer (RX_VK_NATIVE_FADD=1: native where the GPU has it)");
     }
     // (bounds-checked buffer access: an out-of-range access dropped instead of faulting the device. On by default: the GPU
     // culling pass 53caac5f faulted the device while a save loaded, about one start in three, and the scene's lighting read garbage
