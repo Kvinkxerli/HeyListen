@@ -114,6 +114,40 @@ struct Block {
         give_up(_mm_andnot_si128(n, _mm_or_si128(notm(keep), fz_operands(x, y))), l);
         return fb(t);
     }
+    // The "clean" operations (physics-loops.md 26): the operands are known clean on the lanes tested, that is finite and, under
+    // FZ, not subnormal, either by chk() or because they are results of these operations on those lanes. A clean operand is
+    // never a NaN, so the NaN test goes, and never a subnormal under FZ, so the operand test goes: what is left is the test
+    // of the result, with the same rules as sum / mul above (a product of a zero operand is an exact zero: the other cases
+    // need a result above the smallest normal). For clean operands each gives up on exactly the lanes its plain twin does.
+    void chk(F4 a, M4 l) {
+        using namespace vec_detail;
+        const M4 x = ib(a);
+        give_up(_mm_or_si128(nonfin(x), _mm_and_si128(fzm, subn(x))), l);
+    }
+    F4 sumc(F4 t, M4 l) {
+        using namespace vec_detail;
+        const M4 x = ib(t);
+        give_up(_mm_or_si128(nonfin(x), _mm_and_si128(fzm, notm(_mm_or_si128(big(x), zero(x))))), l);
+        return t;
+    }
+    F4 addc(F4 a, F4 b, M4 l = lanes(15)) { return sumc(_mm_add_ps(a, b), l); }
+    F4 subc(F4 a, F4 b, M4 l = lanes(15)) { return sumc(_mm_sub_ps(a, b), l); }
+    F4 mulc(F4 a, F4 b, M4 l = lanes(15)) {
+        using namespace vec_detail;
+        const F4 t = _mm_mul_ps(a, b);
+        give_up(notm(_mm_or_si128(big(ib(t)), _mm_or_si128(zero(ib(a)), zero(ib(b))))), l);
+        return t;
+    }
+    // FMIN / FMAX of clean operands: the result is one of them (or the zero Arm picks): nothing to test
+    F4 minc(F4 a, F4 b) { return minmaxc(a, b, true); }
+    F4 maxc(F4 a, F4 b) { return minmaxc(a, b, false); }
+    F4 minmaxc(F4 a, F4 b, bool lo) {
+        using namespace vec_detail;
+        const M4 x = ib(a), y = ib(b);
+        const M4 both_zero = _mm_and_si128(zero(x), zero(y));
+        const M4 pick_a = ib(lo ? _mm_cmplt_ps(a, b) : _mm_cmpgt_ps(a, b));
+        return fb(sel(both_zero, lo ? _mm_or_si128(x, y) : _mm_and_si128(x, y), sel(pick_a, x, y)));
+    }
     // FSQRT (correctly rounded on both): of a zero or a positive finite value; under FZ not of a subnormal
     F4 sqrt(F4 a, M4 l) {
         using namespace vec_detail;

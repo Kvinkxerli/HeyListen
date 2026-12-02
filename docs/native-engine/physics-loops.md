@@ -1991,7 +1991,8 @@ vectors of an unused lane: the masks of the products feeding the dot product cou
 ### 21.6 What remains
 
 Cheaper checks (a result test only: finite and zero or above the smallest normal, for a product a zero result only from a zero operand,
-with the inputs tested once) would cut the dearest part of every `Block` operation; the same for `rows` (section 20). The form `0x100`
+with the inputs tested once) would cut the dearest part of every `Block` operation; the same for `rows` (section 20). **Done in section 28** (rows, rows7,
+defscan: 0.69 to 0.73 of their cost). The form `0x100`
 loop of the bit 7 path has no scene.
 
 ## 22. The deferred rows `0x81785c60`: where its time is, and its search loop native (unit `defscan`, stream PHYS7)
@@ -2133,3 +2134,117 @@ KokiriForest_Child, KakarikoVillage_Child, HyruleField_Child, Market_Child): zer
 Hyrule / Market): `rows7` 47,909 / 180,618 / 53,212 / 236,177, `defscan` 89,590 / 267,401 / 30,322 / 151,602, `tailcopy` 12,530 / 132,210 /
 427,842 / 666,329, `rows` 5,940 / 91,913 / 377,682 / 593,697. Runs with no switch (the defaults) on the four scenes: no crash, 129 / 70 / 108
 frames a second in Kokiri / Kakariko / Market under the scripted run.
+
+## 26. The number the frame sees: one executor alone under the Havok task runner, translated against the defaults (stream PHYS8)
+
+Two all-thread samples of the Market on build `ph7f` (the tip 943220dfe: fifteen units native by default), save `market-mid`, scene
+`market-spin`, map line `Market_Child` in both, 20 s in play, read with `p3/alone.py` (the method of 16.2) and `physroots.py`:
+`p8s0` with `HL_MATH=0` (every unit translated) and `p8s1` with the defaults. The PC was in use by its owner during the runs and its frame
+rate wandered between 9 and 88 frames a second inside one run in both arms (two earlier attempts of the defaults, 9 to 10 frames a second
+over the whole run, held half the physics samples of this one and were thrown away: a slow stretch is not a measure), so the figures are
+shares of the sample, not frames; a window holds 3,727 rounds of every thread (translated) and 3,623 (defaults), about 5.4 ms a round.
+
+| | translated (`HL_MATH=0`) | defaults |
+|---|---:|---:|
+| running samples of the game threads | 14,555 | 13,831 |
+| under a physics root | 2,171 = 14.9 % | 1,009 = 7.3 % |
+| cloth (`0x80166100`) | 1,122 | 436 |
+| cloth (`0x8016b320`) | 243 | 98 |
+| narrow phase | 401 | 237 |
+| solver task | 152 | 82 |
+| world step | 138 | 92 |
+| Jacobian build | 53 | 32 |
+| point queries | 62 | 32 |
+| rounds with exactly one executor under `0x8004fe90`, no other worker running | 467 = 12.5 % | 390 = 10.8 % |
+| of them the navigation-mesh task `0x820da77c` (not physics) | 357 | 302 |
+| of them the solver task `0x819b8e20` | 52 | 52 |
+| of them the Jacobian build `0x819aeae8` | 29 | 20 |
+| of them the narrow phase's tail | 4 | 1 |
+
+What it says. The units that are native since PHYS1 take **physics' share of the game threads' running time from 14.9 % to 7.3 %** (cloth
+2.6 times fewer samples, the narrow phase 1.7 times, the solver task 1.9 times, the Jacobian build 1.7 times). The time one executor runs
+alone under the task runner **in the frame's serial stretch (the solver task and the Jacobian build, the navigation-mesh task left
+aside) went from about 85 rounds to about 73 of the 3,700 (2.3 % to 2.0 %, 460 ms to 400 ms over the 20 s window)**: the solver task's
+share of it did not move (52 rounds in both: a difference of 7 rounds is about one standard deviation of a count of this size), the
+Jacobian build's went from 29 to 20 with no unit of the build native. The solver task's alone time is carried by the same guest
+functions in both arms (the innermost lifted function of those rounds: the contact solver `0x8177b2a0` 13 / 11 rounds, `0x817d9d80` 12 / 17,
+`0x8182dc20` 7 / 4, the deferred rows `0x81785c60` 3 / 5, `0x8176a780` 8 / 5; a native unit counts under its guest function): what is left of
+the stretch is the contact solver's own body, the deferred rows and the Jacobian build's callees (27), not the integration that is native.
+The PC 3050's frame rate and job trace of the same two arms are the pilot's.
+
+## 27. One level down in the contact solver and the Jacobian build: a probe and the samples (stream PHYS8)
+
+Build `ph8b` (the tip's units, `HL_MATH_PROBE_SOLVER=1`, the defaults native): `HL_PROBE_HOOK` lines (ids from 400, one block of 64 to a
+function, hashes of this build's own lift) on fourteen more functions: the loop heads (every back-edge target of the lifted text, and its
+first label) of `0x81775a00`, `0x817738e0`, `0x81779980`, `0x8176a780`, `0x8177fe40`, `0x81a012e0`, `0x81931760`, `0x81931300`, `0x81855ca0`,
+`0x81775280`, `0x81782ca8`, `0x817893a0`, `0x81785360`, `0x8177f720`. Market, executor 0, one run, the loops' calls entering / iterations:
+
+| function | calls | its loops (head: iterations) |
+|---|---:|---|
+| `0x81779980` contact set-up | 6,606 | the modifier loop `0x8177ade0` 5,682,971 (860 a call); the point copies `0x8177a188` 902,593 (137 a call); `0x8177a9dc .. 0x8177a9f4` about 810,000 each |
+| `0x817738e0` | 2,272 | `0x81773d74` 33,561 (15 a call), `0x81773e40` 74,391 |
+| `0x8176a780` | 2,272 | 36 heads; `0x8176b484`, `0x8176b540`, `0x8176b620` 97,324 each (43 a call), `0x8176b900` 366,274 (161 a call), `0x8176c448` 38,414 |
+| `0x8192f8a0` | 2,296 | `0x81930150` 30,246 (13 a call), `0x81930608`, `0x81930620` 66,077 |
+| `0x81973300` | 2,296 | `0x819745d0` 43,137 (19 a call), `0x81973ae4` 66,077, `0x8197432c` 51,255 |
+| `0x81a012e0` (a compressed shape's decode) | 91,666 | `0x81a013a0` 777,166 (8.5 a call) |
+| `0x81855ca0` | 6,407 | `0x81855d30` 500,863 (78 a call), `0x81855ddc` 227,181 |
+| `0x81782ca8` | 6,599 | `0x81782d34`, `0x8178307c` 811,846 (123 a call) |
+| `0x81775a00` (the solver frame set-up) | | **no hit in any of its five labels**: its time is straight-line code |
+
+Two things the numbers say and one they cannot. (1) A hit costs a call into the probe, a time-stamp read and three interlocked updates: about
+250 ticks an iteration of the modifier loop, whose translated body is about ten (its entries are tested against a mask, 860 of them a call,
+and a callback runs for the few that match). The loop's real share is then 5.7 M iterations of some 10 ticks, about 57 M ticks of the
+executor's 3 x 10^11 in a 100 s run: 0.02 %. The probe measures itself where the loop is short. (2) The last head of a chain absorbs
+everything up to the next hit anywhere (`0x81a012e0`'s 1,289 G ticks, `0x81782ca8`'s 546 G, `0x81855ca0`'s 18 G are chains' tails, not their
+loops). (3) What the probe cannot say is the time of a callee that has no label of its own that the loop reaches (`0x8177795c`, `0x81777bb0`,
+`0x8178e908` under `0x817738e0`'s loop `0x81773d74`, 366 M of that function's 558 M ticks): they are straight-line, long, floating point.
+
+The samples say it at the right scale. All three Market samples of this session pooled (builds `ph7f`, 92 samples under the Jacobian build, 159
+under the contact solver, 61 under the deferred rows): the Jacobian build's innermost guest function is `0x8176a780` 24 %, `0x81779980` 14 %,
+`0x80244b20` 10 % (a shape registry lookup under `0x8023fd40`), `0x81973300` 8 %, `0x817738e0` 5 %, the rest under 5 % each. The contact
+solver: its own body 49 %, the deferred rows `0x81785c60` 28 % (own) of 38 % (with callees), `0x81775a00` 7.5 %, `0x81a012e0` 4.4 %,
+`0x817893a0` 3.8 %. The whole solver root is 0.6 % of the game threads' running samples and the Jacobian build 0.2 % (the defaults, section
+26): the most any one leaf can give is a few hundredths of a percent of the executors' time. **No plain loop carries enough to write a hook-and-
+jump kernel for it**: the modifier loop of `0x81779980` (a scan of 16-byte entries for a mask hit, in the shape of `defscan`) would save an
+estimated 13,000 ticks a call of about 80,000, 0.02 % of an executor, and was not written; the other loops are floating-point bodies of
+hundreds of instructions (`0x8176a780` is 4,834 lifted lines, 416 floating-point operations: a unit of days with its check) or callee time.
+The probe's hook lines stay in `engine/host/hl_math.c` next to the others (remove them from a build whose frame time matters).
+
+## 28. Cheaper block checks: the clean operations (stream PHYS8; units `rows`, `rows7`, `defscan` re-checked)
+
+Section 21.6 asked for result-only tests and the inputs tested once. `hl::math::Block` (`hl/math/Vec.h`) now has them: `Block::chk(x, lanes)`
+tests a value that comes in (finite, and under FZ not subnormal: one `nonfin`, one `subn`), and the **clean operations** `addc`, `subc`, `mulc`
+(`sumc` is their test), `minc`, `maxc` take operands that are clean on the lanes tested, either by `chk` or because they are the results of a
+clean operation on those lanes, and test only the result. For clean operands each gives up on exactly the lanes its plain twin does: the NaN test
+goes (a clean operand is not a NaN, and without `carry_nan` a NaN result was given up anyway), so does the operand's subnormal test, and a
+product's test is "above the smallest normal, or an operand is an exact zero" (a clean operand is finite, so a zero operand gives an exact
+zero). FMIN and FMAX of clean operands have nothing left to test. The plain operations stay for the cloth kernels, which carry NaN lanes.
+
+`contact_rows_100` (the unit `rows`' form `0x100`, also `rows7`'s kernel) and `contact_rows_f0` are rewritten on them (the lane of every
+operand argued in the source's comments: every vector read is `chk`ed on the lanes used, at the point the plain kernel first tested it, the
+ones used only once a point is touched at the first touch, so the cases the kernels decline are the same). `deferred_scan` (`defscan`) tests its
+five constants once before the loop and each block's three loads once. The two compares that flush a subnormal under FZ (the compare of an
+impulse with zero, of a target with the velocity) keep their operand test; the velocity and the limit, results of clean operations, lose it.
+
+**Checks.** `native/tests/math_test.cpp`: the old kernels are kept in the test (namespace `refold`) and 60,000 rows records and 40,000 scans
+with a quarter to three quarters of their values NaN, infinite, subnormal, the smallest normal, the largest finite value, plus and minus zero,
+in both FZ modes, are given to both: **the new kernel takes exactly the cases the old one takes (18,713 of 60,000 rows records, 32,997 of
+40,000 scans), with bit-identical results**, and writes nothing when it gives up (`clean_ops_match_plain_ones`). In the game (build `ph8a`,
+`HL_MATH_CHECK=1`, every unit replayed, the four scenes, maps KokiriForest_Child, KakarikoVillage_Child, HyruleField_Child, Market_Child
+confirmed, no crash): zero mismatches. Compared, all executor threads summed (Kokiri / Kakariko / Hyrule / Market): `rows7` 159,166 / 458,706 /
+135,190 / 599,871; `rows` 11,205 / 174,768 / 779,130 / 1,082,782; `defscan` 806,581 / 1,252,440 / 132,316 / 432,692; `tailcopy` 38,241 /
+549,032 / 1,423,370 / 1,576,854 (declined by a value: `rows7` 316 / 607 / 3,238 / 1,143, `rows` 0 / 32 / 0 / 0).
+
+**Cost** (`HL_MATH_TIME=1`, Market, medians of the runs, ticks of the main PC's counter; ph7f two runs, ph8b three: one of the ph7f runs wrote
+no timing lines):
+
+| unit | before (`ph7f`) | now (`ph8b`) | now / before |
+|---|---:|---:|---:|
+| `rows` (a call) | 294 | 214 | 0.73 |
+| `rows7` | 574 | 395 | 0.69 |
+| `defscan` | 351 | 248 | 0.71 |
+| `tailcopy` | 36 | 37 | 1.0 (no block operation) |
+
+(The translation's costs, from the same lines in earlier sessions: `rows` 682, `rows7` 815, `defscan` 2,130: they are now 0.31, 0.48 and 0.12 of
+it.) Native by default as before. The cloth kernels (`Cloth.cpp`, `MotionStep.cpp`, `SubStep.cpp`) still use the plain operations: their lanes
+carry NaNs by design (cloth) or were not argued yet (motions); the same conversion is a self-contained task for each.
