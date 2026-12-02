@@ -117,8 +117,8 @@ extern "C" int hl_math_body_box(const hl_guest_host* host, const hl_math_body_ar
             in.vertex_count = sh->vertices.count;
             in.convex_radius = sh->radius;
             in.radius_scale = sh->radius_scale;
-        } else if (a->shape_kind == 4) {   // (0x81a011b0: the table entry at *(shape + 104) + 128 * int32 (shape + 120))
-            const uint64_t entry = u64(shape + 104) + (uint64_t)((int64_t)(int32_t)u32(shape + 120) << 7);
+        } else if (a->shape_kind == 4) {   // (0x81a011b0: the table entry at (shape + 104) + the 64-bit offset stored there + 128 * int32 (shape + 120))
+            const uint64_t entry = shape + 104 + u64(shape + 104) + (uint64_t)((int64_t)(int32_t)u32(shape + 120) << 7);
             std::memcpy(in.table_entry, at(entry), sizeof in.table_entry);
         } else if (a->shape_kind == 5) {   // (0x818556f0)
             std::memcpy(in.shape120, at(shape + 120), sizeof in.shape120);
