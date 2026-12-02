@@ -171,7 +171,7 @@ int main(int argc, char** argv) {
         std::vector<Rec> many;
         for (uint64_t i = 1; i <= sr::kMaxRecords + 200; i++) many.push_back(good(i));
         const sr::Batch big = sr::select_new(list_of(many), none, none);
-        CHECK("the session's cap: 1800 records, under 1 MB", big.count == sr::kMaxRecords && big.over_cap == 200 && big.list.size() < 1000000 && sr::kMaxRecords <= 2000);
+        CHECK("the session's cap: 1400 records, under 1 MB", big.count == sr::kMaxRecords && big.over_cap == 200 && big.list.size() < 1000000 && sr::kMaxRecords <= 2000);
         CHECK("nothing in the shipped list is new", sr::select_new(list_of({good(1)}), sr::list_hashes(list_of({good(1)})), none).count == 0);
         CHECK("no list, nothing", sr::select_new("", shipped, none).count == 0 && sr::select_new("garbage", shipped, none).count == 0);
     }
@@ -198,7 +198,7 @@ int main(int argc, char** argv) {
         sr::Meta m;
         m.version = "v0.4.0", m.release = true, m.driver = "NVIDIA 566.36", m.vendor_id = 0x10DE, m.state_stamp = 0x0123456789abcdefull, m.shader_stamp = 0xfedcba9876543210ull;
         const std::string p = sr::payload_json(m, b);
-        const std::string head = "{\"v\":1,\"version\":\"v0.4.0\",\"release\":true,\"state_stamp\":\"0123456789abcdef\",\"shader_stamp\":\"fedcba9876543210\","
+        const std::string head = "{\"v\":2,\"version\":\"v0.4.0\",\"release\":true,\"state_stamp\":\"0123456789abcdef\",\"shader_stamp\":\"fedcba9876543210\","
                                  "\"vendor_id\":4318,\"driver\":\"NVIDIA 566.36\",\"record_size\":696,\"count\":2,\"states\":\"";
         CHECK("the payload's fields, in order", p.compare(0, head.size(), head) == 0 && p.substr(p.size() - 2) == "\"}");
         CHECK("the records are the list as it is stored, base64", unbase64(p.substr(head.size(), p.size() - head.size() - 2)) == list_of({good(1), good(2)}));

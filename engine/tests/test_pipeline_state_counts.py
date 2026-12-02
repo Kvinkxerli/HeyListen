@@ -23,8 +23,11 @@ def main():
     args=parser.parse_args()
     text=(args.source/'gpu/vk/vk_draw.cpp').read_text(encoding='utf-8')
     targets=block(text,'bool targets_ok(')+'\n'+block(text,'bool formats_ok(')
-    actual='\n'.join((block(text,'constexpr char kStateMagic[8]')+';',block(text,'struct StateRec {')+';',
-                       block(text,'std::vector<StateRec> state_list_read(')))
+    macro=text[text.index('#define HK_STATE_CORE'):]
+    macro=macro[:macro.index('\n',macro.index('uint32_t blend_en'))]
+    actual='\n'.join((block(text,'constexpr char kStateMagic[8]')+';',block(text,'constexpr char kStateMagic2[8]')+';',macro,
+                       block(text,'struct StateRecV1 {')+';',block(text,'struct StateRecV2 {')+';',block(text,'struct StateRec {')+';',
+                       'constexpr size_t kStateCore = 388;',block(text,'std::vector<StateRec> state_list_read(')))
     fixture=r'''
 #define _CRT_SECURE_NO_WARNINGS 1
 #include <cstdio>
@@ -52,15 +55,17 @@ static bool is_depth_format(VkFormat f) { return f >= 124 && f <= 130; }
 '''+targets+'\n'+actual+r'''
 static void write(const std::filesystem::path& path,const std::vector<StateRec>& records,size_t tail=0) {
  std::ofstream out(path,std::ios::binary);
- const uint32_t size=sizeof(StateRec);
+ const uint32_t size=sizeof(StateRecV1);
  out.write(kStateMagic,8);out.write(reinterpret_cast<const char*>(&size),4);
- for(const auto& r:records)out.write(reinterpret_cast<const char*>(&r),sizeof r);
- if(tail){StateRec r{};out.write(reinterpret_cast<const char*>(&r),tail);}
+ for(const auto& r:records){StateRecV1 b{};std::memcpy(&b,&r,kStateCore);b.nanswers=r.nanswers;b.nquestions=r.nquestions;
+  std::memcpy(b.answers,r.answers,sizeof b.answers);std::memcpy(b.questions,r.questions,sizeof b.questions);
+  out.write(reinterpret_cast<const char*>(&b),sizeof b);}
+ if(tail){StateRecV1 r{};out.write(reinterpret_cast<const char*>(&r),tail);}
  if(!out)throw std::runtime_error("synthetic file write failed");
 }
 int main(int argc,char** argv) {
  if(argc!=2)return 2;
- static_assert(sizeof(StateRec)==528);
+ static_assert(sizeof(StateRecV1)==528);
  StateRec maximum{},zero{},bad_answers{},bad_questions{},huge{};
  maximum.code[0]=11;maximum.nanswers=24;maximum.nquestions=32;maximum.samples=1;maximum.n=8;maximum.nvattr=16;
  for(uint32_t i=0;i<24;i++)maximum.answers[i]=100+i;
@@ -95,8 +100,8 @@ int main(int argc,char** argv) {
   write(path,{bad_color,drawn,bad_depth});check(path,{drawn},"formats the device does not draw to");
   write(path,{maximum,bad_answers,zero,bad_questions,maximum,huge,zero});
   check(path,{maximum,zero,maximum,zero},"retain valid records around rejected records");
-  write(path,{maximum},sizeof(StateRec)-1);check(path,{maximum},"ignore truncated trailing record");
-  write(path,{},sizeof(StateRec)-1);check(path,{},"truncated record only");
+  write(path,{maximum},sizeof(StateRecV1)-1);check(path,{maximum},"ignore truncated trailing record");
+  write(path,{},sizeof(StateRecV1)-1);check(path,{},"truncated record only");
  }
  if(!failures)std::cout<<"PASS: actual reader bounds counts, retains valid records, ignores truncated tails; player and shipped names\n";
  return failures?1:0;

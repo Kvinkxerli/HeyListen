@@ -34,8 +34,8 @@ constexpr size_t kHeaderSize = 12;     // ("HKSTATE2", u32 record size)
 constexpr char kListMagic1[8] = {'H', 'K', 'S', 'T', 'A', 'T', 'E', '1'};
 constexpr char kListMagic[8] = {'H', 'K', 'S', 'T', 'A', 'T', 'E', '2'};
 constexpr char kSentMagic[8] = {'H', 'K', 'S', 'E', 'N', 'T', '1', 0};
-/// The records one session queues at most: 1800 of them are 0.95 MB, 1.27 MB as base64. More wait for the next session
-constexpr size_t kMaxRecords = 1800;
+/// The records one session queues at most: 1400 of them are 0.97 MB, 1.3 MB as base64. More wait for the next session
+constexpr size_t kMaxRecords = 1400;
 constexpr size_t kMaxSentFile = 4u << 20;   // (the memory of what was sent: read to here)
 constexpr int kFormat = 2;                  // ("v" in the payload)
 

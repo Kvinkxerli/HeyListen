@@ -3,7 +3,7 @@
 """The pipeline state telemetry (gpu/vk/state_report.h, perf_report.cpp states_queue, the sender in host/hos_crash_dialog.c), with no game and no GPU.
 
 - tests/test_state_report.cpp: which records are new (not in the shipped list, not sent before, once each, fit to send), what is
-  remembered, the cap (1800 records, under 1 MB), the gating (the performance statistics row, an address, HL_TELEMETRY_PIPELINES=0),
+  remembered, the cap (1400 records, under 1 MB), the gating (the performance statistics row, an address, HL_TELEMETRY_PIPELINES=0),
   and the payload's fields.
 - Every record the batch takes passes the rules tools/release/check_states.py holds a shipped list to: the same verdict on a few
   hundred mutated and random records, and the batch decoded from a payload is a list check_states.py takes.
@@ -143,7 +143,7 @@ def unit(cxx):
         player[5] = player[5][:384] + struct.pack("<I", 7) + player[5][388:]   # (a bad one)
         (tmp / "player.bin").write_bytes(as_list(player))
         (tmp / "shipped.bin").write_bytes(as_list([good(1), good(2)]))
-        code, out, err = run(exe, "payload", tmp / "player.bin", tmp / "shipped.bin", "-", 1800)
+        code, out, err = run(exe, "payload", tmp / "player.bin", tmp / "shipped.bin", "-", 1400)
         body = out.decode()
         p = json.loads(body)
         check(list(p) == KEYS, "the payload's fields are exactly %s" % ", ".join(KEYS))
@@ -152,7 +152,7 @@ def unit(cxx):
               [states[12 + i * SIZE:12 + (i + 1) * SIZE] for i in range(5)] == [good(3), good(4), good(5), good(7), good(8)],
               "the new records only, as they are stored, each once")
         check(check_states.check(states, []) == [], "the batch is a list check_states.py takes as it is")
-        check(p["v"] == 1 and p["version"] == "v0.4.0" and p["release"] is True and p["vendor_id"] == 0x10DE and p["driver"] == "NVIDIA 566.36" and
+        check(p["v"] == 2 and p["version"] == "v0.4.0" and p["release"] is True and p["vendor_id"] == 0x10DE and p["driver"] == "NVIDIA 566.36" and
               p["state_stamp"] == "0123456789abcdef" and p["shader_stamp"] == "fedcba9876543210", "the release, the stamps, the vendor id and the driver")
         # what was sent before is not sent again
         first = [states[12 + i * SIZE:12 + (i + 1) * SIZE] for i in range(2)]
@@ -162,7 +162,7 @@ def unit(cxx):
                 h = ((h ^ x) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
             return h
         (tmp / "sent.bin").write_bytes(b"HKSENT1\0" + b"".join(struct.pack("<Q", fnv(r)) for r in first))
-        code, out, err = run(exe, "payload", tmp / "player.bin", tmp / "shipped.bin", tmp / "sent.bin", 1800)
+        code, out, err = run(exe, "payload", tmp / "player.bin", tmp / "shipped.bin", tmp / "sent.bin", 1400)
         again = base64.b64decode(json.loads(out.decode())["states"])
         check([again[12 + i * SIZE:12 + (i + 1) * SIZE] for i in range((len(again) - 12) // SIZE)] == [good(5), good(7), good(8)], "records sent before are not in the next batch")
         code, out, err = run(exe, "payload", tmp / "player.bin", tmp / "shipped.bin", "-", 2)
