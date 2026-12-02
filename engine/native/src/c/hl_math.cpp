@@ -332,6 +332,19 @@ extern "C" int hl_math_contact_rows(void* frame, const void* rec, void* imp, con
     return ok;
 }
 
+extern "C" int hl_math_contact_rows_f0(void* frame, const void* rec, const void* obj, void* imp, uint32_t mask_sum, int fz,
+                                       uint32_t* last_w14, int* why) {
+    math::RowsWhy w = math::RowsWhy::none;
+    const bool ok = math::contact_rows_f0(static_cast<uint8_t*>(frame), static_cast<const uint8_t*>(rec),
+                                          static_cast<const uint8_t*>(obj), static_cast<float*>(imp), mask_sum, fz != 0, last_w14, &w);
+    if (why) *why = static_cast<int>(w);
+    return ok;
+}
+
+extern "C" int hl_math_deferred_scan(const float v0[4], float w, float thr, const void* items, uint64_t n, int fz, uint64_t* found) {
+    return math::deferred_scan(v0, w, thr, static_cast<const uint8_t*>(items), n, fz != 0, found);
+}
+
 extern "C" int hl_math_cell_lanes(const float pos[4], float cx, const hl_math_exact* ex, int32_t acc[4]) {
     const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
     bool exact = false;

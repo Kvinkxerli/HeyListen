@@ -1972,6 +1972,153 @@ void contact_rows() {
     CHECK(hl_math_contact_rows(frame, rec, imp, v9, 1, 1, &last, &why) == 0 && why == 3);
     CHECK(std::memcmp(copy, frame, sizeof frame) == 0 && imp[0] == 0.5f);
 }
+// the contact solver's inline rows of a first-form record, bit 7 path (physics-loops.md 21): the kernel against plain scalar code
+void contact_rows_f0() {
+    uint32_t seed = 4242;
+    auto rnd = [&](float lo, float hi) {
+        seed = seed * 1664525u + 1013904223u;
+        return lo + (hi - lo) * (float)(seed >> 8) / 16777216.0f;
+    };
+    int skipped = 0, updated = 0, two_bodies = 0;
+    for (int round = 0; round < 3000; round++) {
+        alignas(16) uint8_t frame[math::kRowsFrame] = {}, ref[math::kRowsFrame];
+        alignas(16) uint8_t rec[0x40 + 32 * 5 + 16] = {};
+        alignas(16) uint8_t obj[0xe0] = {};
+        float imp[5] = {}, imp_ref[5] = {};
+        auto F = [&](uint8_t* b, unsigned off) { return reinterpret_cast<float*>(b + off); };
+        const unsigned n = round % 6 > 4 ? 0 : 1 + round % 5;
+        const bool two = (round & 2) != 0;
+        uint16_t flags = (uint16_t)(0x80 | ((round & 4) ? 4 : 0) | (two ? 0x40 : 0));
+        std::memcpy(rec, &flags, 2);
+        rec[4] = (uint8_t)n;
+        rec[5] = (round & 8) ? 0x40 : 0;
+        for (int j = 0; j < 4; j++) F(rec, 0x10)[j] = rnd(-1, 1);
+        for (unsigned i = 0; i < n; i++) {
+            for (int j = 0; j < 8; j++) F(rec, 0x40 + 32 * i)[j] = rnd(-2, 2);
+            F(rec, 0x40 + 32 * i)[3] = rnd(0.1f, 3);
+            F(rec, 0x40 + 32 * i)[7] = rnd(-2, 2);
+            imp[i] = (round % 3 == 0 && i == 0) ? 0.0f : rnd(0, 2);
+        }
+        for (unsigned off : {0x3830u, 0x3860u, 0x3880u, 0x38a0u, 0x38c0u, 0x38e0u})
+            for (int j = 0; j < 4; j++) F(frame, off)[j] = rnd(-3, 3);
+        for (int j = 0; j < 2; j++) F(frame, 0xd0)[j] = rnd(-2, 0), F(frame, 0xe0)[j] = rnd(-4, -1);
+        F(frame, 0x3910)[0] = rnd(-1, 1), F(frame, 0x3910)[1] = rnd(-1, 1);
+        F(obj, 0)[0] = rnd(0.5f, 1.5f), F(obj, 0xd0)[0] = rnd(0.5f, 1.5f);
+        const uint32_t mask_sum = 0xfffffffeu;
+        std::memcpy(ref, frame, sizeof ref);
+        std::memcpy(imp_ref, imp, sizeof imp);
+        float V[4], W[4];
+        std::memcpy(V, frame + 0x3860, 16), std::memcpy(W, frame + 0x3880, 16);
+        const float* WB = F(frame, 0x38a0);
+        const float* VB = F(frame, 0x38c0);
+        const float* N = F(rec, 0x10);
+        const float* m0 = F(frame, 0x38e0);
+        const float* pr = F(frame, (flags & 4) ? 0xd0 : 0xe0);
+        float t3910[2] = {F(frame, 0x3910)[0], F(frame, 0x3910)[1]};
+        uint32_t w14 = 0;
+        for (unsigned i = 0; i < n; i++) {
+            const float* J = F(rec, 0x40 + 32 * i);
+            const float tg = J[7];
+            float s[4], vel, cmp;
+            if (!two) {
+                for (int j = 0; j < 4; j++) s[j] = N[j] * W[j] + V[j] * J[j];
+                vel = F(frame, 0x3830)[i & 3] + ((s[0] + s[1]) + s[2]);
+                cmp = tg;
+            } else {
+                for (int j = 0; j < 4; j++) s[j] = N[j] * (W[j] - WB[j]) + (V[j] - VB[j]) * J[j];
+                vel = F(frame, 0x3830)[i & 3] + ((s[0] + s[1]) + s[2]);
+                float s2[4];
+                for (int j = 0; j < 4; j++) s2[j] = WB[j] * N[j] + VB[j] * J[j];
+                const float dB = s2[2] + (s2[0] + s2[1]);
+                const float e = (tg - dB) * F(obj, 0xd0)[0];
+                const float g = e * F(obj, 0)[0];
+                cmp = e < g ? e : g;
+            }
+            w14 = vel >= cmp ? mask_sum : 0;
+            const float a = imp_ref[i];
+            if (w14 != 0 && a == 0.0f) { skipped++; continue; }
+            updated++;
+            two_bodies += two;
+            float dr[2];
+            for (int j = 0; j < 2; j++) {
+                const float e = (cmp - vel) * J[3], pa = pr[j] * a;
+                dr[j] = pa > e ? pa : e;
+            }
+            imp_ref[i] = a + dr[0];
+            t3910[0] = dr[0] + t3910[0], t3910[1] = dr[1] + t3910[1];
+            const float q[4] = {dr[0], dr[1], dr[0], dr[1]};
+            float mm[4];
+            for (int j = 0; j < 4; j++) mm[j] = m0[j] * q[j];
+            for (int j = 0; j < 4; j++) {
+                V[j] = V[j] + J[j] * mm[j];
+                W[j] = W[j] + N[j] * mm[3];
+            }
+        }
+        const uint32_t zero = 0, b5 = rec[5] & 0x40u;
+        std::memcpy(ref + 0x37f0, &zero, 4), std::memcpy(ref + 0x37e8, &zero, 4), std::memcpy(ref + 0x37ec, &zero, 4);
+        std::memcpy(ref + 0x37f4, &b5, 4), std::memcpy(ref + 0x37f8, pr, 8);
+        std::memcpy(ref + 0x3860, V, 16), std::memcpy(ref + 0x3880, W, 16), std::memcpy(ref + 0x3910, t3910, 8);
+        uint32_t last = 0;
+        int why = 0;
+        CHECK(hl_math_contact_rows_f0(frame, rec, obj, imp, mask_sum, round & 1, &last, &why) == 1);
+        for (unsigned i = 0; i < n; i++) CHECK(bits(imp[i]) == bits(imp_ref[i]));
+        CHECK(std::memcmp(frame, ref, sizeof frame) == 0);
+        if (n) CHECK(last == w14);
+    }
+    CHECK(skipped > 50 && updated > 1000 && two_bodies > 300);
+    // a form with a friction kind, a NaN: it gives up having written nothing
+    alignas(16) uint8_t frame[math::kRowsFrame] = {}, copy[math::kRowsFrame];
+    alignas(16) uint8_t rec[0x40 + 32] = {}, obj[0xe0] = {};
+    float imp[1] = {0.5f};
+    uint16_t flags = 0x90;
+    std::memcpy(rec, &flags, 2);
+    rec[4] = 1;
+    uint32_t last = 0;
+    int why = 0;
+    CHECK(hl_math_contact_rows_f0(frame, rec, obj, imp, 1, 0, &last, &why) == 0 && why == 1);
+    flags = 0x80;
+    std::memcpy(rec, &flags, 2);
+    const float nan = f32(0x7fc00000u);
+    std::memcpy(frame + 0x3860, &nan, 4);
+    std::memcpy(copy, frame, sizeof frame);
+    CHECK(hl_math_contact_rows_f0(frame, rec, obj, imp, 1, 0, &last, &why) == 0 && why == 3);
+    CHECK(std::memcmp(copy, frame, sizeof frame) == 0 && imp[0] == 0.5f);
+}
+// the deferred rows' search loop (physics-loops.md 22): the kernel against a plain scan
+void deferred_scan() {
+    uint32_t seed = 99;
+    auto rnd = [&](float lo, float hi) {
+        seed = seed * 1664525u + 1013904223u;
+        return lo + (hi - lo) * (float)(seed >> 8) / 16777216.0f;
+    };
+    int hits = 0, nones = 0;
+    for (int round = 0; round < 3000; round++) {
+        const uint64_t n = 1 + (uint64_t)(round % 11);
+        float pts[11 * 3];
+        for (auto& f : pts) f = rnd(-4, 4);
+        const float v0[4] = {rnd(-1, 1), rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)};
+        const float w = rnd(-1, 1), thr = (round % 5 == 0) ? -100.0f : rnd(-3, 1);
+        uint64_t ref = n;
+        for (uint64_t j = 0; j < n; j++) {
+            const float d = (v0[0] * pts[3 * j] + v0[1] * pts[3 * j + 1]) + (v0[2] * pts[3 * j + 2] + w);
+            if (thr > d) { ref = j; break; }
+        }
+        uint64_t got = 12345;
+        CHECK(hl_math_deferred_scan(v0, w, thr, pts, n, round & 1, &got) == 1);
+        CHECK(got == ref);
+        hits += ref < n, nones += ref == n;
+    }
+    CHECK(hits > 500 && nones > 300);
+    // a NaN in a point the guest tests gives up; one past the first hit does not matter
+    float pts[8 * 3] = {};
+    for (auto& f : pts) f = 1.0f;
+    const float v0[4] = {1, 1, 1, 1};
+    uint64_t got = 0;
+    pts[3 * 5] = f32(0x7fc00000u);
+    CHECK(hl_math_deferred_scan(v0, 0.0f, 0.0f, pts, 8, 0, &got) == 0);
+    pts[3 * 1 + 1] = -9.0f;   // (a point that hits before the NaN one)
+    CHECK(hl_math_deferred_scan(v0, 0.0f, 0.0f, pts, 8, 0, &got) == 1 && got == 1);
+}
 }   // namespace
 
 int main() {
@@ -2006,6 +2153,8 @@ int main() {
     motion_fast_matches_the_step();
     sub_step_matches_the_registers();
     contact_rows();
+    contact_rows_f0();
+    deferred_scan();
     std::puts("math: ok");
     return 0;
 }

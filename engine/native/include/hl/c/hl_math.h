@@ -123,6 +123,16 @@ int hl_math_sub_step_fast(void *a, void *b, const void *data, int fz);
 int hl_math_contact_rows(void *frame, const void *rec, void *imp, const float v9[2], uint32_t mask_sum, int fz,
                          uint32_t *last_w14, int *why);
 
+/* the same function's inline rows of a record of the first form (no friction kind) of its bit 7 path (Solver.h contact_rows_f0;
+   physics-loops.md 21): obj = the object the guest holds in x0 (its floats at +0 and +0xd0 scale the two-body target). Same
+   returns. */
+int hl_math_contact_rows_f0(void *frame, const void *rec, const void *obj, void *imp, uint32_t mask_sum, int fz,
+                            uint32_t *last_w14, int *why);
+
+/* 0x81785c60's search loop (Solver.h deferred_scan; physics-loops.md 22): the first of n 12-byte points (from items) with thr > d;
+   returns 1 with *found (n when none), 0 when a value was outside the rules. Writes nothing. */
+int hl_math_deferred_scan(const float v0[4], float w, float thr, const void *items, uint64_t n, int fz, uint64_t *found);
+
 /* 0x817472e0, the support point of a small vertex set: set = the vertex array's header (relative offset, count), dir = the
    direction (4 floats), t = the guest's constants (read by the OS layer), out = 16 bytes: the vertex and its index word.
    Returns 0, writing nothing, when the inputs are not ones it is exact on. */

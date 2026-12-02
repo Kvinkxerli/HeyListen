@@ -507,6 +507,8 @@ def lift_places(body, addr, kind, args):
         for token in args[0].split():
             label, _, to = token.partition(">")
             anchor = "L_%s:; A64_POLL(c);\n" % label
+            if body.count(anchor) == 0:   # (a label only a forward branch reaches carries no poll)
+                anchor = "L_%s:;\n" % label
             if body.count(anchor) != 1 or (to and body.count("\nL_%s:" % to) != 1):
                 return None
             places.append(body.index(anchor) + len(anchor))

@@ -184,7 +184,7 @@ static int relxf_inputs(const Ctx *c, Span *s) {
 }
 
 extern volatile int hl_gate_on_81c7bd00, hl_gate_on_81b38800, hl_gate_on_81c7f880, hl_gate_on_80ba6d80, hl_gate_on_81746440, hl_gate_on_800a8400, hl_gate_on_817d9d80, hl_gate_on_8182dc20, hl_gate_on_817036a0, hl_gate_on_817472e0, hl_gate_on_81b5a3c0, hl_gate_on_81b8c000, hl_gate_on_8182d2c0;
-enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, STRETCH, BONEDEFORM, COLLIDE, SUBINT, SOLVER, SOLSKIP, ROWS, UNITS };
+enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BENDLINK, RANGE, STRETCH, BONEDEFORM, COLLIDE, SUBINT, SOLVER, SOLSKIP, ROWS, ROWS7, TAILCOPY, TAILSCAN, DEFSCAN, UNITS };
 /* validated: HL_MATH_CHECK=1 over full runs of kokiri-idle, castle-move and hyrule-walk (PC 3050, 2026-11-13) compared
    0.95 M (u2), 27 M (affine), 2.0 M (u1), 1.9 M (sphere) calls with no mismatch (physics-loops.md section 8); u3 over
    the three scenes on the main PC (2026-11-14): 1.01 M calls compared, no mismatch; sil (the whole function, replayed)
@@ -237,6 +237,14 @@ static Unit units[UNITS] = {
     [SOLSKIP] = {.name = "solskip", .guest = 0x8177b2a0ULL, .validated = 0},
     /* (the same function's normal rows of a record of the second form, from a hook inside the translation: rows_hook) */
     [ROWS] = {.name = "rows", .guest = 0x8177b2a0ULL, .validated = 1},
+    /* (the same function's inline rows of a first-form record of its bit 7 path, from a hook inside the translation: rows7_hook) */
+    [ROWS7] = {.name = "rows7", .guest = 0x8177b2a0ULL, .validated = 1},
+    /* (the same function's copy of a record's impulses into its contact point, from a hook inside the translation: tailcopy_hook) */
+    [TAILCOPY] = {.name = "tailcopy", .guest = 0x8177b2a0ULL, .validated = 1},
+    /* (the same function's fire-modifier loops, the entries that cannot match stepped over from a hook: tailscan) */
+    [TAILSCAN] = {.name = "tailscan", .guest = 0x8177b2a0ULL, .validated = 0},
+    /* (the deferred rows' search loop, from a hook inside the translation of 0x81785c60: dl_hook) */
+    [DEFSCAN] = {.name = "defscan", .guest = 0x81785c60ULL, .validated = 0},
 };
 
 /* ---- switches ---- */
@@ -258,6 +266,9 @@ static void col_time_report(void);
 static void sv_time_report(void);
 static void ct_report(void);
 static void rw_report(void);
+static void dl_report(void);
+static void tc_report(void);
+static void live_log(void);
 static void time_report(void) {
     col_time_report();
     sv_time_report();
@@ -367,6 +378,8 @@ static void report(int force) {
     static volatile LONG64 last;
     const int64_t now = hos_now_ns(), was = last;
     if (!force && (now - was < 10000000000LL || InterlockedCompareExchange64(&last, now, was) != was)) return;
+    dl_report();
+    tc_report();
     for (int i = 0; i < UNITS; i++) {
         const Unit *u = &units[i];
         if (!u->calls) continue;
@@ -1999,6 +2012,400 @@ static void rows_arrive(Ctx *c) {
     }
 }
 
+/* ---- defscan: the deferred rows' search loop (0x81787ea0 .. 0x81787ee0) of 0x81785c60 (physics-loops.md 22) ----
+   For one entry of the deferred list the guest tests a run of 12-byte points (three floats each, from x10 -8; x9 the index, x8
+   the count) against a plane: d = (v0.x x + v0.y y) + (v0.z z + v1.s0), and stops at the first point with v2.s0 > d (a compare
+   that is false for a NaN). It writes nothing: its results are x9 (the index reached), x10 (the pointer), w11 (1 while the index
+   is below the count, 0 at the end), w12 (the last compare's mask word), and the flags. A lift hook at the loop head
+   ("81787ea0>81787ee4", id 136) runs the whole search in four-point blocks (hl::math::deferred_scan, the Guard's rules), sets
+   x9 .. x12 as the guest would leave them and takes the jump to the label 0x81787ee4 (id 160, the loop's exit). Declined
+   (the translation runs the loop, the hook stays out of it until the exit): flags other than FZ in FPCR, w11 not 1, an
+   index at or past the count, a value outside the rules. The check replays: the hook keeps the plan, the translation runs the
+   loop, the hit of 0x81787ee4 compares x0 .. x30. */
+static volatile LONG64 dl_time[2][2], dl_hist[4];   /* [answered, declined by value, declined by state, compared] */
+static _Thread_local int dl_off;
+static _Thread_local uint64_t dl_t0;
+typedef struct { int valid; uint64_t regs[32]; } DlPlan;
+static _Thread_local DlPlan dl_pending;
+static void dl_report(void) {
+    if (!dl_hist[0] && !dl_hist[3] && !dl_time[1][0]) return;
+    hos_log("hl math: defscan: answered %lld, declined by a value %lld, declined by state %lld, compared %lld, mismatches %lld",
+            (long long)dl_hist[0], (long long)dl_hist[1], (long long)dl_hist[2], (long long)dl_hist[3], (long long)units[DEFSCAN].mismatches);
+    for (int k = 0; k < 2; k++)
+        if (dl_time[k][0])
+            hos_log("hl math time: defscan %s: %lld calls, %.0f ticks a call", k ? "translated" : "native", (long long)dl_time[k][0],
+                    (double)dl_time[k][1] / dl_time[k][0]);
+}
+static int dl_hook(Ctx *c) {
+    Unit *u = &units[DEFSCAN];
+    if (started != 1) start();
+    if (!u->native_on && !u->check_on && !time_on) return 0;
+    if (log_on) live_log();
+    if (dl_off) return 0;
+    if (!u->native_on && !u->check_on) {   /* (HL_MATH_TIME, the unit off: the translation timed from the loop's first hit to its exit) */
+        if (!dl_t0) dl_t0 = __builtin_ia32_rdtsc();
+        return 0;
+    }
+    DlPlan *p = &dl_pending;
+    if (p->valid) return 0;   /* (the check: the loop's later hits) */
+    const uint64_t i0 = c->x[9], cnt = c->x[8], p0 = c->x[10];
+    if ((c->fpcr & ~FPCR_FZ) || (uint32_t)c->x[11] != 1 || i0 >= cnt || cnt > (1u << 24)) {
+        InterlockedIncrement64(&dl_hist[2]);
+        dl_off = 1;
+        return 0;
+    }
+    const uint64_t t0 = time_on ? __builtin_ia32_rdtsc() : 0;
+    float v0[4], v1[4], v2[4];
+    memcpy(v0, c->vreg[0], 16);
+    memcpy(v1, c->vreg[1], 16);
+    memcpy(v2, c->vreg[2], 16);
+    uint64_t found = 0;
+    if (!hl_math_deferred_scan(v0, v1[0], v2[0], GP(p0 - 8), cnt - i0, (c->fpcr & FPCR_FZ) != 0, &found)) {
+        InterlockedIncrement64(&dl_hist[1]);
+        dl_off = 1;
+        return 0;
+    }
+    uint64_t *x = u->check_on ? p->regs : c->x;
+    if (u->check_on) memcpy(p->regs, c->x, sizeof p->regs);
+    x[9] = i0 + found;
+    x[10] = p0 + 12 * found;
+    x[11] = found < cnt - i0 ? 1 : 0;
+    x[12] = found < cnt - i0 ? 0xffffffffULL : 0;
+    if (u->check_on) {
+        p->valid = 1;
+        return 0;
+    }
+    InterlockedIncrement64(&dl_hist[0]);
+    if (time_on) {
+        InterlockedIncrement64(&dl_time[0][0]);
+        InterlockedAdd64(&dl_time[0][1], (LONG64)(__builtin_ia32_rdtsc() - t0));
+    }
+    return 1;
+}
+static void dl_arrive(Ctx *c) {   /* the hit of 0x81787ee4 */
+    Unit *u = &units[DEFSCAN];
+    dl_off = 0;
+    if (dl_t0) {
+        InterlockedIncrement64(&dl_time[1][0]);
+        InterlockedAdd64(&dl_time[1][1], (LONG64)(__builtin_ia32_rdtsc() - dl_t0));
+        dl_t0 = 0;
+    }
+    DlPlan *p = &dl_pending;
+    if (!p->valid) return;
+    p->valid = 0;
+    InterlockedIncrement64(&dl_hist[3]);
+    InterlockedIncrement64(&u->compared);
+    int reg = -1;
+    for (int k = 0; k < 32 && reg < 0; k++)
+        if (c->x[k] != p->regs[k]) reg = k;
+    if (reg >= 0) {
+        InterlockedIncrement64(&u->mismatches);
+        static volatile LONG logged;
+        if (InterlockedIncrement(&logged) <= LOG_FIRST)
+            hos_log("hl math: defscan MISMATCH: register %d (%#llx / plan %#llx), x9 %#llx / %#llx, x10 %#llx / %#llx", reg,
+                    (unsigned long long)c->x[reg], (unsigned long long)p->regs[reg], (unsigned long long)c->x[9], (unsigned long long)p->regs[9],
+                    (unsigned long long)c->x[10], (unsigned long long)p->regs[10]);
+    }
+}
+
+/* ---- tailcopy and tailscan: two plain pieces of the contact solver's per-record tail (physics-loops.md 23) ----
+   tailcopy: after a record's contact-point output the guest copies the record's impulses (byte +4 floats, from x22) into the
+   contact point (x8 +0x40), by a four-wide move, an unrolled loop of eight and a loop of one. A lift hook at the label 0x8177e39c
+   ("8177e39c>8177e480", id 116) does the copy at once (memcpy, bit for bit: the guest moves words), sets the registers the guest
+   holds at the label 0x8177e480 (id 117) and takes the jump. Declined: flag bit 0 of w11 (the guest skips the copy), no points,
+   source and destination overlapping. The check replays: the hook keeps the plan (registers, the bytes the destination must
+   hold), the translation runs, the hit of the label 0x8177e480 compares the registers x0 .. x30 and the destination's bytes.
+   tailscan: the two "fire modifier" loops (0x8177e6ac with the list at x23 +0xbb8 / +0xbc8, 0x8177e4ec with +0xcc8 / +0xcd8)
+   walk 16-byte entries (a mask at the entry's +0 as x26 -8, an object at +8 as x26) and call the object's vtable only for an
+   entry whose mask has a bit of the record's mask (at x24 +x28) set. The lift hook at the loop-back label (ids 106, 103) looks
+   ahead for the next such entry and sets x25 and x26 (the guest then adds one entry and tests it) so that the translation does
+   not step through the entries that cannot match; with none left it leaves x25 and x26 where the guest's exit has them. A pure
+   integer test of memory nothing writes between the hook and the guest's own test, so no replay could see more than the two
+   end states: the unit is by construction, not replayed, and stays off until a run shows it cheaper. */
+static volatile LONG64 tc_time[2][2];
+static volatile LONG64 ts_entries, ts_skipped, ts_calls;
+typedef struct {
+    int valid;
+    uint64_t rec, dst, regs[32];
+    uint32_t n;
+    uint8_t bytes[1024];
+} TcPlan;
+static _Thread_local TcPlan tc_pending;
+static _Thread_local uint64_t tc_t0;
+static void tc_report(void) {
+    for (int k = 0; k < 2; k++)
+        if (tc_time[k][0])
+            hos_log("hl math time: tailcopy %s: %lld calls, %.0f ticks a call", k ? "translated" : "native", (long long)tc_time[k][0],
+                    (double)tc_time[k][1] / tc_time[k][0]);
+    if (units[TAILCOPY].compared || units[TAILCOPY].answered)
+        hos_log("hl math: tailcopy: answered %lld compared %lld mismatches %lld", (long long)units[TAILCOPY].answered,
+                (long long)units[TAILCOPY].compared, (long long)units[TAILCOPY].mismatches);
+    if (ts_calls) hos_log("hl math: tailscan: %lld hooks, %lld entries looked at, %lld skipped", (long long)ts_calls, (long long)ts_entries, (long long)ts_skipped);
+}
+/* the registers the copy leaves (x9 the loops' counter, x10 / x11 the destination / source pointers or the unrolled loop's index,
+   x12 / x13 the unrolled loop's pointers) */
+static void tc_regs(uint64_t *x, uint32_t n) {
+    const uint64_t dst = x[8] + 0x40, src = x[22];
+    x[9] = n;
+    if (n == 4) return;
+    x[9] = 0;
+    const uint64_t b = n & 0xf8u, r = n & 7u;
+    if (n >= 8) {
+        x[12] = x[8] + 0x5c + 4 * b;
+        x[13] = src + 0x10 + 4 * b;
+    }
+    if (n >= 8 && r == 0) {
+        x[10] = b;
+        x[11] = (uint64_t)(-(int64_t)b);
+    } else {
+        x[10] = dst + 4ULL * n;
+        x[11] = src + 4ULL * n;
+    }
+}
+static int tailcopy_hook(Ctx *c) {
+    Unit *u = &units[TAILCOPY];
+    if (started != 1) start();
+    if (!u->native_on && !u->check_on && !time_on) return 0;
+    if (log_on) live_log();
+    const uint64_t rec = c->x[24];
+    const uint32_t n = *(const uint8_t *)GP(rec + 4);
+    if ((c->x[11] & 1) || n == 0) return 0;
+    const uint64_t dst = c->x[8] + 0x40, src = c->x[22];
+    if (dst < src + 4ULL * n && src < dst + 4ULL * n) return 0;   /* (overlapping: the guest's order matters) */
+    TcPlan *p = &tc_pending;
+    if (p->valid) {   /* (a plan the translation never closed) */
+        InterlockedIncrement64(&u->mismatches);
+        p->valid = 0;
+    }
+    if (!u->native_on && !u->check_on) {   /* (HL_MATH_TIME with the unit off: time the translation from here to the label) */
+        tc_t0 = __builtin_ia32_rdtsc();
+        return 0;
+    }
+    if (u->check_on) {
+        p->rec = rec;
+        p->n = n;
+        p->dst = dst;
+        memcpy(p->regs, c->x, sizeof p->regs);
+        tc_regs(p->regs, n);
+        memcpy(p->bytes, GP(src), 4ULL * n);
+        p->valid = 1;
+        return 0;
+    }
+    const uint64_t t0 = time_on ? __builtin_ia32_rdtsc() : 0;
+    memcpy(GP(dst), GP(src), 4ULL * n);
+    rw_span(GP(dst), 4ULL * n);
+    tc_regs(c->x, n);
+    if (time_on) {
+        InterlockedIncrement64(&tc_time[0][0]);
+        InterlockedAdd64(&tc_time[0][1], (LONG64)(__builtin_ia32_rdtsc() - t0));
+        InterlockedIncrement64(&u->answered);
+    }
+    return 1;
+}
+static void tailcopy_arrive(Ctx *c) {   /* the hit of 0x8177e480 */
+    Unit *u = &units[TAILCOPY];
+    if (tc_t0) {
+        InterlockedIncrement64(&tc_time[1][0]);
+        InterlockedAdd64(&tc_time[1][1], (LONG64)(__builtin_ia32_rdtsc() - tc_t0));
+        tc_t0 = 0;
+    }
+    TcPlan *p = &tc_pending;
+    if (!p->valid || c->x[24] != p->rec) return;
+    p->valid = 0;
+    InterlockedIncrement64(&u->compared);
+    int bad = 0, reg = -1;
+    for (int k = 0; k < 32 && reg < 0; k++)
+        if (c->x[k] != p->regs[k]) reg = k;
+    if (reg >= 0) bad = 1;
+    if (memcmp(GP(p->dst), p->bytes, 4ULL * p->n) != 0) bad = 1;
+    if (bad) {
+        InterlockedIncrement64(&u->mismatches);
+        static volatile LONG logged;
+        if (InterlockedIncrement(&logged) <= LOG_FIRST)
+            hos_log("hl math: tailcopy MISMATCH: %u floats, register %d (%#llx / plan %#llx)", p->n, reg,
+                    reg >= 0 ? (unsigned long long)c->x[reg] : 0ULL, reg >= 0 ? (unsigned long long)p->regs[reg] : 0ULL);
+    }
+}
+/* the loop-back label of a fire-modifier loop: look ahead (count at x23 +cnt_off, entries from x23 +cnt_off +0x10) */
+static void tailscan(Ctx *c, unsigned cnt_off) {
+    Unit *u = &units[TAILSCAN];
+    if (!u->native_on) return;
+    const uint64_t rmask = G64(c->x[24] + c->x[28]);
+    const int64_t cnt = (int32_t)G32(c->x[23] + cnt_off);
+    int64_t j = (int64_t)c->x[25] + 1;
+    uint64_t p = c->x[26] + 16;
+    const int64_t j0 = j;
+    while (j < cnt && !(G64(p - 8) & rmask)) {
+        j++;
+        p += 16;
+    }
+    if (j == j0) return;
+    c->x[25] = (uint64_t)(j - 1);
+    c->x[26] = p - 16;
+    if (log_on || time_on) {
+        InterlockedIncrement64(&ts_calls);
+        InterlockedAdd64(&ts_entries, cnt - j0);
+        InterlockedAdd64(&ts_skipped, j - j0);
+    }
+}
+
+/* ---- rows7: the contact solver's inline rows of a first-form record of its bit 7 path (physics-loops.md 21) ----
+   A lift hook at the label 0x8177db2c ("8177db2c>8177dd64": hl_math_probe_jump, id 114) sees every bit 7 record of the first form
+   (flags bits 8 and 9 clear) just before the guest sets up its rows. For one without a friction kind (flags bits 4 and 5 clear) the
+   native rows (hl::math::contact_rows_f0: one body moving, or against a second still body) are run on the frame, the registers the
+   guest holds where its loop ends are set (x8 the flags, x9 byte +5, x10 the point count, and for a record with points x11 the
+   point pointer past the last, x12 the impulse pointer past the last, x13 zero, x14 the last compare's mask word) and the hook
+   takes the jump to the label 0x8177dd64 (id 115). Everything else, or a value outside the rules, runs translated.
+   The check replays as for rows: the hook runs the kernel on copies, the translation runs, the hit of the label 0x8177dd64
+   compares the frame (0x3920 bytes), the impulses and x0 .. x30. */
+static volatile LONG64 r7_hist[RW_COUNT];
+static volatile LONG64 r7_time[2][2];
+static volatile LONG r7_logged;
+static void r7_report(void) {
+    if (!r7_hist[RW_HITS]) return;
+    char line[600];
+    int n = 0;
+    for (int h = 0; h < RW_COUNT; h++) n += snprintf(line + n, sizeof line - n, " %s %lld", rw_name[h], (long long)r7_hist[h]);
+    hos_log("hl math: rows7:%s", line);
+    for (int k = 0; k < 2; k++)
+        if (r7_time[k][0])
+            hos_log("hl math time: rows7 %s: %lld calls, %.0f ticks a call", k ? "translated" : "native", (long long)r7_time[k][0],
+                    (double)r7_time[k][1] / r7_time[k][0]);
+}
+static void live_report(void) {
+    r7_report();
+    dl_report();
+    tc_report();
+}
+/* (the hooks' counters under HL_MATH_LOG, HL_MATH_TIME or the check: every 10 s and at exit) */
+static void live_log(void) {
+    static volatile LONG once;
+    if (!InterlockedExchange(&once, 1)) atexit(live_report);
+    static volatile LONG64 last;
+    const int64_t now = hos_now_ns(), was = last;
+    if (now - was >= 10000000000LL && InterlockedCompareExchange64(&last, now, was) == was) live_report();
+}
+static _Thread_local RwPlan r7_pending;
+static _Thread_local uint64_t r7_t0;
+
+static void r7_regs(uint64_t *x, uint64_t rec, uint64_t x22, uint32_t flags, uint32_t n, uint32_t w14) {
+    x[8] = flags;
+    x[9] = *(const uint8_t *)GP(rec + 5);
+    x[10] = n;
+    if (n) {
+        x[11] = rec + 0x40 + 32ULL * n;
+        x[12] = x22 + 4ULL * n;
+        x[13] = 0;
+        x[14] = w14;
+    }
+}
+static int r7_run(Ctx *c, uint8_t *frame, float *imp, uint32_t *w14, int *why) {
+    uint32_t m = 0;
+    for (int k = 0; k < 4; k++) m += G32(RW_MASKS + 4 * k);
+    return hl_math_contact_rows_f0(frame, GP(c->x[24]), GP(c->x[0]), imp, m, (c->fpcr & FPCR_FZ) != 0, w14, why);
+}
+static int rows7_hook(Ctx *c) {
+    Unit *u = &units[ROWS7];
+    if (started != 1) start();
+    if (!u->native_on && !u->check_on && !time_on) return 0;
+    const uint64_t rec = c->x[24], sp = c->x[31];
+    const uint32_t flags = *(const uint16_t *)GP(rec);
+    if ((flags & 0x330) != 0) return 0;   /* (another form, a friction kind: the translation's, uncounted) */
+    const int counting = log_on || time_on;
+    if (counting) InterlockedIncrement64(&r7_hist[RW_HITS]);
+    if (log_on) live_log();
+    RwPlan *p = &r7_pending;
+    if (p->valid) {   /* (a plan the translation never closed) */
+        InterlockedIncrement64(&r7_hist[RW_UNRESOLVED]);
+        InterlockedIncrement64(&u->mismatches);
+        p->valid = 0;
+    }
+    const uint32_t n = *(const uint8_t *)GP(rec + 4);
+    if (c->fpcr & ~FPCR_FZ) { if (counting) InterlockedIncrement64(&r7_hist[RW_FPCR]); return 0; }
+    if (c->x[20] != sp + 0x3830) { if (counting) InterlockedIncrement64(&r7_hist[RW_FRAME]); return 0; }
+    if (n > 32) { if (counting) InterlockedIncrement64(&r7_hist[RW_POINTS]); return 0; }
+    uint32_t w14 = 0;
+    int why = 0;
+    if (!u->native_on && !u->check_on) {   /* (HL_MATH_TIME with the unit off: time the translation from here to the label) */
+        r7_t0 = __builtin_ia32_rdtsc();
+        return 0;
+    }
+    if (u->check_on) {
+        memcpy(p->frame, GP(sp), RW_KFRAME);
+        memcpy(p->imp, GP(c->x[22]), 4 * n);
+        if (!r7_run(c, p->frame, p->imp, &w14, &why)) {
+            InterlockedIncrement64(&r7_hist[why == 1 ? RW_FORM : why == 2 ? RW_POINTS : RW_VALUES]);
+            return 0;
+        }
+        p->valid = 1;
+        p->rec = rec;
+        p->sp = sp;
+        p->x22 = c->x[22];
+        p->n = n;
+        memcpy(p->regs, c->x, sizeof p->regs);
+        r7_regs(p->regs, rec, c->x[22], flags, n, w14);
+        p->fpsr = c->fpsr;
+        return 0;
+    }
+    const uint64_t t0 = time_on ? __builtin_ia32_rdtsc() : 0;
+    if (!r7_run(c, (uint8_t *)GP(sp), (float *)GP(c->x[22]), &w14, &why)) {
+        if (counting) InterlockedIncrement64(&r7_hist[why == 1 ? RW_FORM : why == 2 ? RW_POINTS : RW_VALUES]);
+        return 0;
+    }
+    if (n) rw_span(GP(c->x[22]), 4 * n);
+    r7_regs(c->x, rec, c->x[22], flags, n, w14);
+    if (counting) {
+        InterlockedIncrement64(&r7_hist[RW_ANSWERED]);
+        InterlockedIncrement64(&u->answered);
+    }
+    if (time_on) {
+        InterlockedIncrement64(&r7_time[0][0]);
+        InterlockedAdd64(&r7_time[0][1], (LONG64)(__builtin_ia32_rdtsc() - t0));
+    }
+    return 1;
+}
+static void rows7_arrive(Ctx *c) {
+    Unit *u = &units[ROWS7];
+    if (r7_t0) {
+        const uint64_t t = __builtin_ia32_rdtsc() - r7_t0;
+        r7_t0 = 0;
+        InterlockedIncrement64(&r7_time[1][0]);
+        InterlockedAdd64(&r7_time[1][1], (LONG64)t);
+    }
+    RwPlan *p = &r7_pending;
+    if (!p->valid || c->x[24] != p->rec) return;
+    p->valid = 0;
+    InterlockedIncrement64(&u->compared);
+    InterlockedIncrement64(&r7_hist[RW_COMPARED]);
+    const uint64_t sp = c->x[31];
+    int bad = sp != p->sp;
+    if (c->fpsr != p->fpsr) {
+        InterlockedIncrement64(&r7_hist[RW_REGS_DIFFER]);
+        if (p->fpsr & ~c->fpsr) bad = 1;
+    }
+    int reg = -1, off = -1;
+    for (int k = 0; k < 32 && reg < 0; k++)
+        if (c->x[k] != p->regs[k]) reg = k;
+    if (reg >= 0) bad = 1;
+    const uint8_t *now = (const uint8_t *)GP(sp);
+    for (int i = 0; i < RW_KFRAME && off < 0; i++)
+        if (now[i] != p->frame[i]) off = i;
+    if (off >= 0) bad = 1;
+    int impbad = -1;
+    for (uint32_t i = 0; i < p->n && impbad < 0; i++)
+        if (memcmp((const uint8_t *)GP(p->x22) + 4 * i, &p->imp[i], 4) != 0) impbad = (int)i;
+    if (impbad >= 0) bad = 1;
+    if (bad) {
+        InterlockedIncrement64(&r7_hist[RW_MISMATCH]);
+        InterlockedIncrement64(&u->mismatches);
+        if (InterlockedIncrement(&r7_logged) <= LOG_FIRST)
+            hos_log("hl math: rows7 MISMATCH: %u points, register %d (%#llx / plan %#llx), frame byte %#x, impulse %d, sp %#llx / %#llx, "
+                    "fpsr %#llx / %#llx", p->n, reg, reg >= 0 ? (unsigned long long)c->x[reg] : 0ULL,
+                    reg >= 0 ? (unsigned long long)p->regs[reg] : 0ULL, off, impbad, (unsigned long long)sp, (unsigned long long)p->sp,
+                    (unsigned long long)c->fpsr, (unsigned long long)p->fpsr);
+    }
+}
+
 /* ---- bend: 0x81c7f880, one pass of a cloth's bend constraints (physics-loops.md 14.1) ----
    A leaf: it moves the cloth's particles in place, four a constraint, in order. The native pass writes in place too;
    when a value is outside the Guard's rules it puts every particle back and makes the pass again with the translation's
@@ -3021,6 +3428,66 @@ static int run_solve(Ctx *c) {
     return 1;
 }
 
+/* ---- HL_MATH_PROBE_SOLVER=1, the deferred rows 0x81785c60 and the Jacobian build (0x819aeae8, 0x819ae440, 0x8192f8a0, 0x81973300):
+   which of their loops run and where the time goes (a measurement, physics-loops.md 22 and 24) ----
+   Lift hooks (ids from 128, one block of ids to a function) count the entries of the functions' loop heads (every back-edge target
+   of their images, a few other labels besides) and the ticks from a hit to the next hit of the same thread, whichever function the
+   next hit is in (a hit of one of the contact solver's labels, ids 64 .. 127, closes the interval and starts none). Logged with the
+   solver's counters. */
+enum { DP_BASE = 128, DP_HEADS = 272 };
+static const uint32_t dp_l0[] = {0x81786544, 0x81786540, 0x81787124, 0x81786da4, 0x8178717c, 0x817871b4, 0x8178720c, 0x817864cc, 0x81787ea0, 0x81787d54, 0x81787d40, 0x81788080, 0x8178844c, 0x81788154, 0x81788740, 0x81788768, 0x817888a0, 0x81788900, 0x81788aa8, 0x81788af4, 0x81788bc8, 0x81789000, 0x8178904c, 0x81789080, 0x817890e0, 0x81788b64, 0x81788bc4, 0x81787bdc, 0x81787a90, 0x81789180, 0x8178929c, 0x817892b8, 0x81787ee4, 0x81787f60, 0x817880dc};   /* 0x81785c60: ids 128 .. */
+static const uint32_t dp_l1[] = {0x819aeb20};   /* 0x819aeae8: ids 192 .. */
+static const uint32_t dp_l2[] = {0x819ae4c0, 0x819ae58c, 0x819ae688, 0x819ae7ac, 0x819ae880, 0x819ae898, 0x819ae924};   /* 0x819ae440: ids 224 .. */
+static const uint32_t dp_l3[] = {0x8192f950, 0x8192f9bc, 0x8192f9ec, 0x8192fa04, 0x8192fb4c, 0x8192fb54, 0x8192fc60, 0x8192fc68, 0x8192fd04, 0x8192fd5c, 0x8192fdc0, 0x8192fdc8, 0x8192fe70, 0x8192fe80, 0x8192fef8, 0x819300dc, 0x81930150, 0x8193026c, 0x81930600, 0x81930608, 0x81930620, 0x81930664, 0x8193069c, 0x819308d0, 0x81930920, 0x81930928, 0x81930b10, 0x81930b24, 0x81930ccc, 0x81930d80, 0x81930e34, 0x81930f28, 0x81931008, 0x81931084, 0x81931094, 0x819310bc, 0x819310c4, 0x81931100, 0x81931120, 0x819311a4, 0x81931240};   /* 0x8192f8a0: ids 256 .. */
+static const uint32_t dp_l4[] = {0x819738c0, 0x81973950, 0x81973a70, 0x81973abc, 0x81973adc, 0x81973ae4, 0x81974080, 0x819740a8, 0x81974214, 0x81974218, 0x8197421c, 0x81974248, 0x8197432c, 0x81974560, 0x819745d0, 0x819745d8, 0x81974600, 0x819748e4, 0x819749e8, 0x819749f8, 0x81974b48, 0x81974bc0, 0x81974c00, 0x81974cd4, 0x81974ce4, 0x81974e80, 0x81974f1c, 0x81974f30, 0x81975060, 0x8197509c, 0x81975178, 0x81975240, 0x819752ac, 0x819752c8};   /* 0x81973300: ids 352 .. */
+static uint32_t dp_addr(unsigned i) {
+    const unsigned id = i + DP_BASE;
+#define DP_PICK(L, B) if (id >= (B) && id - (B) < sizeof(L) / sizeof((L)[0])) return (L)[id - (B)];
+    DP_PICK(dp_l0, 128) DP_PICK(dp_l1, 192) DP_PICK(dp_l2, 224) DP_PICK(dp_l3, 256) DP_PICK(dp_l4, 352)
+#undef DP_PICK
+    return 0;
+}
+static volatile LONG64 dp_hcalls[DP_HEADS], dp_hiters[DP_HEADS], dp_ticks[DP_HEADS];
+static _Thread_local LONG64 dp_call, dp_seen[DP_HEADS];
+static _Thread_local int dp_last_i = -1;
+static _Thread_local uint64_t dp_last_t;
+static void dp_close(void) {
+    if (dp_last_i >= 0) {
+        InterlockedAdd64(&dp_ticks[dp_last_i], (LONG64)(__builtin_ia32_rdtsc() - dp_last_t));
+        dp_last_i = -1;
+        dp_call++;
+    }
+}
+static void dp_hit(unsigned i) {
+    if (!probe_solver || i >= DP_HEADS) return;
+    const uint64_t now = __builtin_ia32_rdtsc();
+    if (dp_last_i >= 0) InterlockedAdd64(&dp_ticks[dp_last_i], (LONG64)(now - dp_last_t));
+    InterlockedIncrement64(&dp_hiters[i]);
+    if (dp_seen[i] != dp_call + 1) {
+        dp_seen[i] = dp_call + 1;
+        InterlockedIncrement64(&dp_hcalls[i]);
+    }
+    dp_last_i = (int)i;
+    dp_last_t = now;
+}
+static void dp_report(void) {
+    static const char *const part[] = {"deferred rows 0x81785c60", "0x819aeae8", "0x819ae440", "0x8192f8a0", "0x81973300"};
+    static const unsigned from[] = {0, 64, 96, 128, 224}, to[] = {64, 96, 128, 224, 272};
+    double tot = 0;
+    for (int i = 0; i < DP_HEADS; i++) tot += (double)dp_ticks[i];
+    for (int f = 0; f < 5; f++) {
+        char line[2600];
+        int n = snprintf(line, sizeof line, "hl math probe defer: %s, loop head: calls entering / iterations / M ticks to the next hit:", part[f]);
+        double sub = 0;
+        for (unsigned i = from[f]; i < to[f]; i++) sub += (double)dp_ticks[i];
+        for (unsigned i = from[f]; i < to[f] && n < (int)sizeof line - 60; i++)
+            if (dp_hcalls[i])
+                n += snprintf(line + n, sizeof line - n, " %x %lld/%lld/%.1f", dp_addr(i), (long long)dp_hcalls[i], (long long)dp_hiters[i],
+                              (double)dp_ticks[i] / 1e6);
+        if (sub > 0) hos_log("%s (%.0f M ticks of %.0f)", line, sub / 1e6, tot / 1e6);
+    }
+}
+
 /* ---- HL_MATH_PROBE_CLOTH=1: the loops of 0x81b5a3c0 that run (a measurement, physics-loops.md 14.4) ----
    A lift hook puts a call after the head of each of the function's loops (the outermost back-edge target of each run of
    loops in the image's instructions, in address order): per mode (w5: 0, 1, other), the calls that entered a loop and its
@@ -3033,10 +3500,19 @@ static _Thread_local int ph_mode;
 static void ps_hit(unsigned i);
 void hl_math_probe_hit(Ctx *A64_NOESC c, unsigned i) {
     (void)c;
-    if (i >= 64) {   /* (the contact solver's heads: its hook starts at 64) */
+    if (i >= DP_BASE) {   /* (the deferred rows' and the Jacobian build's loop heads: their hooks start at 128) */
+        if (i == 160) dl_arrive(c);   /* (0x81787ee4, where the deferred rows' search loop ends) */
+        dp_hit(i - DP_BASE);
+        return;
+    }
+    if (i >= 64) {
+        if (probe_solver) dp_close();   /* (the contact solver's heads: its hook starts at 64) */
         ps_hit(i - 64);
         if (i == 65) sk_hook(c);   /* (0x8177b480, the record loop's head) */
         if (i == 81) rows_arrive(c);   /* (0x8177cbc8, where the normal rows end) */
+        if (i == 115) rows7_arrive(c);   /* (0x8177dd64, where the bit 7 inline rows end) */
+        if (i == 117) tailcopy_arrive(c);   /* (0x8177e480, where the impulses' copy ends) */
+        if (i == 103 || i == 106) tailscan(c, i == 106 ? 0xbb8 : 0xcc8);   /* (the fire-modifier loops' loop-back labels) */
         return;
     }
     if (!probe_cloth || i >= PROBE_HEADS) return;
@@ -3048,9 +3524,13 @@ void hl_math_probe_hit(Ctx *A64_NOESC c, unsigned i) {
 }
 /* a label of the contact solver's hook written "A>B": 0x8177b9d0 (id 70), where the normal rows begin; non-zero takes the jump */
 int hl_math_probe_jump(Ctx *A64_NOESC c, unsigned i) {
+    if (i >= DP_BASE) {
+        dp_hit(i - DP_BASE);
+        return i == 136 ? dl_hook(c) : 0;   /* (0x81787ea0, the deferred rows' search loop) */
+    }
     if (i < 64) return 0;
     ps_hit(i - 64);
-    return i == 70 ? rows_hook(c) : 0;
+    return i == 70 ? rows_hook(c) : i == 114 ? rows7_hook(c) : i == 116 ? tailcopy_hook(c) : 0;
 }
 static void probe_heads_report(void) {
     for (int m = 0; m < 3; m++) {
@@ -3080,7 +3560,7 @@ HL_PROBE_HOOK(81b5a3c0, "f96f0ef08f86608d", "81b5a468 81b5a508 81b5a824 81b5a8c8
    bits 1, 2, 3). A lift hook counts the calls entering each loop head of the function and its iterations. Logged every
    10 s and at exit. */
 enum { PS_HEADS = 64 };
-static const uint32_t ps_head[] = {0x8177b428, 0x8177b480, 0x8177b790, 0x8177b9b0, 0x8177b9c8, 0x8177b9cc, 0x8177b9d0, 0x8177baa0, 0x8177bb40, 0x8177be60, 0x8177bee8, 0x8177c4e0, 0x8177c538, 0x8177c978, 0x8177cb60, 0x8177cb94, 0x8177cbc4, 0x8177cbc8, 0x8177cbd0, 0x8177cec8, 0x8177cee4, 0x8177d218, 0x8177d234, 0x8177d484, 0x8177d4a8, 0x8177d4ac, 0x8177d4b0, 0x8177d568, 0x8177d5d0, 0x8177d9dc, 0x8177db00, 0x8177dba0, 0x8177dbe4, 0x8177dc80, 0x8177dcc8, 0x8177df98, 0x8177e0e8, 0x8177e3ec, 0x8177e460, 0x8177e4ec, 0x8177e5a4, 0x8177e5cc, 0x8177e6ac, 0x8177e728, 0x8177e7a8, 0x8177e7c4, 0x8177e9e0, 0x8177e9fc, 0x8177ed40, 0x8177eedc};   /* (the lift hook's labels, in its order) */
+static const uint32_t ps_head[] = {0x8177b428, 0x8177b480, 0x8177b790, 0x8177b9b0, 0x8177b9c8, 0x8177b9cc, 0x8177b9d0, 0x8177baa0, 0x8177bb40, 0x8177be60, 0x8177bee8, 0x8177c4e0, 0x8177c538, 0x8177c978, 0x8177cb60, 0x8177cb94, 0x8177cbc4, 0x8177cbc8, 0x8177cbd0, 0x8177cec8, 0x8177cee4, 0x8177d218, 0x8177d234, 0x8177d484, 0x8177d4a8, 0x8177d4ac, 0x8177d4b0, 0x8177d568, 0x8177d5d0, 0x8177d9dc, 0x8177db00, 0x8177dba0, 0x8177dbe4, 0x8177dc80, 0x8177dcc8, 0x8177df98, 0x8177e0e8, 0x8177e3ec, 0x8177e460, 0x8177e4ec, 0x8177e5a4, 0x8177e5cc, 0x8177e6ac, 0x8177e728, 0x8177e7a8, 0x8177e7c4, 0x8177e9e0, 0x8177e9fc, 0x8177ed40, 0x8177eedc, 0x8177db2c, 0x8177dd64, 0x8177e39c, 0x8177e480};   /* (the lift hook's labels, in its order) */
 static const int ps_nheads = (int)(sizeof ps_head / sizeof ps_head[0]);
 static volatile LONG64 ps_calls, ps_records, ps_ranges, ps_points, ps_pflags[16], ps_form[4][4][2], ps_flag[16],
     ps_defer[8], ps_b5[16], ps_b6e0, ps_npoints[9], ps_size[16], ps_walk_cut;
@@ -3090,6 +3570,7 @@ static _Thread_local LONG64 ps_call, ps_seen[PS_HEADS];
 static volatile LONG64 ps_next;
 static void ps_report(void) {
     if (!ps_calls) return;
+    dp_report();
     const double s = (hos_now_ns() - ps_first_ns) / 1e9;
     hos_log("hl math probe solver: %lld calls (%.1f a second), %lld ranges, %lld records, %lld points; parameters' "
             "flags (x3 +16 bits 1-3) by value: %lld %lld %lld %lld %lld %lld %lld %lld; walks cut %lld",
@@ -3241,7 +3722,12 @@ static void solver_probe_answer(Ctx *A64_NOESC c) {
     }
 }
 HL_ANSWER(0x8177b2a0ULL, solver_probe_answer, solver_probe_on, "the contact solver's solveJacobians (a probe)")
-HL_PROBE_HOOK(8177b2a0, "876a71bb9a7880cc,44e85d5d5495e07f", "8177b428 8177b480 8177b790 8177b9b0 8177b9c8 8177b9cc 8177b9d0>8177cbc8 8177baa0 8177bb40 8177be60 8177bee8 8177c4e0 8177c538 8177c978 8177cb60 8177cb94 8177cbc4 8177cbc8 8177cbd0 8177cec8 8177cee4 8177d218 8177d234 8177d484 8177d4a8 8177d4ac 8177d4b0 8177d568 8177d5d0 8177d9dc 8177db00 8177dba0 8177dbe4 8177dc80 8177dcc8 8177df98 8177e0e8 8177e3ec 8177e460 8177e4ec 8177e5a4 8177e5cc 8177e6ac 8177e728 8177e7a8 8177e7c4 8177e9e0 8177e9fc 8177ed40 8177eedc", 64);
+HL_PROBE_HOOK(8177b2a0, "876a71bb9a7880cc,44e85d5d5495e07f", "8177b428 8177b480 8177b790 8177b9b0 8177b9c8 8177b9cc 8177b9d0>8177cbc8 8177baa0 8177bb40 8177be60 8177bee8 8177c4e0 8177c538 8177c978 8177cb60 8177cb94 8177cbc4 8177cbc8 8177cbd0 8177cec8 8177cee4 8177d218 8177d234 8177d484 8177d4a8 8177d4ac 8177d4b0 8177d568 8177d5d0 8177d9dc 8177db00 8177dba0 8177dbe4 8177dc80 8177dcc8 8177df98 8177e0e8 8177e3ec 8177e460 8177e4ec 8177e5a4 8177e5cc 8177e6ac 8177e728 8177e7a8 8177e7c4 8177e9e0 8177e9fc 8177ed40 8177eedc 8177db2c>8177dd64 8177dd64 8177e39c>8177e480 8177e480", 64);
+HL_PROBE_HOOK(81785c60, "e9e107f973d9c931", "81786544 81786540 81787124 81786da4 8178717c 817871b4 8178720c 817864cc 81787ea0>81787ee4 81787d54 81787d40 81788080 8178844c 81788154 81788740 81788768 817888a0 81788900 81788aa8 81788af4 81788bc8 81789000 8178904c 81789080 817890e0 81788b64 81788bc4 81787bdc 81787a90 81789180 8178929c 817892b8 81787ee4 81787f60 817880dc", 128);
+HL_PROBE_HOOK(819aeae8, "83526d822cbe6d5e,e0a4f62c62b5bb74", "819aeb20", 192);
+HL_PROBE_HOOK(819ae440, "b5b9453e1df3fbaa,a66dc4e41dafef44", "819ae4c0 819ae58c 819ae688 819ae7ac 819ae880 819ae898 819ae924", 224);
+HL_PROBE_HOOK(8192f8a0, "eb56967de5a1d361,0442ed24249cc7ac", "8192f950 8192f9bc 8192f9ec 8192fa04 8192fb4c 8192fb54 8192fc60 8192fc68 8192fd04 8192fd5c 8192fdc0 8192fdc8 8192fe70 8192fe80 8192fef8 819300dc 81930150 8193026c 81930600 81930608 81930620 81930664 8193069c 819308d0 81930920 81930928 81930b10 81930b24 81930ccc 81930d80 81930e34 81930f28 81931008 81931084 81931094 819310bc 819310c4 81931100 81931120 819311a4 81931240", 256);
+HL_PROBE_HOOK(81973300, "4d988872c879b428,87e675ec3663c329", "819738c0 81973950 81973a70 81973abc 81973adc 81973ae4 81974080 819740a8 81974214 81974218 8197421c 81974248 8197432c 81974560 819745d0 819745d8 81974600 819748e4 819749e8 819749f8 81974b48 81974bc0 81974c00 81974cd4 81974ce4 81974e80 81974f1c 81974f30 81975060 8197509c 81975178 81975240 819752ac 819752c8", 352);
 
 /* ---- HL_MATH_PROBE_CLOTH=1: what Havok Cloth's collide and solve (0x81b5a3c0) is called with (a measurement) ----
    Gates on 0x81b5a3c0 and on 0x81b8c000 that only count and let the translation run: calls a second of each; the mode
