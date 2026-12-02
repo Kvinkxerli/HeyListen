@@ -15,7 +15,7 @@
 // 371 MB, where the files this PC had grown to were 2.3 to 2.8 GB): the size of the cache right after a start that began with none
 // is kept in a note beside the file (mkw_vk_pipelines.bin.base). With the note, the file may be 3 times that plus 256 MB. Without
 // it (a file from before this), 1 GB.
-// RX_VK_PCACHE_MAX_MB=<n>: that many MB at most, whatever the note says; 0: no bound.
+// OFF BY DEFAULT: the file is let go only with RX_VK_PCACHE_MAX_MB=<n> (that many MB at most; 0 or unset: no bound).
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -40,12 +40,15 @@ inline uint64_t env_cap_bytes(const char* value) {
     if (*end || mb < 0) return UINT64_MAX;
     return (uint64_t)mb * kMB;
 }
-/// The largest file kept at the start: base_bytes is the note's size (0: no note), env the RX_VK_PCACHE_MAX_MB value
-/// in bytes (env_cap_bytes). 0: no bound at all
-inline uint64_t limit_bytes(uint64_t base_bytes, uint64_t env) {
-    if (env != UINT64_MAX) return env;
-    if (base_bytes) return base_bytes * kGrowthFactor + kGrowthSlackMB * kMB;
-    return kLegacyCapMB * kMB;
+/// What a file of this history may reach by the size rule: 3 times the note's size and 256 MB, or 1 GB with no note. NOT applied
+/// by default (the owner, 3 Dec: find why the file grows before throwing it away); kept to say what RX_VK_PCACHE_MAX_MB=<n> would
+/// be compared with in the logs
+inline uint64_t rule_bytes(uint64_t base_bytes) {
+    return base_bytes ? base_bytes * kGrowthFactor + kGrowthSlackMB * kMB : kLegacyCapMB * kMB;
+}
+/// The largest file kept at the start: only what RX_VK_PCACHE_MAX_MB says (env, in bytes, from env_cap_bytes); unset: no bound (0)
+inline uint64_t limit_bytes(uint64_t env) {
+    return env == UINT64_MAX ? 0 : env;
 }
 /// Whether a file of file_bytes is let go at the start
 inline bool too_big(uint64_t file_bytes, uint64_t limit) {

@@ -1047,19 +1047,11 @@ bool pcache_fresh_start = false;
 /// ledger is dropped by pcache_init as for any start with no data, so the precompile builds every pipeline again into a new cache
 void pcache_bound_check(std::vector<uint8_t>& data) {
     if (data.empty()) return;
-    uint64_t base = 0;
-    if (FILE* f = fopen(pcache_base_path.c_str(), "rb")) {
-        char b[48]{};
-        const size_t got = fread(b, 1, sizeof b - 1, f);
-        fclose(f);
-        base = pcache_bound::parse_base(std::string(b, got));
-    }
-    // (RX_VK_PCACHE_MAX_MB=<n>: the pipeline cache file is let go at the start when it is over n MB, whatever the first-start note says; 0: no bound. Unset: 3 times the note's size and 256 MB, or 1 GB with no note)
-    const uint64_t limit = pcache_bound::limit_bytes(base, pcache_bound::env_cap_bytes(getenv("RX_VK_PCACHE_MAX_MB")));
+    // (RX_VK_PCACHE_MAX_MB=<n>: the pipeline cache file is let go at the start when it is over n MB; 0 or unset: no bound, the default)
+    const uint64_t limit = pcache_bound::limit_bytes(pcache_bound::env_cap_bytes(getenv("RX_VK_PCACHE_MAX_MB")));
     if (!pcache_bound::too_big(data.size(), limit)) return;
-    logf("vk: the pipeline cache file is %zu MB, over the %llu MB it may reach (%s): it is let go and built again from the state list "
-         "(RX_VK_PCACHE_MAX_MB=0: no bound)", data.size() >> 20, (unsigned long long)(limit >> 20),
-         base ? "3 times the size of a first start's, and 256 MB" : "no first-start size noted: the general bound");
+    logf("vk: the pipeline cache file is %zu MB, over the %llu MB RX_VK_PCACHE_MAX_MB allows: it is let go and built again from the state "
+         "list", data.size() >> 20, (unsigned long long)(limit >> 20));
     std::vector<uint8_t>().swap(data);
     remove(pcache_path.c_str());
     remove(pcache_base_path.c_str());
