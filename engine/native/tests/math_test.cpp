@@ -2580,6 +2580,51 @@ void body_box_fast_matches_scalar() {
     CHECK(answered > 20000 && moving_answered > 15000 && declined[(int)math::BodyDecline::values] > 5000);
 }
 
+// the three shape kernels' blocks against their own scalar form (`blocks` false): the same answer and the same bytes
+void shape_blocks_match_scalar() {
+    int taken[3] = {}, total = 0, mism = 0;
+    std::vector<float> verts(3 * 40);
+    for (int round = 0; round < 300000; round++) {
+        const bool wild = round % 3 != 0;
+        math::PreciseTransform t;
+        for (auto& row : t.row)
+            for (float& f : row) f = bb_val(wild, -1, 1);
+        for (float& f : t.hi) f = bb_val(wild, -300, 300);
+        for (float& f : t.lo) f = bb_val(wild, -1e-4f, 1e-4f);
+        for (float& f : verts) f = bb_val(wild, -2, 2);
+        alignas(16) float start[4] = {math::f32(0x7f7fffeeu), math::f32(0x7f7fffeeu), math::f32(0x7f7fffeeu), math::f32(0x7f7fffeeu)};
+        if (wild && bb_rnd() % 30 == 0) start[bb_rnd() % 4] = bb_val(true, -1, 1);
+        alignas(16) float q[4][4];
+        for (auto& row : q)
+            for (float& f : row) f = bb_val(wild, -2, 2);
+        const float gx[2] = {bb_val(wild, 0, 0.1f), bb_val(wild, 0, 0.1f)};
+        const float radius = bb_val(wild, 0, 0.3f);
+        const int kind = round % 3;
+        math::Box x, y;
+        std::memset(&x, 0x5a, sizeof x), std::memset(&y, 0x5a, sizeof y);
+        bool ra, rb;
+        if (kind == 0) {
+            const int n = (int)(bb_rnd() % 41);
+            ra = math::vertex_set_box(verts.data(), n, t, start, x, true);
+            rb = math::vertex_set_box(verts.data(), n, t, start, y, false);
+        } else if (kind == 1) {
+            ra = math::segment_box(verts.data(), t, radius, x, true);
+            rb = math::segment_box(verts.data(), t, radius, y, false);
+        } else {
+            ra = math::oriented_box_box(t, q, radius, gx, x, true);
+            rb = math::oriented_box_box(t, q, radius, gx, y, false);
+        }
+        total++;
+        taken[kind] += rb;
+        if (ra != rb || std::memcmp(&x, &y, sizeof x) != 0) {
+            if (++mism < 4) std::printf("shape blocks differ: round %d kind %d answers %d %d\n", round, kind, ra, rb);
+        }
+    }
+    std::printf("shape blocks/scalar: %d inputs, answered vertex set %d segment %d oriented box %d, differences %d\n", total, taken[0],
+                taken[1], taken[2], mism);
+    CHECK(mism == 0 && taken[0] > 5000 && taken[1] > 5000 && taken[2] > 5000);
+}
+
 int main() {
     fmin_fmax_are_arms();
     outward_steps_are_the_guests();
@@ -2597,6 +2642,7 @@ int main() {
     body_box_declines();
     body_box_moving();
     body_box_fast_matches_scalar();
+    shape_blocks_match_scalar();
     body_box_inline();
     motion_step_still();
     motion_step_moving();

@@ -37,7 +37,7 @@ void position(Guard& g, const PreciseTransform& t, double p[4]) {
 }   // namespace
 
 // 0x81746440
-bool vertex_set_box(const float* vertices, int32_t n, const PreciseTransform& t, const float start[4], Box& out) {
+bool vertex_set_box(const float* vertices, int32_t n, const PreciseTransform& t, const float start[4], Box& out, bool blocks) {
     Guard g;
     if (n < 0 || !inputs_ordinary(g, &t.row[0][0], 19) || !inputs_ordinary(g, start, 4)) return false;
     float mn[4], mx[4];
@@ -50,7 +50,7 @@ bool vertex_set_box(const float* vertices, int32_t n, const PreciseTransform& t,
     // by the clean operations (the lanes' results are tested, the operands are clean), the FMIN / FMAX of clean operands
     // need no test. The block's one mask is tested at the end; when it is not empty the scalar loop below runs, and decides
     // (the block's rules, built with FZ set, are the Guard's: it gives up on exactly the values the Guard gives up on).
-    if (n > 0) {
+    if (blocks && n > 0) {
         Block bk(true);
         const F4 r0 = load4(t.row[0]), r1 = load4(t.row[1]), r2 = load4(t.row[2]);
         F4 vmn = load4(start), vmx = load4(mx);
@@ -97,12 +97,28 @@ bool vertex_set_box(const float* vertices, int32_t n, const PreciseTransform& t,
 }
 
 // 0x8174bb00
-bool segment_box(const float v[6], const PreciseTransform& t, float radius, Box& out) {
+bool segment_box(const float v[6], const PreciseTransform& t, float radius, Box& out, bool blocks) {
     Guard g;
     g.in(radius);
     if (!inputs_ordinary(g, &t.row[0][0], 19) || !inputs_ordinary(g, v, 6)) return false;
     const float lo[4] = {t.lo[0], t.lo[1], t.lo[2], t.lo[2]};
     Box r;
+    if (blocks) {   // the four lanes at once (see vertex_set_box): the inputs are tested above, every product and sum below
+        Block bk(true);
+        const F4 r0 = load4(t.row[0]), r1 = load4(t.row[1]), r2 = load4(t.row[2]), hi = load4(t.hi), lw = load4(lo);
+        const F4 a = bk.mulc(r0, splat(v[0])), b = bk.mulc(r1, splat(v[1])), c0 = bk.mulc(r0, splat(v[3]));
+        const F4 c1 = bk.mulc(r1, splat(v[4])), e = bk.mulc(r2, splat(v[2])), f = bk.mulc(r2, splat(v[5]));
+        const F4 p0 = bk.addc(e, bk.addc(a, b)), q0 = bk.addc(bk.addc(c0, c1), f);
+        const F4 p = bk.addc(hi, bk.addc(p0, lw)), q = bk.addc(hi, bk.addc(lw, q0));
+        const F4 rad = splat(radius);
+        const F4 mn = bk.subc(bk.minc(p, q), rad), mx = bk.addc(bk.maxc(p, q), rad);
+        if (bk.ok()) {
+            store4(r.min, mn);
+            store4(r.max, mx);
+            out = r;
+            return true;
+        }
+    }
     for (int k = 0; k < 4; k++) {
         const float a = g.mul(t.row[0][k], v[0]);
         const float b = g.mul(t.row[1][k], v[1]);
@@ -123,7 +139,7 @@ bool segment_box(const float v[6], const PreciseTransform& t, float radius, Box&
 }
 
 // 0x81a040bc, with 0x8170341c (the composition of the body's frame with A)
-bool oriented_box_box(const PreciseTransform& a, const float q[4][4], float radius, const float gx[2], Box& out) {
+bool oriented_box_box(const PreciseTransform& a, const float q[4][4], float radius, const float gx[2], Box& out, bool blocks) {
     Guard g;
     g.in(radius);
     if (!inputs_ordinary(g, &a.row[0][0], 19) || !inputs_ordinary(g, &q[0][0], 16) || !inputs_ordinary(g, gx, 2))
@@ -132,33 +148,69 @@ bool oriented_box_box(const PreciseTransform& a, const float q[4][4], float radi
     // precise translation: s = T3 + low, high' = high + s, low' = s - (high' - high).
     PreciseTransform tr;
     float t3[4];
-    for (int r = 3; r >= 0; r--) {
-        float* d = r == 3 ? t3 : tr.row[r];
-        for (int k = 0; k < 4; k++) {
-            const float x = g.mul(a.row[0][k], q[r][0]);
-            const float y = g.mul(a.row[1][k], q[r][1]);
-            const float z = g.mul(a.row[2][k], q[r][2]);
-            d[k] = g.add(z, g.add(x, y));
+    const float low[4] = {a.lo[0], a.lo[1], a.lo[2], a.lo[2]};
+    bool composed = false;
+    if (blocks) {   // the four lanes at once (see vertex_set_box); the inputs are tested above
+        Block bk(true);
+        const F4 r0 = load4(a.row[0]), r1 = load4(a.row[1]), r2 = load4(a.row[2]);
+        F4 d[4];
+        for (int r = 3; r >= 0; r--) {
+            const F4 x = bk.mulc(r0, splat(q[r][0])), y = bk.mulc(r1, splat(q[r][1])), z = bk.mulc(r2, splat(q[r][2]));
+            d[r] = bk.addc(z, bk.addc(x, y));
+        }
+        const F4 ah = load4(a.hi), s = bk.addc(d[3], load4(low)), h = bk.addc(ah, s);
+        const F4 l = bk.subc(s, bk.subc(h, ah, lanes(7)), lanes(7));
+        if (bk.ok()) {
+            for (int r = 0; r < 3; r++) store4(tr.row[r], d[r]);
+            store4(t3, d[3]);
+            store4(tr.hi, h);
+            alignas(16) float lv[4];
+            store4(lv, l);
+            for (int k = 0; k < 3; k++) tr.lo[k] = lv[k];
+            composed = true;
         }
     }
-    const float low[4] = {a.lo[0], a.lo[1], a.lo[2], a.lo[2]};
-    float s[4];
-    for (int k = 0; k < 4; k++) {
-        s[k] = g.add(t3[k], low[k]);
-        tr.hi[k] = g.add(a.hi[k], s[k]);
+    if (!composed) {
+        for (int r = 3; r >= 0; r--) {
+            float* d = r == 3 ? t3 : tr.row[r];
+            for (int k = 0; k < 4; k++) {
+                const float x = g.mul(a.row[0][k], q[r][0]);
+                const float y = g.mul(a.row[1][k], q[r][1]);
+                const float z = g.mul(a.row[2][k], q[r][2]);
+                d[k] = g.add(z, g.add(x, y));
+            }
+        }
+        float s[4];
+        for (int k = 0; k < 4; k++) {
+            s[k] = g.add(t3[k], low[k]);
+            tr.hi[k] = g.add(a.hi[k], s[k]);
+        }
+        for (int k = 0; k < 3; k++) tr.lo[k] = g.sub(s[k], g.sub(tr.hi[k], a.hi[k]));
     }
-    for (int k = 0; k < 3; k++) tr.lo[k] = g.sub(s[k], g.sub(tr.hi[k], a.hi[k]));
     // 0x81a040bc: half extents e = (q0.w, q1.w, q2.w) + radius; the extents (C + |T0 ex|) + (|T1 ey| + |T2 ez|) with
     // C = (g0, g1, g0, g1); the box around the binary64 centre.
     const float ex = g.add(q[0][3], radius), ey = g.add(q[1][3], radius), ez = g.add(q[2][3], radius);
     const float cl[4] = {gx[0], gx[1], gx[0], gx[1]};
     float e[4];
-    for (int k = 0; k < 4; k++) {
-        const float a1 = fabs_bits(g.mul(tr.row[1][k], ey));
-        const float a0 = fabs_bits(g.mul(tr.row[0][k], ex));
-        const float a2 = fabs_bits(g.mul(tr.row[2][k], ez));
-        e[k] = g.add(g.add(cl[k], a0), g.add(a1, a2));
+    bool extents = false;
+    if (blocks) {   // (the products of the rows by the half extents are never subnormal-tested twice: ex, ey, ez are the Guard's)
+        Block bk(true);
+        const F4 a1 = _mm_and_ps(bk.mulc(load4(tr.row[1]), splat(ey)), fb(_mm_set1_epi32(0x7fffffff)));
+        const F4 a0 = _mm_and_ps(bk.mulc(load4(tr.row[0]), splat(ex)), fb(_mm_set1_epi32(0x7fffffff)));
+        const F4 a2 = _mm_and_ps(bk.mulc(load4(tr.row[2]), splat(ez)), fb(_mm_set1_epi32(0x7fffffff)));
+        const F4 ev = bk.addc(bk.addc(load4(cl), a0), bk.addc(a1, a2));
+        if (bk.ok() && g.ok) {
+            store4(e, ev);
+            extents = true;
+        }
     }
+    if (!extents)
+        for (int k = 0; k < 4; k++) {
+            const float a1 = fabs_bits(g.mul(tr.row[1][k], ey));
+            const float a0 = fabs_bits(g.mul(tr.row[0][k], ex));
+            const float a2 = fabs_bits(g.mul(tr.row[2][k], ez));
+            e[k] = g.add(g.add(cl[k], a0), g.add(a1, a2));
+        }
     double p[4], lo[4], hi[4];
     position(g, tr, p);
     for (int k = 0; k < 4; k++) {

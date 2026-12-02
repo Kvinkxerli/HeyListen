@@ -223,7 +223,7 @@ bool update_impl(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& why) {
     Box box;
     if (!(b.flags140 & 8)) {
         if (in.shape_kind == 1) {   // 0x8173e2ac: the vertex set's box, then the convex radius
-            if (!vertex_set_box(in.vertices, in.vertex_count, b.xf, in.vertex_start, box)) return values();
+            if (!vertex_set_box(in.vertices, in.vertex_count, b.xf, in.vertex_start, box, Fast)) return values();
             const float rr = g.mul(g.in(in.convex_radius), g.in(high_half(in.radius_scale)));
             for (int k = 0; k < 4; k++) {
                 box.max[k] = g.add(box.max[k], rr);
@@ -233,9 +233,9 @@ bool update_impl(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& why) {
             float frame[4][4];
             std::memcpy(frame, in.box_frame, sizeof frame);
             const float bias[2] = {in.g80[0], in.g80[1]};
-            if (!oriented_box_box(b.xf, frame, in.box_radius, bias, box)) return values();
+            if (!oriented_box_box(b.xf, frame, in.box_radius, bias, box, Fast)) return values();
         } else if (in.shape_kind == 3) {   // 0x8174bb00
-            if (!segment_box(in.vertices, b.xf, in.convex_radius, box)) return values();
+            if (!segment_box(in.vertices, b.xf, in.convex_radius, box, Fast)) return values();
         } else {
             return decline(BodyDecline::shape);
         }
