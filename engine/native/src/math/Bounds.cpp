@@ -224,6 +224,107 @@ bool oriented_box_box(const PreciseTransform& a, const float q[4][4], float radi
     return true;
 }
 
+// 0x80825860: the box (min, max) under the transform t. `pass`: the guest's left-over register has a bit in lanes 0 .. 2
+// and the box is returned as it is. Else: centre c = (min + max) G336p, half h = (max - min) G336p (p: the pair repeated),
+// the rotated centre cl = row2 cz + (row0 cx + row1 cy), extents E = (G80p + |row0 hx|) + (|row1 hy| + |row2 hz|) lane
+// by lane (hx, hy, hz the lanes 0, 1, 2), the binary64 centre (high + low) + cl, minus / plus E, rounded outward.
+static bool box_under_transform(Guard& g, const PreciseTransform& t, const Box& bx, bool pass, const float g80[2],
+                                const float g336[2], Box& out) {
+    if (pass) {
+        out = bx;
+        return true;
+    }
+    if (!inputs_ordinary(g, &t.row[0][0], 12) || !inputs_ordinary(g, t.hi, 4) || !inputs_ordinary(g, t.lo, 3) ||
+        !inputs_ordinary(g, g80, 2) || !inputs_ordinary(g, g336, 2))
+        return false;
+    float c[4], h[4];
+    for (int k = 0; k < 4; k++) {
+        const float s = g.add(bx.min[k], bx.max[k]);
+        const float d = g.sub(bx.max[k], bx.min[k]);
+        c[k] = g.mul(s, g336[k & 1]);
+        h[k] = g.mul(d, g336[k & 1]);
+    }
+    float cl[4], e[4];
+    for (int k = 0; k < 4; k++) {
+        const float a1 = fabs_bits(g.mul(t.row[1][k], h[1]));
+        const float a0 = fabs_bits(g.mul(t.row[0][k], h[0]));
+        const float a2 = fabs_bits(g.mul(t.row[2][k], h[2]));
+        const float x = g.mul(t.row[0][k], c[0]);
+        const float y = g.mul(t.row[1][k], c[1]);
+        const float z = g.mul(t.row[2][k], c[2]);
+        e[k] = g.add(g.add(g80[k & 1], a0), g.add(a1, a2));
+        cl[k] = g.add(z, g.add(x, y));
+    }
+    double p[4], lo[4], hi[4];
+    position(g, t, p);
+    for (int k = 0; k < 4; k++) {
+        const double q = g.add(p[k], (double)cl[k]);
+        lo[k] = g.sub(q, (double)e[k]);
+        hi[k] = g.add(q, (double)e[k]);
+    }
+    Box r;
+    outward(g, lo, hi, r);
+    if (!g.ok) return false;
+    out = r;
+    return true;
+}
+
+// 0x81a011b0 (the left-over register: lanes 0 .. 2 hold entry floats 2, 10 and 18)
+bool table_shape_box(const float en[24], const PreciseTransform& t, const float g80[2], const float g336[2], Box& out) {
+    Guard g;
+    if (!inputs_ordinary(g, en, 24)) return false;
+    Box bx;
+    for (int i = 0; i < 3; i++) {
+        const float* mn = en + 8 * i;       // entry + 32 i
+        const float* mx = en + 8 * i + 4;   // entry + 32 i + 16
+        bx.max[i] = fmax(fmax(mx[0], mx[1]), fmax(mx[2], mx[3]));
+        bx.min[i] = fmin(fmin(mn[0], mn[1]), fmin(mn[2], mn[3]));
+    }
+    bx.max[3] = 0.0f;
+    bx.min[3] = 0.0f;
+    const bool pass = (bits(en[2]) | bits(en[10]) | bits(en[18])) != 0;
+    return box_under_transform(g, t, bx, pass, g80, g336, out);
+}
+
+// 0x818556f0 (the left-over register: lanes 0, 1 hold the float at shape + 132, lane 2 zero)
+bool scaled_shape_box(const float s[6], uint16_t scale, const PreciseTransform& t, const float g80[2], const float g96[3],
+                      const float g336[2], Box& out) {
+    Guard g;
+    if (!inputs_ordinary(g, s, 6) || !inputs_ordinary(g, g96, 3)) return false;
+    const float half = f32((uint32_t)scale << 16);
+    g.in(half);
+    if (!g.ok) return false;
+    Box bx;
+    bx.min[0] = s[4], bx.min[1] = s[5], bx.min[2] = s[3], bx.min[3] = s[3];
+    bx.max[0] = s[0], bx.max[1] = s[1], bx.max[2] = s[2], bx.max[3] = s[3];
+    Box r;
+    if (!box_under_transform(g, t, bx, bits(s[3]) != 0, g80, g336, r)) return false;
+    float mn2[4], mx2[4], r2[4];
+    for (int k = 0; k < 4; k++) {
+        mn2[k] = g.mul(r.min[k], r.min[k]);
+        mx2[k] = g.mul(r.max[k], r.max[k]);
+        r2[k] = g.mul(t.row[2][k], t.row[2][k]);
+    }
+    const float m_lo = g.add(mn2[2], g.add(mn2[1], mn2[0]));
+    const float m_hi = g.add(mx2[2], g.add(mx2[1], mx2[0]));
+    const float row = g.add(g.add(r2[0], r2[1]), r2[2]);
+    const float d0 = fabs_bits(g.sub(m_lo, g96[0])), d1 = fabs_bits(g.sub(m_hi, g96[1])), d2 = fabs_bits(g.sub(row, g96[2]));
+    const float gap = f32(0x38d1b717u);
+    if (!g.ok) return false;
+    if (gap >= d0 && gap >= d1 && gap >= d2) {
+        if (!inputs_ordinary(g, g336, 2)) return false;
+        for (int k = 0; k < 4; k++) {
+            const float c = g.mul(g.add(r.min[k], r.max[k]), g336[k & 1]);
+            const float lo = g.sub(c, half), hi = g.add(c, half);
+            r.min[k] = fmax(r.min[k], lo);
+            r.max[k] = fmin(r.max[k], hi);
+        }
+        if (!g.ok) return false;
+    }
+    out = r;
+    return true;
+}
+
 // 0x80ba6d80
 bool affine_box(const float ce[6], const float m[4][4], Box& out) {
     Guard g;

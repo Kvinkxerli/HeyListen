@@ -236,6 +236,13 @@ bool update_impl(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& why) {
             if (!oriented_box_box(b.xf, frame, in.box_radius, bias, box, Fast)) return values();
         } else if (in.shape_kind == 3) {   // 0x8174bb00
             if (!segment_box(in.vertices, b.xf, in.convex_radius, box, Fast)) return values();
+        } else if (in.shape_kind == 4) {   // 0x81a011b0
+            const float g80[2] = {in.g80[0], in.g80[1]};
+            if (!table_shape_box(in.table_entry, b.xf, g80, in.g336, box)) return values();
+        } else if (in.shape_kind == 5) {   // 0x818556f0
+            const float g80[2] = {in.g80[0], in.g80[1]};
+            const float g96[3] = {in.g96[0], in.g96[1], in.g96_2};
+            if (!scaled_shape_box(in.shape120, in.shape118, b.xf, g80, g96, in.g336, box)) return values();
         } else {
             return decline(BodyDecline::shape);
         }

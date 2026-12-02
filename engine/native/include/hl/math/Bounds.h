@@ -50,6 +50,21 @@ bool segment_box(const float v[6], const PreciseTransform& t, float radius, Box&
 bool oriented_box_box(const PreciseTransform& a, const float q[4][4], float radius, const float g[2], Box& out,
                       bool blocks = true);
 
+// The two shape boxes of the table path that end in 0x80825860 (a box under a precise transform, with G's constants).
+// 0x81a011b0: a shape whose table entry (128 bytes at *(shape + 104) + 128 * int32 at shape + 120) holds six float4:
+// axis i's four candidates for the minimum at entry + 32 i, for the maximum at entry + 32 i + 16; the box is the
+// lane-wise Arm FMIN / FMAX over each float4 (w lanes 0). 0x818556f0: a box in the shape's own floats (+120 .. +143)
+// clipped to a cube of half size h (a float from the 16-bit scale at shape + 118) around its centre when the three squared
+// lengths are within 1e-4 of G + 96's. Both: the box is passed unchanged when the guest's left-over vector register has
+// a bit set in its lanes 0 .. 2 (per kind, see the .cpp), otherwise taken as centre and half extents (times G + 336's
+// pair), rotated by the transform's rows, extents (G + 80's pair + |row0 hx|) + (|row1 hy| + |row2 hz|), the centre in
+// binary64 with the high and low translation, rounded outward.
+// entry: the table entry's first 96 bytes as 24 floats. g80, g336: G's pairs; g96: G + 96's first three floats.
+bool table_shape_box(const float entry[24], const PreciseTransform& t, const float g80[2], const float g336[2], Box& out);
+// s: shape + 120 .. +143 as six floats; scale: the 16-bit value at shape + 118.
+bool scaled_shape_box(const float s[6], uint16_t scale, const PreciseTransform& t, const float g80[2], const float g96[3],
+                      const float g336[2], Box& out);
+
 // A box given as centre (3 floats) and half extents (3 floats) under a 3x4 affine matrix m (four float4 columns: the
 // rotation's three, then the translation): centre' = m0 cx + m1 cy + m2 cz + m3 with the guest's two fused
 // multiply-adds, half extents' = |m0| ex + |m1| ey + |m2| ez; out = centre' -/+ extents'.

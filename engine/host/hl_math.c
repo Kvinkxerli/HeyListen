@@ -262,6 +262,7 @@ static _Thread_local int bypass;   /* the check is running the translated functi
    under the gate and counts in "translated". Counts and mean ticks every 10 s with the other counters. One run with the
    units native and one with HL_MATH_UNITS naming none of them give the two sides on the same calls. */
 static int time_on;
+static int shape_boxes = 1;   /* HL_MATH_SHAPE_BOXES=0: u3 declines the shapes 0x81a011b0 and 0x818556f0 (native since PHYS-L) */
 static int body_scalar;   /* HL_MATH_BODY_SCALAR=1: u3's every operation tested one at a time (the exact path, the check's twin) */
 static volatile LONG64 t_calls[UNITS][2], t_ticks[UNITS][2];
 static void col_time_report(void);
@@ -343,6 +344,8 @@ __attribute__((constructor)) static void hl_math_switches(void) {
         time_on = t && atoi(t) == 1;
         const char *bs = getenv("HL_MATH_BODY_SCALAR");   /* (1: u3 through the scalar Guard only: the exact path, for A/B and the check's twin) */
         body_scalar = bs && atoi(bs) == 1;
+        const char *sb = getenv("HL_MATH_SHAPE_BOXES");   /* (0: u3 leaves the two shapes that end in 0x80825860 to the translation) */
+        shape_boxes = !(sb && atoi(sb) == 0);
         hl_math_set_body_scalar(body_scalar);
     }
     if (chosen && !chosen[0]) chosen = NULL;
@@ -514,6 +517,8 @@ static int run(Unit *u, Ctx *c) {
    box functions are native (u1's convex vertex set through 0x8173e2ac, and u2) and declines the others. */
 #define SHAPE_TABLE_PTR 0x84ca78c8ULL   /* (a pointer to the pointer to the shape-type table: 512-byte entries, box function at +24) */
 #define CONVEX_BOX_FN 0x8173e2acULL
+#define TABLE_SHAPE_FN 0x81a011b0ULL   /* (a table entry of six float4, its box under the body's transform: 0x80825860) */
+#define SCALED_SHAPE_FN 0x818556f0ULL  /* (a box in the shape's floats, clipped to a cube: 0x80825860 then a clip) */
 #define SEGMENT_BOX_FN 0x8174bb00ULL   /* (a two-vertex convex: the box of the segment plus the radius) */
 static int shape_kind(Unit *u, uint64_t body) {
     if ((*(uint8_t *)GP(body + 140)) & 8) return 0;   /* (the inline path: no table) */
@@ -522,6 +527,8 @@ static int shape_kind(Unit *u, uint64_t body) {
     if (fn == CONVEX_BOX_FN) return 1;
     if (fn == units[U2].guest) return 2;
     if (fn == SEGMENT_BOX_FN) return 3;
+    if (shape_boxes && fn == TABLE_SHAPE_FN) return 4;
+    if (shape_boxes && fn == SCALED_SHAPE_FN) return 5;
     for (int k = 0; k < OTHER_SHAPES; k++) {   /* (counted for the log: which functions the native unit leaves) */
         const LONG64 was = InterlockedCompareExchange64(&u->other_fn[k][0], (LONG64)fn, 0);
         if (was == 0 || (uint64_t)was == fn) {
