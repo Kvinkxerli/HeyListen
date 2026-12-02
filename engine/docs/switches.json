@@ -2687,7 +2687,7 @@
    "files": [
     {
      "path": "gpu/vk/perf_report.cpp",
-     "line": 793
+     "line": 809
     },
     {
      "path": "host/hl_mem.c",
@@ -3111,7 +3111,7 @@
    "files": [
     {
      "path": "host/hos_crash_dialog.c",
-     "line": 2118
+     "line": 2133
     }
    ],
    "default": "off (unset)",
@@ -3132,7 +3132,7 @@
    "files": [
     {
      "path": "host/hos_crash_dialog.c",
-     "line": 2132
+     "line": 2147
     }
    ],
    "default": "off (unset)",
@@ -3153,7 +3153,7 @@
    "files": [
     {
      "path": "host/hos_crash_dialog.c",
-     "line": 2079
+     "line": 2094
     }
    ],
    "default": "off (unset)",
@@ -4164,15 +4164,15 @@
    "files": [
     {
      "path": "gpu/vk/perf_report.cpp",
-     "line": 630
+     "line": 631
     },
     {
      "path": "host/hos_crash_dialog.c",
-     "line": 2173
+     "line": 2189
     },
     {
      "path": "host/hos_crash_dialog.c",
-     "line": 2201
+     "line": 2217
     }
    ],
    "default": "unset",
@@ -4197,11 +4197,11 @@
     },
     {
      "path": "host/hos_crash_dialog.c",
-     "line": 2187
+     "line": 2203
     },
     {
      "path": "host/hos_crash_dialog.c",
-     "line": 2207
+     "line": 2223
     }
    ],
    "default": "unset",
@@ -4230,7 +4230,7 @@
     },
     {
      "path": "host/hos_crash_dialog.c",
-     "line": 2106
+     "line": 2121
     }
    ],
    "default": "unset",
@@ -4259,7 +4259,7 @@
     },
     {
      "path": "host/hos_crash_dialog.c",
-     "line": 2106
+     "line": 2121
     }
    ],
    "default": "unset",
@@ -4280,19 +4280,19 @@
    "files": [
     {
      "path": "gpu/vk/perf_report.cpp",
-     "line": 684
+     "line": 694
     },
     {
      "path": "gpu/vk/perf_report.cpp",
-     "line": 855
+     "line": 871
     },
     {
      "path": "host/hos_crash_dialog.c",
-     "line": 2180
+     "line": 2196
     },
     {
      "path": "host/hos_crash_dialog.c",
-     "line": 2204
+     "line": 2220
     }
    ],
    "default": "unset",
@@ -4313,11 +4313,11 @@
    "files": [
     {
      "path": "gpu/vk/perf_report.cpp",
-     "line": 788
+     "line": 804
     },
     {
      "path": "gpu/vk/perf_report.cpp",
-     "line": 957
+     "line": 973
     },
     {
      "path": "host/hl_mem.c",
@@ -4346,7 +4346,7 @@
     },
     {
      "path": "gpu/vk/perf_report.cpp",
-     "line": 987
+     "line": 1003
     }
    ],
    "default": "unset",
@@ -4367,7 +4367,7 @@
    "files": [
     {
      "path": "gpu/vk/perf_report.cpp",
-     "line": 957
+     "line": 973
     },
     {
      "path": "host/nvn_native.c",
@@ -7347,7 +7347,7 @@
     },
     {
      "path": "host/hos_crash_dialog.c",
-     "line": 2219
+     "line": 2235
     },
     {
      "path": "host/hos_main.c",
@@ -9545,7 +9545,7 @@
    "files": [
     {
      "path": "gpu/vk/perf_report.cpp",
-     "line": 831
+     "line": 847
     }
    ],
    "default": "unset",
@@ -9570,7 +9570,7 @@
     },
     {
      "path": "host/hos_crash_dialog.c",
-     "line": 2219
+     "line": 2235
     },
     {
      "path": "host/pgo_rt.c",
@@ -29807,7 +29807,7 @@
    "files": [
     {
      "path": "gpu/vk/perf_report.cpp",
-     "line": 863
+     "line": 879
     }
    ],
    "default": "off (unset)",
