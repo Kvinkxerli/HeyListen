@@ -2,7 +2,7 @@
 
 // tests/test_state_report.py: gpu/vk/state_report.h, the pipeline state telemetry's rules: which records are new, the dedupe and what was
 // sent before, the cap, the gating, the payload. Without arguments it runs its own checks; "verdict <file of records>" prints record_ok
-// of each 528 bytes (the python test compares them with tools/release/check_states.py), "payload <player list> <shipped list> <sent
+// of each 696 bytes (the python test compares them with tools/release/check_states.py), "payload <player list> <shipped list> <sent
 // file or -> <cap>" prints the body that would be posted.
 #include "../gpu/vk/state_report.h"
 
@@ -16,7 +16,7 @@
 
 namespace sr = mkwvk::state_report;
 
-using Rec = std::string;   // (528 bytes)
+using Rec = std::string;   // (696 bytes)
 
 static void put32(Rec& r, size_t at, uint32_t v) { for (int i = 0; i < 4; i++) r[at + i] = (char)(v >> (8 * i) & 0xFF); }
 static void put64(Rec& r, size_t at, uint64_t v) { for (int i = 0; i < 8; i++) r[at + i] = (char)(v >> (8 * i) & 0xFF); }
@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
     }
 
     // the format: the layout the shipped list has, and the hash vk_draw.cpp's state_hash makes
-    CHECK("record size", sr::kRecordSize == 528 && sr::kHeaderSize == 12);
+    CHECK("record size", sr::kRecordSize == 696 && sr::kHeaderSize == 12);
     {
         Rec zero(sr::kRecordSize, '\0');
         CHECK("FNV-1a over the record", sr::record_hash((const uint8_t*)zero.data()) != 0 && sr::record_hash((const uint8_t*)good(1).data()) != sr::record_hash((const uint8_t*)good(2).data()));
@@ -85,8 +85,9 @@ int main(int argc, char** argv) {
             {"0 samples", 52, 0, 4}, {"128 samples", 52, 128, 4}, {"depth format 185", 56, 185, 4}, {"has depth 2", 60, 2, 4}, {"colour format 185", 68, 185, 4},
             {"17 attributes", 232, 17, 4}, {"a stride over 16 bits", 236, 0x10000, 4}, {"a divisor over 20 bits", 300, 0x100000, 4}, {"blend enables over 8 bits", 364, 0x100, 4},
             {"polygon mode over 16 bits", 372, 0x10000, 4}, {"depth clamp 2", 376, 2, 4}, {"alpha to coverage 2", 380, 2, 4}, {"padding", 384, 1, 4},
-            {"25 answers", 388, 25, 4}, {"33 questions", 392, 33, 4}, {"an answer past its count", 396, 1, 4}, {"an answer with stage 6", 396, 6u << 28, 4},
-            {"a question past its count", 492, 1, 1}, {"the tail padding", 524, 1, 1},
+            {"129 answers", 388, 129, 4}, {"97 questions", 392, 97, 4}, {"an answer past its count", 468, 1, 1}, {"a reserved word of 2", 396, 2, 4},
+            {"17 pointer words", 400, 17, 4}, {"a pointer word past its count", 404, 1, 4},
+            {"a question past its count", 596, 1, 1}, {"the tail padding", 692, 1, 1},
         };
         for (const Bad& b : bad) {
             Rec r = good(3);
@@ -97,8 +98,8 @@ int main(int argc, char** argv) {
             CHECK(b.what, !ok(r));
         }
         Rec r = good(4);
-        put32(r, 388, 2), put32(r, 396, 5u << 28 | 3u << 12), put32(r, 400, 1u << 8), put32(r, 392, 2), r[492] = 1, r[493] = 2;
-        CHECK("answers and questions within their counts", ok(r));
+        put32(r, 388, 2), put32(r, 392, 2), put32(r, 400, 1), put32(r, 404, 3u << 24 | 4u << 16 | 0x60), r[468] = 2, r[469] = (char)0x83, r[596] = 1, r[597] = 2;
+        CHECK("answers, questions and pointer words within their counts", ok(r));
     }
     // no name and no path: the shipped list's own rules (a path or the user's name would be in a hash by chance only)
     {
@@ -198,7 +199,7 @@ int main(int argc, char** argv) {
         m.version = "v0.4.0", m.release = true, m.driver = "NVIDIA 566.36", m.vendor_id = 0x10DE, m.state_stamp = 0x0123456789abcdefull, m.shader_stamp = 0xfedcba9876543210ull;
         const std::string p = sr::payload_json(m, b);
         const std::string head = "{\"v\":1,\"version\":\"v0.4.0\",\"release\":true,\"state_stamp\":\"0123456789abcdef\",\"shader_stamp\":\"fedcba9876543210\","
-                                 "\"vendor_id\":4318,\"driver\":\"NVIDIA 566.36\",\"record_size\":528,\"count\":2,\"states\":\"";
+                                 "\"vendor_id\":4318,\"driver\":\"NVIDIA 566.36\",\"record_size\":696,\"count\":2,\"states\":\"";
         CHECK("the payload's fields, in order", p.compare(0, head.size(), head) == 0 && p.substr(p.size() - 2) == "\"}");
         CHECK("the records are the list as it is stored, base64", unbase64(p.substr(head.size(), p.size() - head.size() - 2)) == list_of({good(1), good(2)}));
         m.version = "v\"1\\x\n" + std::string(100, 'a'), m.driver = std::string(200, 'd');

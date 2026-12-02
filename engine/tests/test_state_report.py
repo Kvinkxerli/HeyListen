@@ -32,7 +32,7 @@ sys.path.insert(0, str(ROOT.parent / "tools" / "release"))
 import check_states  # noqa: E402
 
 EXE = ".exe" if os.name == "nt" else ""
-SIZE = 528
+SIZE = 696
 KEYS = ["v", "version", "release", "state_stamp", "shader_stamp", "vendor_id", "driver", "record_size", "count", "states"]
 
 
@@ -53,7 +53,7 @@ def good(n):
 
 
 def as_list(recs):
-    return b"HKSTATE1" + struct.pack("<I", SIZE) + b"".join(recs)
+    return b"HKSTATE2" + struct.pack("<I", SIZE) + b"".join(recs)
 
 
 def source(rel):
@@ -82,8 +82,8 @@ def wiring():
     check("kMaxPipelinesPending = 4" in cpp and re.search(r"HOS_PIPES_MAX_PENDING = 4,", source("host/hos_perf_send.h")), "the renderer and the sender agree on how many batches wait")
     check(re.search(r"state_stamp = pipeline_state_stamp\(\), shader_stamp = program_cache_stamp\(\)", cpp) and
           "uint64_t pipeline_state_stamp() { return kStateStamp; }" in source("gpu/vk/vk_draw.cpp"), "the stamps are the renderer's own")
-    check("static_assert(sizeof(StateRec) == 528" in source("gpu/vk/vk_draw.cpp") and "kRecordSize = 528" in source("gpu/vk/state_report.h"),
-          "the record is the state list's: 528 bytes")
+    check("static_assert(sizeof(StateRecV2) == 696" in source("gpu/vk/vk_draw.cpp") and "kRecordSize = 696" in source("gpu/vk/state_report.h"),
+          "the record is the state list's: 696 bytes")
     dialog = source("host/hos_crash_dialog.c")
     run = function(dialog, "int hos_pipes_send_run(const char *dir) {")
     check("hos_telemetry_pipelines_on(getenv(HOS_TELEMETRY_PIPELINES_ENV))" in run and "&pipeline_states" in run, "the sender checks the switch")
