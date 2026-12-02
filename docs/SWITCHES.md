@@ -5697,7 +5697,7 @@ The fetch is made under a Windows exception guard on Intel's Windows driver (RX_
 
 #### `RX_VK_PCACHE_MAX_MB` - developer
 
-(RX_VK_PCACHE_MAX_MB=<n>: the pipeline cache file is let go at the start when it is over n MB, whatever the first-start note says; 0: no bound. Unset: 3 times the note's size and 256 MB, or 1 GB (3 GB on NVIDIA) with no note).
+(RX_VK_PCACHE_MAX_MB=<n>: the pipeline cache file is let go at the start when it is over n MB, whatever the first-start note says; 0: no bound. Unset: 3 times the note's size and 256 MB, or 1 GB with no note).
 
 **Values:** on or off (0, false, off, no and empty are off). **Default:** off (unset).
 
