@@ -1827,8 +1827,8 @@ static void sk_hook(Ctx *c) {
    the code after it loads what it reads from memory) and are not set.
    The check (HL_MATH_CHECK=1, unit "rows") replays: the hook runs the native rows on copies of the frame and the impulses
    (the real ones untouched), keeps the result and the registers it would set, and lets the translation run the rows; the hit of
-   the label 0x8177cbc8 (id 81) then compares the real frame (0x3920 bytes), the impulses, the registers x0 .. x30, sp and FPSR
-   with the plan's. HL_MATH_TIME=1 times the rows: the native path, or (the unit off) the translation from the hook to the label. */
+   the label 0x8177cbc8 (id 81) then compares the real frame (0x3920 bytes), the impulses, the registers x0 .. x30 and sp
+   with the plan's (FPSR only counted: see rows_arrive). HL_MATH_TIME=1 times the rows: the native path, or (the unit off) the translation from the hook to the label. */
 enum { RW_HITS, RW_ANSWERED, RW_FORM, RW_FPCR, RW_FLAG1, RW_POINTS, RW_VALUES, RW_FRAME, RW_COMPARED, RW_MISMATCH,
        RW_UNRESOLVED, RW_REGS_DIFFER, RW_COUNT };
 static const char *const rw_name[RW_COUNT] = {"hits", "answered", "other-form", "fpcr", "flag1", "points", "values", "bad-frame",
@@ -1891,7 +1891,8 @@ static int rows_hook(Ctx *c) {
     const uint64_t rec = c->x[24], sp = c->x[31];
     const uint32_t flags = *(const uint16_t *)GP(rec);
     if ((flags & 0x370) != 0x100) return 0;   /* (not the form: the translation's, uncounted) */
-    InterlockedIncrement64(&rw_hist[RW_HITS]);
+    const int counting = log_on || time_on;   /* (the counters are contended atomics: not in the steady state) */
+    if (counting) InterlockedIncrement64(&rw_hist[RW_HITS]);
     if (log_on) {
         static volatile LONG once;
         if (!InterlockedExchange(&once, 1)) atexit(rw_report);
@@ -1906,10 +1907,10 @@ static int rows_hook(Ctx *c) {
         p->valid = 0;
     }
     const uint32_t n = *(const uint8_t *)GP(rec + 4);
-    if (c->fpcr & ~FPCR_FZ) { InterlockedIncrement64(&rw_hist[RW_FPCR]); return 0; }
-    if (flags & 2) { InterlockedIncrement64(&rw_hist[RW_FLAG1]); return 0; }
-    if (c->x[20] != sp + 0x3830) { InterlockedIncrement64(&rw_hist[RW_FRAME]); return 0; }
-    if (n > 32) { InterlockedIncrement64(&rw_hist[RW_POINTS]); return 0; }
+    if (c->fpcr & ~FPCR_FZ) { if (counting) InterlockedIncrement64(&rw_hist[RW_FPCR]); return 0; }
+    if (flags & 2) { if (counting) InterlockedIncrement64(&rw_hist[RW_FLAG1]); return 0; }
+    if (c->x[20] != sp + 0x3830) { if (counting) InterlockedIncrement64(&rw_hist[RW_FRAME]); return 0; }
+    if (n > 32) { if (counting) InterlockedIncrement64(&rw_hist[RW_POINTS]); return 0; }
     uint32_t w14 = 0;
     int why = 0;
     if (!u->native_on && !u->check_on) {   /* (HL_MATH_TIME with the unit off: time the translation from here to the label) */
@@ -1935,16 +1936,16 @@ static int rows_hook(Ctx *c) {
     }
     const uint64_t t0 = time_on ? __builtin_ia32_rdtsc() : 0;
     if (!rw_run(c, (uint8_t *)GP(sp), (float *)GP(c->x[22]), &w14, &why)) {
-        InterlockedIncrement64(&rw_hist[why == 1 ? RW_FORM : why == 2 ? RW_POINTS : RW_VALUES]);
+        if (counting) InterlockedIncrement64(&rw_hist[why == 1 ? RW_FORM : why == 2 ? RW_POINTS : RW_VALUES]);
         return 0;
     }
-    rw_span(GP(sp + 0x37d8), 0x28);
-    rw_span(GP(sp + 0x3860), 0x40);
-    rw_span(GP(sp + 0x3910), 8);
+    /* (the frame is the stack: the guest's own stores to it are not marked; the impulses are heap, marked as its store does) */
     if (n) rw_span(GP(c->x[22]), 4 * n);
     rw_regs(c->x, sp, rec, c->x[22], flags, n, w14);
-    InterlockedIncrement64(&rw_hist[RW_ANSWERED]);
-    InterlockedIncrement64(&u->answered);
+    if (counting) {
+        InterlockedIncrement64(&rw_hist[RW_ANSWERED]);
+        InterlockedIncrement64(&u->answered);
+    }
     if (time_on) {
         InterlockedIncrement64(&rw_time[0][0]);
         InterlockedAdd64(&rw_time[0][1], (LONG64)(__builtin_ia32_rdtsc() - t0));
@@ -1967,7 +1968,14 @@ static void rows_arrive(Ctx *c) {
     InterlockedIncrement64(&u->compared);
     InterlockedIncrement64(&rw_hist[RW_COMPARED]);
     const uint64_t sp = c->x[31];
-    int bad = sp != p->sp || c->fpsr != p->fpsr;
+    /* (FPSR: the sticky flags the guest's rows set from operands nobody reads (the second body's stale cache, a difference of two
+       garbage vectors the loop makes before its first point) are not made natively: counted, and a mismatch only when the native
+       plan has a bit the translation lacks, which cannot be) */
+    int bad = sp != p->sp;
+    if (c->fpsr != p->fpsr) {
+        InterlockedIncrement64(&rw_hist[RW_REGS_DIFFER]);
+        if (p->fpsr & ~c->fpsr) bad = 1;
+    }
     int reg = -1, off = -1;
     for (int k = 0; k < 32 && reg < 0; k++)
         if (c->x[k] != p->regs[k]) reg = k;

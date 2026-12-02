@@ -62,10 +62,6 @@ bool contact_rows_100(uint8_t* frame, const uint8_t* rec, float* imp, const floa
     uint32_t flag = 0, w14 = 0;
     float acc[kRowsMaxPoints];
     bool touched = false;
-    // (the guest also makes, before its first point, the two-bodies difference of the second body's cached velocities and the
-    // normal's product with it, which a record with one body moving never reads: the operations are made here for their
-    // flags, so that a value they give up on sends the record to the translation, which sets the sticky flags as the guest does)
-    if (n) k.mul(N, k.sub(ld(frame + 0x38a0), ld(frame + 0x38b0), L4), L4);
     for (uint32_t i = 0; i < n; i++) acc[i] = imp[i];
     for (uint32_t i = 0; i < n; i++) {
         const uint8_t* pt = rec + 0x40 + 32 * i;

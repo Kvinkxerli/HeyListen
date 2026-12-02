@@ -1809,7 +1809,7 @@ ticks, but 8 % of the function's time).
 
 ### 19.5 What remains, in order of the time it holds
 
-1. Calls with the parameters' bit 1 set (46 % of the function): the normal rows `0x8177b790 ..` (forms 0x100 / 0 / 0x200; the
+1. (Section 20 does the form 0x100 normal rows.) Calls with the parameters' bit 1 set (46 % of the function): the normal rows `0x8177b790 ..` (forms 0x100 / 0 / 0x200; the
    0x100 row loop is `0x8177bdb0 .. 0x8177bfdc`, read above), the contact-point output `0x8177e0f4 ..` for byte +6 `0x60`
    (copies the impulses into the contact point at `[record +0x20]`, then the "fire modifiers" loop `0x8177e6ac`: indirect calls
    through vtable +0x78 / +0x80 of the lists at `*(T +0x40) +0xbc8 / +0xcd8`, unread targets).
@@ -1819,3 +1819,103 @@ ticks, but 8 % of the function's time).
    operations: a native driver can call it translated, as `sil` calls its callees, once the frame it reads is laid out as the
    guest's).
 3. The Jacobian build (`0x819aeae8`) was not started.
+
+
+## 20. The contact solver `0x8177b2a0`: the normal rows of the second form, native from a hook inside the translation (unit `rows`, stream PHYS6)
+
+Section 19.5 put 46 % of the function in the calls with the parameters' bit 1 set, and the normal rows `0x8177b790 ..` are what
+those calls spend their arithmetic on. Every normal-row record the four scenes give the function has the form `0x100` (flags
+`0x500`: bit 10 set), one to a few points, one body moving, no friction kind and flag bit 1 clear; the Market's 8.5 M records
+are of it. This section is that loop, native.
+
+### 20.1 What the rows do (read from `0x8177b9d0 .. 0x8177bfdc`, `0x8177cb58`, `0x8177cbc8`)
+
+At `0x8177b9d0` the two bodies' velocity entries are already in the frame's cache (frame offsets from the stack pointer: the
+first body's linear velocity at `0x3860`, the second's at `0x3870`, their angular velocities (W's z repeated in the fourth lane)
+at `0x3880` and `0x3890`, their inverse-mass lanes at `0x38e0` and `0x38f0`, the points' right-hand-side offsets (four floats,
+taken in turn) at `0x3830`). The rows' set-up stores the normal's w twice (`0x37d8`), the pair
+`v9 * (byte +7) * (normal's w)` (`0x37e0`, `v9` the guest's callee-saved pair), the sums `0x37e8` and `0x37ec` and the "clamped"
+word `0x37f0` (all zero), byte +5 `& 0x40` (`0x37f4`) and the pair that limits the impulse (`0x37f8`: the one at frame `+0xe0`
+when the record's flag bit 2 is clear, else the one at `+0xd0`). Then, for each point in order (Gauss-Seidel):
+
+1. `s = n * (W0 - W1) + (V0 * J0 + V1 * J1)` in four lanes, `dot = (s.x + s.y) + s.z`, `vel = rhs + dot`, the target `J1.w`;
+2. the point is **skipped** when `vel >= target` (a compare of the pair, masked with a constant in the module's data page and
+   summed: non-zero) and the accumulated impulse already in the output is exactly zero;
+3. else `raw = max(limit * acc, (target - vel) * J0.w)` (two lanes; `limit` the pair above), the "clamped" word is set to all ones
+   when lane 0 is above the normal's w, and the applied impulse `dc` is the pair `v9 * ..` of the set-up where `raw` is above
+   the normal's w, else `raw`; `acc += dc.x`, the sums `0x37e8 += raw.x` and `0x37ec += dc.x`, `0x3910 += dc` (a pair), the four
+   cached vectors change by `J * (dc * inverse-mass lanes)` and by the normal times that product's fourth lane (V0 and W0 added,
+   V1 and W1 subtracted as the guest does: `V0 = J0*m0 + V0`, `V1 = J1*m1 + V1`, `W0 += n*m0.w`, `W1 -= n*m1.w`).
+
+After the last point the guest goes to `0x8177cb58` -> `0x8177cbc8` (the write-back of the velocities, then the contact-point
+output and the tail, which stay translated).
+
+### 20.2 The hook and the kernel
+
+`nx2/hl_gates.py`: a probe label written `A>B` makes the lift call `hl_math_probe_jump(c, id)` after the head of label A and
+`goto` label B when it returns non-zero (the old `A` form is unchanged). The contact solver's probe hook now lists
+`8177b9d0>8177cbc8` (id 70); `hl_math_probe_hit` sends id 81 (`0x8177cbc8`) to the check. `rows_hook` (`engine/host/hl_math.c`)
+takes the record when its flags `& 0x370` are `0x100` (no friction kind, no "two bodies" bit), flag bit 1 is clear, FPCR has
+no bit but FZ, the frame is as expected (`x20 = sp + 0x3830`) and it has at most 32 points; it runs
+`hl::math::contact_rows_100` (`hl/math/Solver.h`, four-lane `Block`s in the guest's order, the Guard's rules, nothing written
+before every value passed), then sets the registers the guest holds at the label (`x0`, `x8` .. `x15`, `x23`, `x26`; the vector
+registers and the flags are the loop's scratch, dead there: the code from `0x8177cbc8` loads what it reads) and takes the jump.
+A record it declines runs translated, as before.
+
+FPSR: the guest's rows also make, before the first point, an operation on two stale vectors of the second body's cache that
+nobody reads (a difference and a product); on the stack's garbage it now and then sets the sticky underflow flag (UFC). The native
+rows do not make it. FPSR is counted by the check (`flags-differ`), not a mismatch: the sticky flags IOC, DZC, OFC, IXC and IDC are
+set in the translated code's FPSR from the first frames, and no guest code reads it.
+
+### 20.3 The check, by replay
+
+Build `ph6d`, `HL_MATH_CHECK=1 HL_MATH_UNITS=rows`, the four scenes, maps confirmed (KakarikoVillage_Child, KokiriForest_Child,
+HyruleField_Child, Market_Child), the last report of each run (records compared: each is a record the native rows computed on
+copies of the frame and the impulses, the translation then ran for real and the frame (0x3920 bytes), the impulses, x0 .. x30,
+sp were compared where it reached `0x8177cbc8`):
+
+| scene | records of the form | compared | declined by a value rule | mismatches | unresolved |
+|---|---:|---:|---:|---:|---:|
+| Kakariko (castle-move, kakariko-village) | 98,138 | 98,137 | 0 | 0 | 0 |
+| Kokiri forest (kokiri-idle, kokiri-village) | 6,052 | 6,051 | 0 | 0 | 0 |
+| Hyrule Field (hyrule-walk, hyrule-field) | 371,737 | 371,736 | 0 | 0 | 0 |
+| Market (market-spin, market-mid) | 737,176 | 737,172 | 3 | 0 | 0 |
+
+(The one record a run does not compare is the one the run ended in.) The first build (`ph6a`) found the one thing the kernel
+had wrong: FPSR (20.2), one record in 122,000 in Kakariko. A second try that made the dead operations under the Guard
+(`ph6b`) declined every record (the stale vectors are stack garbage: NaN and subnormal patterns), which is why FPSR is only
+counted. The kernel is also tested without the game (`math_test` `contact_rows`: 3,000 random records against the same rows
+written as plain scalar code, the skip, the clamp and the declines).
+
+### 20.4 Cost
+
+`HL_MATH_TIME=1`, the Market, build `ph6d`, every other validated unit native, the rows timed from the hook's entry to its
+return (native) or from the hook to the label `0x8177cbc8` (the unit off: the translation, the label's hit included), ticks a
+record, three runs a side (a run on this machine is noisy by about 40 %, and two of the native runs were slowed to 6 to 10
+frames a second by another job on the machine: their ticks are the high ones):
+
+| native (rows on) | 286 | 374 | 566 (loaded) | median **374** |
+|---|---:|---:|---:|---|
+| translated (unit off) | 1,069 | 852 | 1,050 | median **1,050** |
+
+**Native 0.36 of the translation's ticks a record**, exact (20.3): the unit is **native by default** (`validated = 1`). The
+whole-call classes of 19.3 move less than the noise: calls with the parameters' bit 1 set (the rows are a small share of what such a
+call does; its tail, the contact-point output and the modifiers, is untouched) 109,063 / 139,148 ticks a call native against
+200,689 / 172,054 translated in the two runs of each side that were not loaded. A first build (`ph6c`) counted every record with
+atomic counters shared by the six threads and marked three stack spans as written: 437 ticks a record; the counters now run
+only under `HL_MATH_LOG`, `HL_MATH_TIME` or the check, and the stack (not marked by the guest's own stores) is not marked.
+
+### 20.5 What remains, in order of the time it holds
+
+1. The deferred rows `0x81785c60` (29 % of the function; 3,535 instructions, `0x81785c60 .. 0x81789398`; 27 indirect calls). An
+   all-thread sample of the Market (build `ph6a`, 20 s): of the 31 samples that have it on the stack 23 are its own code; the
+   functions it calls are `0x81a012e0`, `0x81775a00`, `0x81855f40` (2 each), `0x81855ca0` and `0x80171a90` (1 each): its time is
+   its own arithmetic, not its callbacks. It opens with a long set-up (a 0x5e0-byte frame, three tables read through
+   `*0x84ca7000 + 0x8c8`, the body-pair cache `0x360` .. `0x410` of the object in x5), so the next step is a probe of its paths
+   (a lift hook on its loop heads, as the contact solver's) before any driver.
+2. The bit-7 inline rows `0x8177d4b0 .. 0x8177d6ac` (form 0x100), `0x8177dba0` / `0x8177dc80` (form 0, one body, two bodies),
+   the same Gauss-Seidel loop with another Jacobian layout (one float4 a point and the target at +0x18): the hook form `A>B`
+   serves (`8177d4b0>8177dd64` for form 0, after the deferred-list appends).
+3. The per-record tail the rows leave: the contact-point output `0x8177e0f4` (the profiler call `0x8169d98c`, the float copy
+   `0x8177e460`, the fire-modifiers loop `0x8177e6ac`, 2.3 M iterations in the Market).
+4. The Jacobian build (`0x819aeae8`): not started.
