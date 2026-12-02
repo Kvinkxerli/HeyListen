@@ -224,13 +224,13 @@ bool oriented_box_box(const PreciseTransform& a, const float q[4][4], float radi
     return true;
 }
 
-// 0x80825860: the box (min, max) under the transform t. `pass`: the guest's left-over register has a bit in lanes 0 .. 2
-// and the box is returned as it is. Else: centre c = (min + max) G336p, half h = (max - min) G336p (p: the pair repeated),
+// 0x80825860: the box (min, max) under the transform t. An empty box (a minimum above its maximum in lane 0, 1 or 2: the
+// guest's compare, true lanes ORed) is returned as it is. Else: centre c = (min + max) G336p, half h = (max - min) G336p (p: the pair repeated),
 // the rotated centre cl = row2 cz + (row0 cx + row1 cy), extents E = (G80p + |row0 hx|) + (|row1 hy| + |row2 hz|) lane
 // by lane (hx, hy, hz the lanes 0, 1, 2), the binary64 centre (high + low) + cl, minus / plus E, rounded outward.
-static bool box_under_transform(Guard& g, const PreciseTransform& t, const Box& bx, bool pass, const float g80[2],
-                                const float g336[2], Box& out) {
-    if (pass) {
+static bool box_under_transform(Guard& g, const PreciseTransform& t, const Box& bx, const float g80[2], const float g336[2],
+                                Box& out) {
+    if (bx.min[0] > bx.max[0] || bx.min[1] > bx.max[1] || bx.min[2] > bx.max[2]) {
         out = bx;
         return true;
     }
@@ -269,7 +269,7 @@ static bool box_under_transform(Guard& g, const PreciseTransform& t, const Box& 
     return true;
 }
 
-// 0x81a011b0 (the left-over register: lanes 0 .. 2 hold entry floats 2, 10 and 18)
+// 0x81a011b0
 bool table_shape_box(const float en[24], const PreciseTransform& t, const float g80[2], const float g336[2], Box& out) {
     Guard g;
     if (!inputs_ordinary(g, en, 24)) return false;
@@ -282,11 +282,10 @@ bool table_shape_box(const float en[24], const PreciseTransform& t, const float 
     }
     bx.max[3] = 0.0f;
     bx.min[3] = 0.0f;
-    const bool pass = (bits(en[2]) | bits(en[10]) | bits(en[18])) != 0;
-    return box_under_transform(g, t, bx, pass, g80, g336, out);
+    return box_under_transform(g, t, bx, g80, g336, out);
 }
 
-// 0x818556f0 (the left-over register: lanes 0, 1 hold the float at shape + 132, lane 2 zero)
+// 0x818556f0 (the body's rows in x21 are what its tail tests and the helper returns its box in the out pointer)
 bool scaled_shape_box(const float s[6], uint16_t scale, const PreciseTransform& t, const float g80[2], const float g96[3],
                       const float g336[2], Box& out) {
     Guard g;
@@ -298,11 +297,11 @@ bool scaled_shape_box(const float s[6], uint16_t scale, const PreciseTransform& 
     bx.min[0] = s[4], bx.min[1] = s[5], bx.min[2] = s[3], bx.min[3] = s[3];
     bx.max[0] = s[0], bx.max[1] = s[1], bx.max[2] = s[2], bx.max[3] = s[3];
     Box r;
-    if (!box_under_transform(g, t, bx, bits(s[3]) != 0, g80, g336, r)) return false;
+    if (!box_under_transform(g, t, bx, g80, g336, r)) return false;
     float mn2[4], mx2[4], r2[4];
     for (int k = 0; k < 4; k++) {
-        mn2[k] = g.mul(r.min[k], r.min[k]);
-        mx2[k] = g.mul(r.max[k], r.max[k]);
+        mn2[k] = g.mul(t.row[0][k], t.row[0][k]);   // (the tail reads the body's rows: 0x818556f0 keeps the transform in x21)
+        mx2[k] = g.mul(t.row[1][k], t.row[1][k]);
         r2[k] = g.mul(t.row[2][k], t.row[2][k]);
     }
     const float m_lo = g.add(mn2[2], g.add(mn2[1], mn2[0]));

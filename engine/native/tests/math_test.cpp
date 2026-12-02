@@ -2643,8 +2643,10 @@ V babs(V a) {
     return a;
 }
 V row(const math::PreciseTransform& B, int r) { return {{B.row[r][0], B.row[r][1], B.row[r][2], B.row[r][3]}}; }
-// 0x80825860 on the registers v0 = min, v1 = max, v2 = the caller's left-over register
-bool helper(math::Guard& g, const math::PreciseTransform& B, V v0, V v1, V v2, const float g80[2], const float g336[2], math::Box& out) {
+// 0x80825860 on the registers v0 = min, v1 = max
+bool helper(math::Guard& g, const math::PreciseTransform& B, V v0, V v1, const float g80[2], const float g336[2], math::Box& out) {
+    V v2 = {{0, 0, 0, 0}};   // the guest's compare: lane i all ones where the minimum is above the maximum
+    for (int i = 0; i < 4; i++) v2.f[i] = v0.f[i] > v1.f[i] ? math::f32(0xffffffffu) : 0.0f;
     if ((math::bits(v2.f[0]) | math::bits(v2.f[1]) | math::bits(v2.f[2])) != 0) {
         std::memcpy(out.min, v0.f, 16), std::memcpy(out.max, v1.f, 16);
         return true;
@@ -2703,7 +2705,7 @@ bool table(const float e[24], const math::PreciseTransform& B, const float g80[2
     V vmax, vmin;
     pass(16, true, vmax);
     pass(0, false, vmin);
-    return helper(g, B, vmin, vmax, V{{e[2], e[10], e[18], 0}}, g80, g336, out);
+    return helper(g, B, vmin, vmax, g80, g336, out);
 }
 bool scaled(const float s[6], uint16_t sc, const math::PreciseTransform& B, const float g80[2], const float g96[3], const float g336[2],
             math::Box& out) {
@@ -2713,11 +2715,11 @@ bool scaled(const float s[6], uint16_t sc, const math::PreciseTransform& B, cons
     const float h = math::f32((uint32_t)sc << 16);
     g.in(h);
     if (!g.ok) return false;
-    const V v0 = {{s[0], s[1], s[2], s[3]}}, v1 = {{s[4], s[5], s[3], s[3]}}, v2 = {{s[3], s[3], 0, 0}};
+    const V v0 = {{s[0], s[1], s[2], s[3]}}, v1 = {{s[4], s[5], s[3], s[3]}};
     math::Box r;
-    if (!helper(g, B, v1, v0, v2, g80, g336, r)) return false;
-    V mn = {{r.min[0], r.min[1], r.min[2], r.min[3]}}, mx = {{r.max[0], r.max[1], r.max[2], r.max[3]}}, r2 = row(B, 2);
-    const V box1 = mn, box2 = mx;
+    if (!helper(g, B, v1, v0, g80, g336, r)) return false;
+    V mn = row(B, 0), mx = row(B, 1), r2 = row(B, 2);
+    const V box1 = {{r.min[0], r.min[1], r.min[2], r.min[3]}}, box2 = {{r.max[0], r.max[1], r.max[2], r.max[3]}};
     mx = vop(g, 2, mx, mx), r2 = vop(g, 2, r2, r2), mn = vop(g, 2, mn, mn);
     const V a = {{mn.f[0], mx.f[0], mn.f[2], mx.f[2]}};
     V lo2 = {{mn.f[1], mx.f[1], 0, 0}};
@@ -2766,14 +2768,12 @@ void shape_boxes_match_the_register_twin() {
         if (kind == 0) {
             float e[24];
             for (float& f : e) f = bb_val(wild, -5, 5);
-            if (round % 6 < 4) e[2] = e[10] = e[18] = 0.0f;   // (the left-over lanes are zero in most real tables)
             ra = math::table_shape_box(e, t, g80, g336, x);
             rb = twin::table(e, t, g80, g336, y);
-            passed[0] += ra && (math::bits(e[2]) | math::bits(e[10]) | math::bits(e[18])) != 0;
+            passed[0] += ra && (x.min[0] > x.max[0] || x.min[1] > x.max[1] || x.min[2] > x.max[2]);
         } else {
             float s[6];
             for (float& f : s) f = bb_val(wild, -5, 5);
-            if (round % 6 < 4) s[3] = 0.0f;
             const uint16_t sc = (uint16_t)(bb_rnd() % 4 ? 0x3f80 + (bb_rnd() % 0x300) : bb_rnd());
             if (round % 4 == 1) {   // unit rows and corners make the clip's condition true
                 t.row[2][0] = 1.0f, t.row[2][1] = 0.0f, t.row[2][2] = 0.0f;
@@ -2781,7 +2781,7 @@ void shape_boxes_match_the_register_twin() {
             }
             ra = math::scaled_shape_box(s, sc, t, g80, g96, g336, x);
             rb = twin::scaled(s, sc, t, g80, g96, g336, y);
-            passed[1] += ra && s[3] != 0;
+            passed[1] += ra && (s[4] > s[0] || s[5] > s[1] || s[3] > s[2]);
             clipped += ra && round % 4 == 1;
         }
         total++;

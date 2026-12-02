@@ -55,8 +55,8 @@ bool oriented_box_box(const PreciseTransform& a, const float q[4][4], float radi
 // axis i's four candidates for the minimum at entry + 32 i, for the maximum at entry + 32 i + 16; the box is the
 // lane-wise Arm FMIN / FMAX over each float4 (w lanes 0). 0x818556f0: a box in the shape's own floats (+120 .. +143)
 // clipped to a cube of half size h (a float from the 16-bit scale at shape + 118) around its centre when the three squared
-// lengths are within 1e-4 of G + 96's. Both: the box is passed unchanged when the guest's left-over vector register has
-// a bit set in its lanes 0 .. 2 (per kind, see the .cpp), otherwise taken as centre and half extents (times G + 336's
+// lengths of the transform's rows are within 1e-4 of G + 96's. Both: an empty box (a minimum above its maximum in lane 0, 1 or 2) is passed
+// unchanged, otherwise taken as centre and half extents (times G + 336's
 // pair), rotated by the transform's rows, extents (G + 80's pair + |row0 hx|) + (|row1 hy| + |row2 hz|), the centre in
 // binary64 with the high and low translation, rounded outward.
 // entry: the table entry's first 96 bytes as 24 floats. g80, g336: G's pairs; g96: G + 96's first three floats.
