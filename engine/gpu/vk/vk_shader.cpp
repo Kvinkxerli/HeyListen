@@ -586,6 +586,13 @@ public:
         // (4-byte aligned: a pointer the program reads words through. vk_bank.cpp's pointer table asks the same)
         const bool pointer = v && !(v & 3) && host->gpu_guest(v) && gpu_pool_end(v) > v;
         pointer_answers.emplace(key, pointer);
+        {   // (RX_VK_CBUF_DIAG=2: each word asked, with the answer: whether play's translations and the state list's ask the same words)
+            static const bool lvl2 = getenv("RX_VK_CBUF_DIAG") && atoi(getenv("RX_VK_CBUF_DIAG")) >= 2;
+            static std::atomic<int> told{0};
+            if (lvl2 && told++ < 3000)
+                logf("vk: cbuf ptr ask: code %016llx stage %d c%u+%x -> %d (%s)", (unsigned long long)nvn.key, (int)nvn.stage, index, offset, pointer ? 1 : 0,
+                     questions_in ? "list" : "play");
+        }
         if (pointer && ptr_out) {
             const uint32_t w = ptr_word_pack(nvn.stage, index, offset);
             if (std::find(ptr_out->begin(), ptr_out->end(), w) == ptr_out->end()) ptr_out->push_back(w);
@@ -1093,6 +1100,24 @@ void cbuf_diag_log(const Program& p, bool state_list) {
     at = 0;
     w[0] = 0;
     for (size_t k = 0; k < p.ptr_words.size() && at + 12 < (int)sizeof w; k++) at += snprintf(w + at, sizeof w - at, "%s%x", k ? "," : "", p.ptr_words[k]);
+    static const bool full = atoi(getenv("RX_VK_CBUF_DIAG")) >= 2;
+    if (full && (p.answers.size() || p.questions.size())) {   // (RX_VK_CBUF_DIAG=2: each texture descriptor: the buffer and offset of its handle, its count, the handle program, the type)
+        std::string t;
+        char one[96];
+        for (size_t k = 0; k < p.stages.size(); k++) {
+            t += k ? " | " : "";
+            for (const auto& d : p.stages[k].info.texture_descriptors) {
+                snprintf(one, sizeof one, "c%u+%x%s%s x%u%s t%d; ", d.cbuf_index, d.cbuf_offset, d.has_secondary ? "+c" : "", d.handle_is_pointer_word ? " PTR" : "", d.count,
+                         d.handle_program != ~0u ? " HP" : "", (int)d.type);
+                t += one;
+            }
+            for (const auto& d : p.stages[k].info.image_descriptors) {
+                snprintf(one, sizeof one, "img c%u+%x x%u; ", d.cbuf_index, d.cbuf_offset, d.count);
+                t += one;
+            }
+        }
+        logf("vk: cbuf diag full: %016llx %s %016llx: %s", (unsigned long long)p.key, state_list ? "list" : "play", (unsigned long long)p.variant, t.c_str());
+    }
     logf("vk: cbuf diag: %016llx %s variant %016llx: %zu answers %zu questions, descriptors (tex/img by stage) %s, %zu pointer words [%s]",
          (unsigned long long)p.key, state_list ? "list" : "play", (unsigned long long)p.variant, p.answers.size(), p.questions.size(), d, p.ptr_words.size(), w);
 }

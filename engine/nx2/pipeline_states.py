@@ -8,13 +8,14 @@ hookshot_pipeline_states_shipped.bin, whose pipelines the first start's shader p
 A list holds no game code: each record is a pipeline's stage code keys (hashes of the game's shaders, which the player's own
 hookshot_shaders.bin turns back into the shaders), the program variant's hash, and the formats and draw state baked into the pipeline.
 
-    <list>: "HKSTATE2", u32 record size (624), then the records:
+    <list>: "HKSTATE2", u32 record size (696), then the records:
             u64 code[4] (vertex or mesh, fragment, task, the header-only stage), u64 variant,
             u32 mesh, topology, targets, samples, depth format, has depth, u32 color formats[8], u8 color types[8],
             u64 blend[8], u32 vertex attributes[16], u32 attribute count, u32 strides[16], u32 divisors[16],
             u32 blend enables, channel mask, polygon mode, depth clamp, alpha to coverage, pad      (388 bytes: version 1's too)
-            u32 answers (<= 128), u32 questions (<= 96), u32 reserved (0; 1: a version 1 record carried),
-            u8 answers[128] (each answer's type, in the order the translation lists them), u8 questions[96] (each as asked)
+            u32 answers (<= 128), u32 questions (<= 96), u32 reserved (0; 1: a version 1 record carried), u32 pointer words (<= 16),
+            u32 pointer words[16] (the constant buffer words the translation found to be pointers: stage << 24 | buffer << 16 | offset),
+            u8 answers[128] (each answer's type, in the order the translation lists them), u8 questions[96] (each as asked), 4 zero bytes
     "HKSTATE1" (528 bytes: the same 388, then u32 answers (<= 24), u32 questions (<= 32), u32 answers[24] (stage, descriptor,
     image, type), u8 questions[32]) is read too. A record is the same pipeline in either version when its first 388 bytes are the same
     (the identity): the merge keeps one of them, the version 2 one, and the one that kept answers over one that kept none.
@@ -25,7 +26,7 @@ import struct
 import sys
 
 MAGIC = b"HKSTATE2"
-SIZE = 624
+SIZE = 696
 MAGIC1 = b"HKSTATE1"
 SIZE1 = 528
 CORE = 388
@@ -47,7 +48,7 @@ def read(path):
             if na > 24 or nq > 32:
                 continue
             types = bytes(struct.unpack_from("<I", r, 396 + 4 * k)[0] & 0xFF for k in range(na))
-            out.append(r[:CORE] + struct.pack("<3I", na, nq, 1) + types.ljust(128, b"\x00") + r[492:492 + nq].ljust(96, b"\x00"))
+            out.append(r[:CORE] + struct.pack("<4I", na, nq, 1, 0) + bytes(64) + types.ljust(128, b"\x00") + r[492:492 + nq].ljust(96, b"\x00") + bytes(4))
         return out
     raise SystemExit("%s: not a pipeline state list" % path)
 

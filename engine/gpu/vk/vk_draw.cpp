@@ -2003,12 +2003,17 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
             const StateRec& r = recs[variant_of[i]];
             std::vector<uint8_t> questions(r.questions, r.questions + r.nquestions);
             std::vector<Program::Answer> answers(r.v2 ? 0 : r.nanswers);
+            // (the answers' types in the order the translation lists them, a version 1 record's too: its answers are in that order, and the
+            // descriptors they name were those of the GPU it was recorded on, whose stages may be laid out otherwise (a mesh program's
+            // fallback has more); the translation here takes its own descriptors, and counts as made only when its variant is the record's)
             std::vector<uint8_t> order(r.order, r.order + (r.v2 ? r.nanswers : 0));
+            if (!r.v2)
+                for (uint32_t k = 0; k < r.nanswers; k++) order.push_back((uint8_t)(r.answers[k] & 0xFF));
             std::vector<uint32_t> ptrs(r.ptr, r.ptr + (r.v2 ? r.nptr : 0));
             for (uint32_t k = 0; k < answers.size(); k++)
                 answers[k] = {(uint16_t)(r.answers[k] >> 28), (uint16_t)(r.answers[k] >> 12 & 0xFFFF), (uint8_t)(r.answers[k] & 0xFF),
                               (r.answers[k] >> 8 & 1) != 0};
-            const Program* p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers, r.v2 ? &order : nullptr, r.v2 ? &ptrs : nullptr);
+            const Program* p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers, &order, r.v2 ? &ptrs : nullptr);
             if (p && p->variant == r.variant) variants_made++;
             if (p && !background) ensure_layout(const_cast<Program&>(*p));
             if (diag && !background && !(p && p->variant == r.variant)) {

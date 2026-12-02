@@ -7,7 +7,7 @@ user name, no guest address or host pointer. Exits 1 and says why when the file 
 
     python -I tools/release/check_states.py <list> [--title-id <16 hex digits>]...
 
-The file: "HKSTATE2" (version 1, "HKSTATE1", is checked too: it is what older lists are), u32 record size (624; 528), then the records (engine/nx2/pipeline_states.py has the layout, version 2's tail: nanswers <= 128, nquestions <= 96, one reserved word 0 or 1, the answers' types one byte each, the questions one byte each, every byte a texture type 0 to 8 (+0x80 integer, 0xFF nothing bound) and no byte past the counts; no uniform-buffer word, handle or descriptor is kept); nothing else, no
+The file: "HKSTATE2" (version 1, "HKSTATE1", is checked too: it is what older lists are), u32 record size (696; 528), then the records (engine/nx2/pipeline_states.py has the layout, version 2's tail: nanswers <= 128, nquestions <= 96, one reserved word 0 or 1, up to 16 pointer words (a stage 0 to 7, a constant buffer 0 to 18 and a 16-bit offset: which words of a buffer a translation took for pointers, never a value of one), the answers' types one byte each, the questions one byte each, every byte a texture type 0 to 8 (+0x80 integer, 0xFF nothing bound) and no byte past the counts; no uniform-buffer value, handle or descriptor is kept); nothing else, no
 other header field. Each field is checked for what it can hold, which leaves no room for an address: the five 64-bit hashes (stage
 code keys, variant) are only compared with the title ids; the blend states are 37-bit bit fields (gpu/render/rx_nvn.h
 nvn_blend_st) whose factors and equations must be NVN's; every other field is 32 bits or less and bounded by what it is (a count, a flag, a
@@ -22,7 +22,7 @@ import struct
 import sys
 
 MAGIC = b"HKSTATE2"
-SIZE = 624
+SIZE = 696
 MAGIC1 = b"HKSTATE1"
 SIZE1 = 528
 SIZES = {MAGIC: SIZE, MAGIC1: SIZE1}
@@ -65,7 +65,8 @@ U32 = [("mesh", 40, 1, lambda v: v <= 1), ("topology", 44, 1, lambda v: v <= 10)
 U32_V1 = [("answers", 388, 1, lambda v: v <= 24), ("questions", 392, 1, lambda v: v <= 32),
           ("answer", 396, 24, lambda v: v >> 28 <= 5 and (v >> 9) & 7 == 0)]
 # version 2's tail: u32 counts and a reserved word, 128 answer bytes, 96 question bytes
-U32_V2 = [("answers", 388, 1, lambda v: v <= 128), ("questions", 392, 1, lambda v: v <= 96), ("reserved", 396, 1, lambda v: v <= 1)]
+U32_V2 = [("answers", 388, 1, lambda v: v <= 128), ("questions", 392, 1, lambda v: v <= 96), ("reserved", 396, 1, lambda v: v <= 1),
+          ("pointer words", 400, 1, lambda v: v <= 16)]
 
 
 def type_ok(b):
@@ -118,10 +119,17 @@ def check(data, title_ids):
             if any(r[524:528]):
                 bad.append("%s: its padding is not zero" % where)
         elif nans <= 128 and nq <= 96:
-            if not all(type_ok(b) for b in r[400:400 + nans]) or any(r[400 + nans:528]):
+            nptr = struct.unpack_from("<I", r, 400)[0]
+            if nptr <= 16:
+                words = struct.unpack_from("<16I", r, 404)
+                if any(w >> 24 > 7 or (w >> 16 & 0xFF) > 18 for w in words[:nptr]) or any(words[nptr:]):
+                    bad.append("%s: a pointer word out of range, or words past its %d" % (where, nptr))
+            if not all(type_ok(b) for b in r[468:468 + nans]) or any(r[468 + nans:596]):
                 bad.append("%s: an answer that is no texture type, or bytes past its %d answers" % (where, nans))
-            if any(b > 8 for b in r[528:528 + nq]) or any(r[528 + nq:624]):
+            if any(b > 8 for b in r[596:596 + nq]) or any(r[596 + nq:692]):
                 bad.append("%s: a question that is no texture type, or bytes past its %d questions" % (where, nq))
+            if any(r[692:696]):
+                bad.append("%s: its padding is not zero" % where)
         if len(bad) > 40:
             bad.append("...")
             break

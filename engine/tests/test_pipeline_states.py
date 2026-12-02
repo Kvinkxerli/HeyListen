@@ -26,10 +26,10 @@ def load(name, path):
 def main():
     tool = load("pipeline_states", ROOT / "nx2" / "pipeline_states.py")
     draw = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
-    m = re.search(r"static_assert\(sizeof\(StateRec\) == (\d+)", draw)
+    m = re.search(r"static_assert\(sizeof\(StateRecV2\) == (\d+)", draw)
     if not m or int(m.group(1)) != tool.SIZE:
-        raise SystemExit("the back end's StateRec (%s bytes) and nx2/pipeline_states.py (%d) differ" % (m and m.group(1), tool.SIZE))
-    magic = re.search(r"kStateMagic\[8\] = \{([^}]*)\}", draw).group(1)
+        raise SystemExit("the back end's StateRecV2 (%s bytes) and nx2/pipeline_states.py (%d) differ" % (m and m.group(1), tool.SIZE))
+    magic = re.search(r"kStateMagic2\[8\] = \{([^}]*)\}", draw).group(1)
     if "".join(re.findall(r"'(.)'", magic)).encode() != tool.MAGIC:
         raise SystemExit("the back end's magic and the tool's differ")
     if "hookshot_pipeline_states_shipped.bin" not in draw:

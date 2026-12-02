@@ -36,6 +36,18 @@ def record(code=0x1234567890ABCDEF, blend=(2 << 3 | 1 << 10 | 2 << 17 | 1 << 24 
     return bytes(r)
 
 
+def record2(code=0x1234567890ABCDEF, nptr=1, ptr_word=3 << 24 | 4 << 16 | 0x60, answers=(2, 0x83), reserved=0):
+    """A version 2 record: the same 388 bytes, then the counts, the pointer words, the answers' types and the questions"""
+    r = bytearray(696)
+    r[:388] = record(code)[:388]
+    struct.pack_into("<4I", r, 388, len(answers), 2, reserved, nptr)
+    if nptr:
+        struct.pack_into("<I", r, 404, ptr_word)
+    r[468:468 + len(answers)] = bytes(answers)
+    r[596], r[597] = 2, 1
+    return bytes(r)
+
+
 def main():
     chk = load("check_states", ROOT / "tools" / "release" / "check_states.py")
     head = b"HKSTATE1" + struct.pack("<I", 528)
@@ -54,6 +66,18 @@ def main():
         "another magic": b"HKSTATE2" + good[8:],
         "a cut record": good[:-4],
     }
+    head2 = b"HKSTATE2" + struct.pack("<I", 696)
+    good2 = head2 + record2() + record2(code=0x99, nptr=0, answers=())
+    assert not chk.check(good2, [title]), chk.check(good2, [title])
+    cases.update({
+        "a pointer word of stage 9": head2 + record2(ptr_word=9 << 24),
+        "a pointer word of buffer 40": head2 + record2(ptr_word=40 << 16),
+        "17 pointer words": head2 + record2(nptr=17),
+        "an answer that is no texture type": head2 + record2(answers=(2, 0x49)),
+        "a version 2 record twice": head2 + record2() + record2(),
+        "a version 2 list with the version 1 size": b"HKSTATE2" + struct.pack("<I", 528) + record2(),
+        "a version 2 title id as bytes": head2 + record2() + struct.pack("<Q", title) + bytes(688),
+    })
     for what, data in cases.items():
         if not chk.check(data, [title]):
             raise SystemExit("the checker let a list with %s through" % what)
