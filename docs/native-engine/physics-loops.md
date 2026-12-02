@@ -2361,3 +2361,18 @@ The "declined by shape" column of the earlier sections is gone: every shape func
 | shapes native (default) | 4,942 | 5,111 | 5,351 | 5,111 |
 
 The translated shape boxes cost about 23,200 to 25,300 ticks each here (11,440 to 14,411 calls a run, 12 to 13 % of u3's calls: more than the 3.9 % of the main PC's Kokiri/Hyrule scenes, the Market has many of them); native, u3's mean over its answered calls moves from 3,675 .. 3,930 to 3,815 .. 3,949 with the shapes included. **0.82 of the translated u3 per call, exact: native by default.** What is left translated in u3 is the cast and the values (1,250 to 1,550 calls a run at 84,000 to 100,000 ticks: the swept cast `0x817d8c90` is the next u3 cost).
+
+## 33. sil's translated callees: what they cost inside a native `sil` call (stream PHYS-L, measurement only)
+
+`HL_MATH_TIME=1` now also times every function the native drivers call through `sil_call` (sil's callees, collide's), by address, whole (calls, ticks a call; "hl math time: driver callee"). Market, build `pl7` (commit 92617bc9), three runs (the default build, shapes native), laptop, ticks of its counter, per native `sil` call (1,367 / 1,381 / 2,485 calls; 461,000 to 504,000 ticks a call, about 44 bodies a call):
+
+| callee | calls per sil call | ticks a call | ticks per sil call | share of a sil call (3 runs) |
+|---|---:|---:|---:|---:|
+| `0x81830268` deactivation check | 30 .. 34 | 1,077 / 1,107 / 1,089 | 33,000 .. 37,000 | 7.5 / 6.6 / 8.1 % |
+| `0x8190ac00` cell set-up | 1 | 10,253 / 8,547 / 7,001 | 7,000 .. 10,000 | 2.1 / 1.7 / 1.5 % |
+| `0x8190ad60` cell lookup | 41 .. 47 | 428 / 580 / 353 | 16,500 .. 23,800 | 4.0 / 4.7 / 3.6 % |
+| `0x817d9d80` u3, answered natively | 41 .. 46 | 3,671 / 4,344 / 3,635 | about 160,000 | about 33 % |
+| `0x817d9d80` u3, declined (translated) | 0.56 .. 0.67 | 92,000 .. 107,000 | 59,000 .. 62,000 | 11.8 .. 13.4 % |
+| the motion callback `0x83a51c00` | many | 80 .. 120 | small | |
+
+So the three callees named in the order hold together about 13 % of a native `sil` call (the deactivation check alone about 7.5 %: 851 lifted lines, about 1,100 ticks, 30 to 34 calls a sil call). **The largest translated cost inside sil is not one of them: it is the 0.6 calls a sil call that u3 declines (the swept cast `0x817d8c90` and values outside the rules), 12 to 13 % of a sil call at 92,000 to 107,000 ticks each**, and the deactivation check comes after it. Not done in this stream: the native deactivation check (a second 850-line function whose reading, kernel, fuzz and check is a unit of its own) and the cast; for the frame: sil is carried by u3 (33 % answered plus 12 % declined), the callees of this section are another 13 %, the rest is the stream records and the motion steps.
