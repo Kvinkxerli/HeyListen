@@ -37,7 +37,7 @@ def main():
     args = parser.parse_args()
     text = args.source.read_text(encoding='utf-8')
     gate = block(text, 'int pcache_play_save_gate(')
-    consts = '\n'.join(re.search(r'^constexpr \S+ %s = .*$' % n, text, re.M).group(0) for n in ('kPlaySaveSpareMB', 'kPlaySaveMinS'))
+    consts = '\n'.join(re.search(r'^constexpr \S+ %s = .*$' % n, text, re.M).group(0) for n in ('kPlaySaveMinS',))
     save = block(text, 'void pipeline_cache_save(bool force)')
     if 'if (!force && !between) {' not in save or 'pcache_play_save_gate(' not in save:
         raise SystemExit('FAIL: the gate is not asked for saves in play only')
@@ -47,7 +47,7 @@ def main():
         raise SystemExit('FAIL: a put-off save loses its owed pipelines')
     if 'THREAD_MODE_BACKGROUND_BEGIN' not in save:
         raise SystemExit('FAIL: the save in play does not run in background mode')
-    fixture = '#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\n' \
+    fixture = '#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\n#include "pcache_bound.h"\n' \
               '#define CHECK(ok) do { if (!(ok)) { std::fprintf(stderr, "failed line %d\\n", __LINE__); std::exit(1); } } while (0)\n' \
               + consts + '\n' + gate + r'''
 int main() {
@@ -62,6 +62,10 @@ int main() {
     // the edge of the room rule: twice the cache plus 4 GB
     CHECK(pcache_play_save_gate(1, 2 * 1300 * MB + 4 * GB, 1300 * MB, -1) == 0);
     CHECK(pcache_play_save_gate(1, 2 * 1300 * MB + 4 * GB - 1, 1300 * MB, -1) == 1);
+    // a small cache (a fresh install's 145 MB, a bounded one): 1 GB of spare, not 4
+    CHECK(pcache_play_save_gate(1, 2 * 145 * MB + 1 * GB, 145 * MB, -1) == 0);
+    CHECK(pcache_play_save_gate(1, 2 * 145 * MB + 1 * GB - 1, 145 * MB, -1) == 1);
+    CHECK(pcache_play_save_gate(1, 4500 * MB, 145 * MB, -1) == 0);   // the RX 6600 player's 4.5 GB free
     // 0: never in play; 2: always, as before
     CHECK(pcache_play_save_gate(0, 64 * GB, 1 * MB, -1) == 3);
     CHECK(pcache_play_save_gate(2, 0, 1300 * MB, 1) == 0);
@@ -73,7 +77,7 @@ int main() {
         cpp = Path(tmp) / 'fixture.cpp'
         exe = Path(tmp) / 'fixture.exe'
         cpp.write_text(fixture, encoding='utf-8')
-        subprocess.run([args.cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', str(cpp), '-o', str(exe)], check=True)
+        subprocess.run([args.cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'gpu/vk'), str(cpp), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

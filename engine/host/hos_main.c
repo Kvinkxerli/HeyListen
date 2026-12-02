@@ -920,7 +920,12 @@ static void oot_inventory_refresh(Ctx *c, int64_t now) {
         if (oot_gamedata_string(c, 0x1d6189dau, map, sizeof map) && map[0]) {   /* Sequence_CurrentBanc */
             snprintf(line, sizeof line, "%s (%s)", map,
                      oot_gamedata_bool(c, 0xcea220d3u, &child) ? (child ? "child" : "adult") : "age not known");
+            /* (a report's log of a long run keeps its last 2 MB, six minutes of it: the map said again each minute, so that
+               the newest lines alone name where the player was; the same line as when it changed) */
+            static int64_t map_repeat_next;
+            if (!strcmp(line, logged) && now >= map_repeat_next) hos_log("map: %s", line), map_repeat_next = now + 60000000000LL;
             if (strcmp(line, logged)) {
+                map_repeat_next = now + 60000000000LL;
                 hos_log("map: %s", line), snprintf(logged, sizeof logged, "%s", line);
                 __atomic_store_n(&map_changed_ns, hos_now_ns(), __ATOMIC_RELAXED);   /* (the crash report: hos_crash_times) */
                 AcquireSRWLockExclusive(&map_lock);

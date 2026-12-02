@@ -1004,7 +1004,7 @@ static inline int hos_crash_auto_send(const char *ini) {
 enum { HOS_CRASH_LINE_LIMIT = 300, HOS_CRASH_CRASH_LINES = 80, HOS_CRASH_TAIL_LINES = 150 };
 /* (after feat/crash-report-public b4acd8920) the posted payload's size: the relay puts it on a GitHub comment (65,536 characters at
    most, with its own words around it): 48,000 bytes, of which the log's last 100 lines are never left out */
-enum { HOS_CRASH_PAYLOAD_BUDGET = 48000, HOS_CRASH_TAIL_KEEP = 100 };
+enum { HOS_CRASH_PAYLOAD_BUDGET = 48000, HOS_CRASH_TAIL_KEEP = 100, HOS_CRASH_HEAD_BUDGET = 12000 };
 enum { HOS_CRASH_MAX_VERSION = 40, HOS_CRASH_MAX_OS = 200, HOS_CRASH_MAX_RENDERER = 120, HOS_CRASH_MAX_GPU = 200,
        HOS_CRASH_MAX_CPU = 200, HOS_CRASH_MAX_MAP = 120, HOS_CRASH_MAX_OPTIONS = 4000 };
 /* A crash's first line: "CRASH: exception 0x<hex> " anywhere in it */

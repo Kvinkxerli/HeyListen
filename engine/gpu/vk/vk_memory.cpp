@@ -35,6 +35,7 @@
 #include "vk_texture.h"   // (upload_command_buffer)
 #include "vk_draw.h"      // (extern_guarded_shader_module, extern_guarded_compute)
 #include "vk_ledger.h"    // (RX_VK_LEDGER)
+#include "log_every.h"    // (a counted line logged the first few times, then once a minute)
 #include "vk_lag.h"       // (RX_VK_LAG_LOG)
 #include "vk_gprof.h"      // (RX_VK_PASS_TIMING)
 #include "import_hold.h"
@@ -2723,9 +2724,13 @@ const uint8_t* memory_as_submitted(uint64_t guest, const uint8_t* live, uint64_t
                     if (earlier_on) {
                         if (!own) {   // (the submission's capture took no page: no copy of it is that submission's)
                             const int64_t seen = st_no_own.fetch_add(1, std::memory_order_relaxed) + 1;
-                            if (seen <= 8 || seen % 1024 == 0)
+                            // (counted a page at a time: 3000 a second in the Market on an RTX 4060, 11 million in an hour, and the line
+                            // was logged every 1024th: 570 to 690 lines in a 6-minute log. The first 4, then one a minute)
+                            static LogEvery no_own_log(4, 60000);
+                            if (no_own_log.due(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                   std::chrono::steady_clock::now().time_since_epoch()).count()))
                                 logf("vk: texture read with no capture of its own submission (%lld so far, texture frame %llu): page %#llx, the "
-                                     "shadow's copy %llu (the game wrote it after the submit, or long before it)",
+                                     "shadow's copy %llu (the game wrote it after the submit, or long before it; this line: the first 4, then one a minute)",
                                      (long long)seen, (unsigned long long)texture_frame_no(), (unsigned long long)(p << 12),
                                      (unsigned long long)it->second.seq);
                         } else if (it->second.seq > own) {   // (a later capture's copy: the page was written after the submit)

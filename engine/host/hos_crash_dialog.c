@@ -30,6 +30,7 @@
 #include "hos_crash_dialog.h"
 #include "hos_crash_record.h"
 #include "hos_telemetry.h"
+#include "hos_logcut.h"
 #include "hos_perf_send.h"
 #include "../gpu/vk/crash_window_api.h"
 #include "../gpu/vk/compat/hookshot_env.h"
@@ -270,8 +271,16 @@ typedef struct RunLog {
     HosCrashLog facts;
     char *lines[HOS_CRASH_LOG_LINES];   /* (the last ones, redacted, a ring) */
     int count, next, found, diag;   /* (diag: the run said its detailed diagnostics are on: the whole ring goes into the report) */
+    /* (hos_logcut.h: the start-up block, redacted, up to the first line of play; and how many lines and bytes the log has in all) */
+    char *head[HOS_LOGCUT_HEAD_LINES];
+    int head_n, head_closed;
+    int64_t total_lines, total_bytes;
     char path[PATH_MAX_UTF8];
 } RunLog;
+static void run_log_free(RunLog *r) {
+    for (int i = 0; i < HOS_CRASH_LOG_LINES; i++) free(r->lines[i]), r->lines[i] = NULL;
+    for (int i = 0; i < HOS_LOGCUT_HEAD_LINES; i++) free(r->head[i]), r->head[i] = NULL;
+}
 static int log_is_run(const char *path, const char *run_id) {
     char *head = read_text(path, 8192, NULL);
     char want[48];
@@ -307,6 +316,12 @@ static void read_log(RunLog *r, const Who *who) {
         char *clean = redacted(who, line, n);
         if (!clean) continue;
         hos_crash_log_line(&r->facts, clean);
+        r->total_lines++, r->total_bytes += (int64_t)n;
+        if (!r->head_closed) {
+            r->head[r->head_n] = strdup(clean);
+            if (r->head[r->head_n]) r->head_n++;
+            if (r->head_n >= HOS_LOGCUT_HEAD_LINES || hos_logcut_play_started(clean)) r->head_closed = 1;
+        }
         if (!r->diag && strstr(clean, "diag: ") && strstr(clean, "crash report on")) r->diag = 1;
         free(r->lines[r->next]);
         r->lines[r->next] = clean;
@@ -661,6 +676,26 @@ static char *report_text(const Report *in, size_t *len) {
     }
     if (in->log->found) {
         const int shown = in->log->diag || in->log->count < HOS_CRASH_LOG_SHORT ? in->log->count : HOS_CRASH_LOG_SHORT;
+        const int head_keep = hos_logcut_head_keep(in->log->head_n, (int)in->log->total_lines, shown);
+        const int gap_lines = hos_logcut_gap_lines(head_keep, (int)in->log->total_lines, shown);
+        if (head_keep) {   /* (hos_logcut.h: the version, the device, the driver, the env lines: the start of the log, then the end) */
+            putf(&b, "### The start of hookshot_log.txt\n\nIts first %d lines (the home folder written %s, the user's name <user>):\n\n```\n",
+                 head_keep, in->who->windows ? "%USERPROFILE%" : "~");
+            for (int i = 0; i < head_keep; i++) {
+                put(&b, in->log->head[i]);
+                if (!*in->log->head[i] || in->log->head[i][strlen(in->log->head[i]) - 1] != '\n') put(&b, "\n");
+            }
+            if (gap_lines > 0) {
+                int64_t left = in->log->total_bytes;
+                for (int i = 0; i < head_keep; i++) left -= (int64_t)strlen(in->log->head[i]) + 1;
+                for (int i = in->log->count - shown; i < in->log->count; i++)
+                    left -= (int64_t)strlen(in->log->lines[(in->log->next - in->log->count + i + HOS_CRASH_LOG_LINES) % HOS_CRASH_LOG_LINES]) + 1;
+                char gap[160];
+                hos_logcut_gap_line(gap, sizeof gap, gap_lines, left > 0 ? left : 0);
+                putf(&b, "%s\n", gap);
+            }
+            put(&b, "```\n\n");
+        }
         putf(&b, "### The end of hookshot_log.txt\n\nIts last %d lines (the home folder written %s, the user's name <user>):\n\n```\n",
              shown, in->who->windows ? "%USERPROFILE%" : "~");
         for (int i = in->log->count - shown; i < in->log->count; i++) {
@@ -1256,16 +1291,25 @@ static void lines_free(Lines *l) {
     free(l->at);
     memset(l, 0, sizeof *l);
 }
-typedef struct Extras { Lines slow, switches; char vulkan[HOS_CRASH_LINE_LIMIT + 1]; } Extras;
+/* (the start-up block of the log, hos_logcut.h: its lines from the first, up to and with the first one that says play began, and
+   the counts that say how much lies between it and the tail) */
+typedef struct Extras {
+    Lines slow, switches, head;
+    char vulkan[HOS_CRASH_LINE_LIMIT + 1];
+    size_t head_len[HOS_LOGCUT_HEAD_LINES], tail_len[HOS_CRASH_TAIL_LINES];   /* (each line's bytes in the file) */
+    int pre_lines;          /* (the lines before the crash's first) */
+    uint64_t pre_bytes;     /* (and their bytes) */
+} Extras;
 static int crash_lines(const Shown *s, Lines *tail, Lines *crash, char *lifted, size_t lifted_cap, Extras *ex) {
     FILE *f = s->log->path[0] ? open_utf8(s->log->path, "rb") : NULL;
     if (!f) return 0;
     char line[4096], one[4096];
     Lines ring = {0};
-    int found = 0;
+    int found = 0, head_closed = 0;
     if (lifted_cap) lifted[0] = 0;
     for (uint64_t taken = 0; taken < (256ull << 20) && fgets(line, sizeof line, f);) {
-        taken += strlen(line);
+        const size_t olen = strlen(line);
+        taken += olen;
         line[strcspn(line, "\r\n")] = 0;
         if (lifted_cap && !lifted[0]) {
             const char *key = strstr(line, "object keys: lifted code ");
@@ -1287,10 +1331,24 @@ static int crash_lines(const Shown *s, Lines *tail, Lines *crash, char *lifted, 
             }
         }
         if (!found) {   /* (the lines before it: the last 150, a ring) */
-            if (ring.n < HOS_CRASH_TAIL_LINES) lines_add(&ring, line);
-            else {
+            if (ex) {   /* (and the start-up block: the lines up to the first of play) */
+                ex->pre_lines++, ex->pre_bytes += olen;
+                if (!head_closed) {
+                    ex->head_len[ex->head.n] = olen;
+                    lines_add(&ex->head, line);
+                    if (ex->head.n >= HOS_LOGCUT_HEAD_LINES || hos_logcut_play_started(line)) head_closed = 1;
+                }
+            }
+            if (ring.n < HOS_CRASH_TAIL_LINES) {
+                if (ex) ex->tail_len[ring.n] = olen;
+                lines_add(&ring, line);
+            } else {
                 free(ring.at[0]);
                 memmove(ring.at, ring.at + 1, sizeof *ring.at * (HOS_CRASH_TAIL_LINES - 1));
+                if (ex) {
+                    memmove(ex->tail_len, ex->tail_len + 1, sizeof *ex->tail_len * (HOS_CRASH_TAIL_LINES - 1));
+                    ex->tail_len[HOS_CRASH_TAIL_LINES - 1] = olen;
+                }
                 ring.at[HOS_CRASH_TAIL_LINES - 1] = strdup(line);
                 if (!ring.at[HOS_CRASH_TAIL_LINES - 1]) ring.n--;
             }
@@ -1325,7 +1383,7 @@ static int build_report(const Shown *s, Buf *json, Buf *shown, const char **why)
     Lines tail = {0}, crash = {0};
     char lifted[64] = "";
     static Extras ex;
-    lines_free(&ex.slow), lines_free(&ex.switches), ex.vulkan[0] = 0;
+    lines_free(&ex.slow), lines_free(&ex.switches), lines_free(&ex.head), ex.vulkan[0] = 0, ex.pre_lines = 0, ex.pre_bytes = 0;
     if (!crash_lines(s, &tail, &crash, lifted, sizeof lifted, &ex) || !crash.n) {
         *why = s->log->path[0] ? "The log of the run that crashed has no crash in it, so there is no report to send."
                                : "The log of the run that crashed is gone (four runs since), so there is no report to send.";
@@ -1398,21 +1456,52 @@ static int build_report(const Shown *s, Buf *json, Buf *shown, const char **why)
     int sent_lines = 0;
     {   /* (after feat/crash-report-public b4acd8920) the payload kept to HOS_CRASH_PAYLOAD_BUDGET bytes (the relay puts it on a
            GitHub comment, 65,536 characters at most): the log's newest lines, cut to 200 characters when the whole tail does not
-           fit, then the oldest left out, never fewer than the last HOS_CRASH_TAIL_KEEP */
+           fit, then the oldest left out, never fewer than the last HOS_CRASH_TAIL_KEEP. (hos_logcut.h) The same array opens with the
+           log's start-up block (the version, the device, the driver, the env lines, up to the first map line: at most
+           HOS_CRASH_HEAD_BUDGET bytes) and one line saying how much of the log lies between it and the newest lines: the relay
+           takes log_tail as it is, so the head goes in the same array, not in a field of its own */
         const size_t fixed = json->n + settings.n + 16;
         const size_t room = HOS_CRASH_PAYLOAD_BUDGET > fixed ? HOS_CRASH_PAYLOAD_BUDGET - fixed : 0;
         size_t whole = 0;
         for (int i = 0; i < tail.n; i++) whole += strlen(tail.at[i]) + 8;
-        const size_t limit = whole > room ? 200 : HOS_CRASH_LINE_LIMIT;
+        size_t head_whole = 0;
+        for (int i = 0; i < ex.head.n; i++) head_whole += strlen(ex.head.at[i]) + 8;
+        const size_t limit = whole + head_whole > room ? 200 : HOS_CRASH_LINE_LIMIT;
+        const size_t head_room = room / 3 < HOS_CRASH_HEAD_BUDGET ? room / 3 : HOS_CRASH_HEAD_BUDGET;
+        int head_fit = 0;
+        size_t head_used = 0;
+        while (head_fit < ex.head.n) {   /* (the start-up lines that fit their share) */
+            const size_t len = strlen(ex.head.at[head_fit]), one = (len < limit ? len : limit) + 8;
+            if (head_used + one > head_room) break;
+            head_used += one, head_fit++;
+        }
+        const size_t gap_cost = 160;
+        const size_t tail_room = room > head_used + gap_cost ? room - head_used - gap_cost : 0;
         int first = tail.n;
         size_t used = 0;
         while (first > 0) {
             const size_t len = strlen(tail.at[first - 1]), one = (len < limit ? len : limit) + 8;
-            if (used + one > room && tail.n - first >= HOS_CRASH_TAIL_KEEP) break;
+            if (used + one > tail_room && tail.n - first >= HOS_CRASH_TAIL_KEEP) break;
             used += one, first--;
         }
-        for (int i = first; i < tail.n; i++) put_field(json, i > first ? ",\n    " : "\n    ", NULL, tail.at[i], limit, s, devices, nd);
-        sent_lines = tail.n - first;
+        const int tail_kept = tail.n - first;
+        const int head_keep = hos_logcut_head_keep(head_fit, ex.pre_lines, tail_kept);
+        const int gap_lines = hos_logcut_gap_lines(head_keep, ex.pre_lines, tail_kept);
+        int put_n = 0;
+        for (int i = 0; i < head_keep; i++, put_n++)
+            put_field(json, put_n ? ",\n    " : "\n    ", NULL, ex.head.at[i], limit, s, devices, nd);
+        if (gap_lines > 0) {
+            uint64_t left = ex.pre_bytes;
+            for (int i = 0; i < head_keep; i++) left -= left >= ex.head_len[i] ? ex.head_len[i] : left;
+            for (int i = first; i < tail.n; i++) left -= left >= ex.tail_len[i] ? ex.tail_len[i] : left;
+            char gap[160];
+            hos_logcut_gap_line(gap, sizeof gap, gap_lines, (int64_t)left);
+            put_field(json, put_n ? ",\n    " : "\n    ", NULL, gap, limit, s, devices, nd);
+            put_n++;
+        }
+        for (int i = first; i < tail.n; i++, put_n++)
+            put_field(json, put_n ? ",\n    " : "\n    ", NULL, tail.at[i], limit, s, devices, nd);
+        sent_lines = put_n;
     }
     put(json, sent_lines ? "\n  ]" : "]");
     put(json, settings.s);
@@ -1435,7 +1524,7 @@ static int build_report(const Shown *s, Buf *json, Buf *shown, const char **why)
     if (crash.n > 12) putf(shown, "(and %d more lines of it)\n", crash.n - 12);
     putf(shown, "\nand the %d log lines before it, the last slow frames, Vulkan error and hookshot_env.txt switches when the log "
                 "has them, and every setting (Show all of it).", sent_lines);
-    free(settings.s), lines_free(&tail), lines_free(&crash), lines_free(&ex.slow), lines_free(&ex.switches);
+    free(settings.s), lines_free(&tail), lines_free(&crash), lines_free(&ex.slow), lines_free(&ex.switches), lines_free(&ex.head);
     return 1;
 }
 /* The system's curl (Windows 10 and 11 have one in System32): its path, 0 without one */
@@ -1804,7 +1893,7 @@ static int helper(const HosCrashArgs *a) {
 #endif
     if (s.verdict != HOS_CRASH_QUIET && GetSystemMetrics(SM_SHUTTINGDOWN)) {
         free(record);
-        for (int i = 0; i < HOS_CRASH_LOG_LINES; i++) free(log->lines[i]);
+        run_log_free(log);
         free(log);
         return 0;
     }
@@ -1823,7 +1912,7 @@ static int helper(const HosCrashArgs *a) {
         ledger_add(a->dir, name, 0);   /* (an end that says nothing: never shown at a start either) */
     }
     free(record);
-    for (int i = 0; i < HOS_CRASH_LOG_LINES; i++) free(log->lines[i]);
+    run_log_free(log);
     free(log);
     return 0;
 }

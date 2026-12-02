@@ -1227,6 +1227,27 @@ esac
     assert report["os"] and report["os"] not in report["cpu"] and ("threads)" not in report["os"]), ("os is the OS part only", report)
     print("PASS: a crash before the game's report lines: cpu and os split, the gpu from the log's adapters, no empty renderer")
 
+    # a long run's log: the start-up block (up to the first map line) opens log_tail, one line says how much lies between it and the
+    # newest lines, which come last (hos_logcut.h); nothing twice
+    longf = home / "long"
+    longf.mkdir()
+    (longf / "hookshot_version.txt").write_text(stamp, encoding="utf-8")
+    long_log = (["[hos host] hookshot v0.4.4 (source 9d8795dc)", "[hos host] env: RX_VK_ORDER_THREAD=1: a core is kept",
+                 "[hos host] vk: device 0: AMD Radeon RX 6600, Vulkan 1.4, driver 0x800161, type 2",
+                 "[hos host] vk: driver: AMD proprietary driver 26.11.2", "[hos Main] map: Market_Child (child)"] +
+                ["[hos host] vk: filler line number %04d of a long run with some words to make it longer" % i for i in range(1200)] +
+                ["[hos Main] map: HyruleField_Child (child)",
+                 "[hos host] CRASH: exception 0xc0000005 (write 0x10, guest 0x10) at hookshot+0x1a2b"])
+    game("crash", *long_log, folder=longf, buttons="0,1,0,0", extra={"CRASH_TEST_CURL": str(curl), "CURL_ANSWER": "sent"})
+    tail = json.loads((longf / "sent.json").read_text(encoding="utf-8"))["log_tail"]
+    # (the helper's own two first lines: its version and the run id)
+    assert tail[2] == "[hos host] hookshot v0.4.4 (source 9d8795dc)" and tail[6] == "[hos Main] map: Market_Child (child)", tail[:8]
+    assert "vk: device 0: AMD Radeon RX 6600" in tail[4] and "vk: driver: AMD proprietary driver 26.11.2" in tail[5], tail[:8]
+    assert tail[7].startswith("[... ") and "lines (about " in tail[7] and "bytes) of the log left out" in tail[7], tail[7]
+    assert tail[-1] == "[hos Main] map: HyruleField_Child (child)" and tail[-2].endswith("number 1199 of a long run with some words to make it longer"), tail[-3:]
+    assert len(tail) == 7 + 1 + 150 and len(set(tail)) == len(tail), (len(tail), "no line twice")
+    print("PASS: a long run's report keeps the log's start-up block, one line for what was left out, and its newest lines")
+
     # the resolved names (docs/crash-reports.md): the signature is the top host frame, not the build's raw offset; the
     # frame lists carry every name; the lifted code's key travels with them; the crash lines keep the names too
     names = home / "names"

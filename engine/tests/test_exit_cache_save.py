@@ -53,6 +53,8 @@ def main():
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     save = block(draw, "int caches_save_at_exit(uint32_t budget_ms) {")
     assert 'getenv("RX_VK_EXIT_SAVE")' in save, "no switch to turn it off"
+    assert "pcache_forced_save_within(budget_ms)" in save, "the close does not go through the bounded helper"
+    save = block(draw, "bool pcache_forced_save_within(uint32_t budget_ms) {")
     assert "pipeline_cache_save(true);" in save and "std::thread(" in save and ".detach();" in save, \
         "the save is not the forced one on a thread of its own"
     assert "std::chrono::milliseconds(budget_ms)" in save, "the wait is not bounded by the budget"
