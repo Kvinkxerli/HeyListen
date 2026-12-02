@@ -35,6 +35,7 @@ int hl_math_model_sphere(const hl_guest_host *host, uint64_t bounds, uint64_t ho
 typedef struct {
     uint64_t ctx, motion, record, prev, body, state, global, start;
     int shape_kind;
+    int swept;   /* 1: the swept cast (0x817d8c90) of a body with a shape box is answered (hl::math::swept_transform) */
 } hl_math_body_args;
 typedef struct {
     uint64_t block;            /* guest address of the block */

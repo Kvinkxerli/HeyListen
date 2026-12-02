@@ -4,6 +4,8 @@
 // order; the comments name the guest function the sequence is read from (by address, nothing of its code).
 #include "hl/math/Bounds.h"
 
+#include <cstring>
+
 #include "hl/math/Exact.h"
 #include "hl/math/Vec.h"
 
@@ -321,6 +323,188 @@ bool scaled_shape_box(const float s[6], uint16_t scale, const PreciseTransform& 
         if (!g.ok) return false;
     }
     out = r;
+    return true;
+}
+
+namespace {
+
+// A guest vector register as four floats, and the operations of the sequence below on it (n lanes; the Arm 64-bit forms
+// clear the upper half). Each operation goes through the Guard.
+struct R {
+    float f[4];
+};
+
+R mulv(Guard& g, const R& a, const R& b, int n) {
+    R r{};
+    for (int i = 0; i < n; i++) r.f[i] = g.mul(a.f[i], b.f[i]);
+    return r;
+}
+R addv(Guard& g, const R& a, const R& b, int n) {
+    R r{};
+    for (int i = 0; i < n; i++) r.f[i] = g.add(a.f[i], b.f[i]);
+    return r;
+}
+R subv(Guard& g, const R& a, const R& b, int n) {
+    R r{};
+    for (int i = 0; i < n; i++) r.f[i] = g.sub(a.f[i], b.f[i]);
+    return r;
+}
+R mule(Guard& g, const R& a, float e, int n) {
+    R r{};
+    for (int i = 0; i < n; i++) r.f[i] = g.mul(a.f[i], e);
+    return r;
+}
+// a scalar result: lane 0 only, the others cleared
+R sc(float v) { return R{{v, 0.0f, 0.0f, 0.0f}}; }
+// TBL with one table register: a byte of the index vector selects a byte of the data, 16 or more gives zero
+R tbl(const R& data, const uint8_t idx[16]) {
+    uint8_t d[16], o[16];
+    std::memcpy(d, data.f, 16);
+    for (int i = 0; i < 16; i++) o[i] = idx[i] < 16 ? d[idx[i]] : 0;
+    R r;
+    std::memcpy(r.f, o, 16);
+    return r;
+}
+float flip(float a) { return f32(bits(a) ^ 0x80000000u); }
+R neg(const R& a) { return R{{flip(a.f[0]), flip(a.f[1]), flip(a.f[2]), flip(a.f[3])}}; }
+
+}   // namespace
+
+// 0x817d8c90 up to the test of the body's flag +140 bit 3; the guest's register names are kept, in its order.
+bool swept_transform(const SweptIn& s, PreciseTransform& out) {
+    Guard g;
+    // the values read
+    R v0 = {{g.in(s.m120[0]), g.in(s.m120[1]), 0.0f, 0.0f}};
+    R v4 = {{g.in(s.g1040[0]), g.in(s.g1040[1]), 0.0f, 0.0f}};
+    R v5 = {{g.in(s.g1024[0]), g.in(s.g1024[1]), 0.0f, 0.0f}};
+    R v7 = {{g.in(s.g1008[0]), g.in(s.g1008[1]), 0.0f, 0.0f}};
+    R v2 = {{g.in(s.s64[0]), g.in(s.s64[1]), g.in(s.s64[2]), g.in(s.s64[3])}};
+    R v3 = {{g.in(s.orient[0]), g.in(s.orient[1]), g.in(s.orient[2]), g.in(s.orient[3])}};
+    const R g336 = {{g.in(s.g336[0]), g.in(s.g336[1]), s.g336[0], s.g336[1]}};
+    const R g96 = {{g.in(s.g96[0]), g.in(s.g96[1]), 0.0f, 0.0f}};
+    const R bo = {{g.in(s.body_orient[0]), g.in(s.body_orient[1]), g.in(s.body_orient[2]), g.in(s.body_orient[3])}};
+    const R s72 = {{g.in(s.s72[0]), g.in(s.s72[1]), g.in(s.s72[2]), g.in(s.s72[3])}};
+    const float cx = g.in(s.body_com[0]), cy = g.in(s.body_com[1]), cz = g.in(s.body_com[2]);
+    for (int k = 0; k < 3; k++) g.in(s.com[k]);
+    if (!g.ok) return false;
+    R v1, v6;
+    v0.f[2] = v0.f[0];
+    v0.f[3] = v0.f[1];
+    v2 = mulv(g, v2, v0, 4);
+    v1 = mulv(g, v2, g336, 4);                      // the angular step per lane
+    v2 = mulv(g, v1, v1, 4);
+    {   // the sum of the first three squares, in lanes 0 and 1
+        const float p = g.add(v2.f[0], v2.f[1]);
+        v2 = addv(g, R{{v2.f[2], v2.f[2], 0.0f, 0.0f}}, R{{p, p, 0.0f, 0.0f}}, 2);
+    }
+    v4 = mulv(g, v4, v2, 2);
+    v6 = R{{v3.f[2], v3.f[3], v3.f[0], v3.f[1]}};
+    v4 = addv(g, v5, v4, 2);
+    v5 = R{{v3.f[1], v6.f[0], 0.0f, 0.0f}};
+    v6 = R{{v1.f[1], v1.f[2], v1.f[3], v1.f[0]}};
+    v4 = mulv(g, v2, v4, 2);
+    v5.f[2] = v3.f[0];
+    v5.f[3] = v3.f[1];
+    v4 = addv(g, v4, v7, 2);
+    v6.f[2] = v1.f[0];
+    v6.f[3] = v1.f[1];
+    v7 = g96;
+    v5 = mulv(g, v1, v5, 4);
+    v2 = mulv(g, v2, v4, 2);
+    v6 = mulv(g, v6, v3, 4);
+    v2 = addv(g, v7, v2, 2);
+    v4 = subv(g, v6, v5, 4);
+    v6 = R{{v4.f[1], v4.f[2], v4.f[3], v4.f[0]}};
+    v5 = mulv(g, v1, v3, 4);
+    {
+        const float p = g.add(v5.f[0], v5.f[1]);
+        v7 = R{{p, p, 0.0f, 0.0f}};
+    }
+    v1 = mule(g, v1, v3.f[3], 4);
+    v5 = R{{v5.f[2], v5.f[3], v5.f[0], v5.f[1]}};
+    v6.f[2] = v4.f[0];
+    v6.f[3] = v4.f[1];
+    v4 = R{{v2.f[0], v2.f[1], v2.f[0], v2.f[1]}};
+    v2 = mule(g, v2, v3.f[3], 2);
+    v1 = addv(g, v1, v6, 4);
+    v3 = mulv(g, v3, v4, 4);
+    v4 = addv(g, v7, v5, 2);
+    v1 = addv(g, v1, v3, 4);
+    v2 = subv(g, v2, v4, 2);
+    v1.f[3] = v2.f[0];
+    v2 = mulv(g, v1, v1, 4);
+    {   // the two pairwise adds, the square root of the four squares' sum, the division by it
+        const float a = g.add(v2.f[0], v2.f[1]), b = g.add(v2.f[2], v2.f[3]);
+        const float r = g.sqrt(g.add(a, b));
+        v2 = R{{r, r, r, r}};
+    }
+    for (int k = 0; k < 4; k++) v1.f[k] = g.div(v1.f[k], v2.f[k]);
+    // the product with the body's orientation, through the tables
+    v2 = neg(bo);
+    v2.f[3] = bo.f[3];
+    v5 = tbl(v2, s.tbl[2]);
+    v2 = tbl(v2, s.tbl[3]);
+    v3 = tbl(v1, s.tbl[0]);
+    v1 = tbl(v1, s.tbl[1]);
+    v4 = mulv(g, v1, v2, 4);
+    v6 = mulv(g, v3, v5, 4);
+    v2 = mulv(g, v3, v2, 4);
+    v1 = mulv(g, v1, v5, 4);
+    v3 = subv(g, v4, v6, 4);
+    v1 = addv(g, v1, v2, 4);
+    v3 = tbl(v3, s.tbl[4]);
+    v1 = subv(g, v3, v1, 4);                        // the new orientation
+    // the rows from it (the sequence of 0x80168130), the position
+    v2 = neg(v1);
+    v4 = v2;
+    v4.f[3] = v1.f[3];
+    v3 = addv(g, v4, v4, 4);
+    v4 = mulv(g, v2, v3, 4);
+    v5 = mule(g, v3, v2.f[0], 4);
+    v2 = mule(g, v3, v2.f[1], 4);
+    v3 = mule(g, v3, v1.f[3], 4);
+    const float one_zz = g.sub(1.0f, v4.f[2]);      // (the guest's v19)
+    v6 = sc(v2.f[1]);
+    v7 = sc(v5.f[1]);
+    R v16 = sc(v3.f[2]);
+    const float v21a = g.add(v7.f[0], v16.f[0]);
+    const float v20 = v2.f[2];
+    v1 = sc(g.sub(v7.f[0], v16.f[0]));
+    v16 = R{{0.0f, 0.0f, 0.0f, 0.0f}};
+    v4 = sc(v5.f[2]);
+    const float v18 = v3.f[1];
+    v2 = sc(g.sub(one_zz, v6.f[0]));
+    v7 = sc(g.sub(one_zz, v5.f[0]));
+    R v19 = tbl(s72, s.tbl[5]);
+    v2.f[1] = v21a;
+    v1.f[1] = v7.f[0];
+    v7 = sc(g.add(v4.f[0], v18));
+    v4 = sc(g.sub(v4.f[0], v18));
+    v2.f[2] = v4.f[0];
+    const float v4n = g.add(v20, v3.f[0]), v3n = g.sub(v20, v3.f[0]);
+    v16.f[0] = g.narrow(s.com[0]);
+    v19 = mulv(g, v0, v19, 4);
+    v1.f[2] = v4n;
+    v2.f[3] = v3n;
+    v16.f[1] = g.narrow(s.com[1]);
+    v1.f[3] = v7.f[0];
+    v16.f[2] = g.narrow(s.com[2]);
+    v0 = sc(v7.f[0]);
+    v4 = mule(g, v1, cy, 4);
+    v0.f[1] = v3n;
+    v0.f[2] = g.sub(g.sub(1.0f, v5.f[0]), v6.f[0]);
+    v6 = addv(g, v16, v19, 4);
+    v3 = mule(g, v2, cx, 4);
+    v5 = mule(g, v0, cz, 4);
+    v3 = addv(g, v4, v3, 4);
+    v4 = addv(g, v5, v3, 4);
+    v3 = subv(g, v6, v4, 4);
+    if (!g.ok) return false;
+    std::memcpy(out.row[0], v2.f, 16);
+    std::memcpy(out.row[1], v1.f, 16);
+    std::memcpy(out.row[2], v0.f, 16);
+    std::memcpy(out.hi, v3.f, 16);
+    out.lo[0] = out.lo[1] = out.lo[2] = 0.0f;
     return true;
 }
 

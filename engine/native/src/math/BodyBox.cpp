@@ -219,33 +219,39 @@ bool update_impl(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& why) {
         f[k] = fmax(fmax(g.sub(hw, t), t), g.in(in.r76));
     }
 
-    // the shape's box under the body's transform: min, max
-    Box box;
-    if (!(b.flags140 & 8)) {
+    // the shape's box under a transform: min, max (0 answered, 1 a value outside the rules, 2 a shape not answered)
+    auto shape_box = [&](const PreciseTransform& xf, Box& out_box) -> int {
         if (in.shape_kind == 1) {   // 0x8173e2ac: the vertex set's box, then the convex radius
-            if (!vertex_set_box(in.vertices, in.vertex_count, b.xf, in.vertex_start, box, Fast)) return values();
+            if (!vertex_set_box(in.vertices, in.vertex_count, xf, in.vertex_start, out_box, Fast)) return 1;
             const float rr = g.mul(g.in(in.convex_radius), g.in(high_half(in.radius_scale)));
             for (int k = 0; k < 4; k++) {
-                box.max[k] = g.add(box.max[k], rr);
-                box.min[k] = g.sub(box.min[k], rr);
+                out_box.max[k] = g.add(out_box.max[k], rr);
+                out_box.min[k] = g.sub(out_box.min[k], rr);
             }
         } else if (in.shape_kind == 2) {   // 0x81a040bc
             float frame[4][4];
             std::memcpy(frame, in.box_frame, sizeof frame);
             const float bias[2] = {in.g80[0], in.g80[1]};
-            if (!oriented_box_box(b.xf, frame, in.box_radius, bias, box, Fast)) return values();
+            if (!oriented_box_box(xf, frame, in.box_radius, bias, out_box, Fast)) return 1;
         } else if (in.shape_kind == 3) {   // 0x8174bb00
-            if (!segment_box(in.vertices, b.xf, in.convex_radius, box, Fast)) return values();
+            if (!segment_box(in.vertices, xf, in.convex_radius, out_box, Fast)) return 1;
         } else if (in.shape_kind == 4) {   // 0x81a011b0
             const float g80[2] = {in.g80[0], in.g80[1]};
-            if (!table_shape_box(in.table_entry, b.xf, g80, in.g336, box)) return values();
+            if (!table_shape_box(in.table_entry, xf, g80, in.g336, out_box)) return 1;
         } else if (in.shape_kind == 5) {   // 0x818556f0
             const float g80[2] = {in.g80[0], in.g80[1]};
             const float g96[3] = {in.g96[0], in.g96[1], in.g96_2};
-            if (!scaled_shape_box(in.shape120, in.shape118, b.xf, g80, g96, in.g336, box)) return values();
+            if (!scaled_shape_box(in.shape120, in.shape118, xf, g80, g96, in.g336, out_box)) return 1;
         } else {
-            return decline(BodyDecline::shape);
+            return 2;
         }
+        return 0;
+    };
+    Box box;
+    if (!(b.flags140 & 8)) {
+        const int r = shape_box(b.xf, box);
+        if (r == 1) return values();
+        if (r == 2) return decline(BodyDecline::shape);
     } else {   // inline: the quantised local box, rotated, around the precise position plus the rotated centre
         const float s154 = g.in(high_half(b.scale154));
         float e[3];
@@ -291,6 +297,7 @@ bool update_impl(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& why) {
             up[k] = g.add(f4[k], box.max[k]);
             dn[k] = g.sub(box.min[k], f4[k]);
         }
+    const float up0[4] = {up[0], up[1], up[2], up[3]}, dn0[4] = {dn[0], dn[1], dn[2], dn[3]};   // (the swept cast's)
     float sv[12];
     for (int k = 0; k < 12; k++) sv[k] = g.in(in.s40[k]);
     const float lin[3] = {sv[6], sv[7], sv[8]};          // state +64, +68, +72
@@ -370,7 +377,33 @@ bool update_impl(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& why) {
                     dn[k] = g.add(dn[k], lo);
                 }
         } else if ((in.r32 & 0x20000) && lin2 > g.mul(kCast, g.mul(g.in(in.m104[0]), in.m104[0]))) {
-            return decline(BodyDecline::cast);
+            // the swept cast (0x817d8c90): the shape's box under the transform moved by the motion's step, grown by the
+            // margin, joins the box grown by the margin alone (the translation answers the flag +140 bit 3 half)
+            if (!in.swept_on || (b.flags140 & 8) || in.shape_kind == 0) return decline(BodyDecline::cast);
+            SweptIn si;
+            std::memcpy(si.m120, in.m120, 8);
+            std::memcpy(si.orient, in.orient, 16);
+            std::memcpy(si.com, in.com, 24);
+            std::memcpy(si.s64, in.s40 + 6, 16);
+            std::memcpy(si.s72, in.s40 + 8, 16);
+            std::memcpy(si.g96, in.g96, 8);
+            std::memcpy(si.g336, in.g336, 8);
+            std::memcpy(si.g1008, in.g1008, 8);
+            std::memcpy(si.g1024, in.g1024, 8);
+            std::memcpy(si.g1040, in.g1040, 8);
+            std::memcpy(si.body_orient, b.orient, 16);
+            for (int j = 0; j < 3; j++) si.body_com[j] = b.xf.row[j][3];
+            std::memcpy(si.tbl, in.swept_tbl, sizeof si.tbl);
+            PreciseTransform t2;
+            if (!swept_transform(si, t2)) return values();
+            Box box2;
+            const int r2 = shape_box(t2, box2);
+            if (r2 == 1) return values();
+            if (r2 == 2) return decline(BodyDecline::cast);
+            for (int k = 0; k < 4; k++) {
+                up[k] = fmax(up0[k], g.add(f4[k], box2.max[k]));
+                dn[k] = fmin(dn0[k], g.sub(box2.min[k], f4[k]));
+            }
         } else {
             bool done = false;
             if constexpr (Fast) {

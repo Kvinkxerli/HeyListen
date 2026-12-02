@@ -2528,6 +2528,12 @@ void body_box_fast_matches_scalar() {
         for (float& f : in.g336) f = bb_val(wild, 0, 0.5f);
         for (float& f : in.g512) f = bb_val(wild, 0, 0.2f);
         for (float& f : in.g640) f = bb_val(wild, 0, 1);
+        in.swept_on = bb_rnd() % 2 != 0;   // the swept cast: answered or declined, the fast and scalar forms must agree
+        for (float& f : in.g1008) f = bb_val(wild, -1, 1);
+        for (float& f : in.g1024) f = bb_val(wild, -1, 1);
+        for (float& f : in.g1040) f = bb_val(wild, -1, 1);
+        for (auto& tb : in.swept_tbl)
+            for (uint8_t& v : tb) v = (uint8_t)(bb_rnd() % 18);
         in.shape_kind = kind == 4 ? 0 : kind;
         const int n = kind == 3 ? 2 : (int)(bb_rnd() % 41);
         for (int i = 0; i < 3 * 40; i++) verts[i] = bb_val(wild, -2, 2);
@@ -2795,6 +2801,184 @@ void shape_boxes_match_the_register_twin() {
     CHECK(mism == 0 && answered[0] > 20000 && answered[1] > 20000);
 }
 
+// ---- the swept cast's second transform (0x817d8c90, PHYS-L2): the register sequence of Bounds.cpp against the same
+// arithmetic written as named scalars; with the guest's real index tables (a local dump, HL_SWEPT_TBL=<file>; the game's bytes
+// are never in the tree) the result is also checked to be a rotation ---
+namespace swept_twin {
+float flip(float a) { return math::f32(math::bits(a) ^ 0x80000000u); }
+void tbl(const float in[4], const uint8_t idx[16], float out[4]) {
+    uint8_t d[16], o[16];
+    std::memcpy(d, in, 16);
+    for (int i = 0; i < 16; i++) o[i] = idx[i] < 16 ? d[idx[i]] : 0;
+    std::memcpy(out, o, 16);
+}
+bool transform(const math::SweptIn& s, math::PreciseTransform& out) {
+    math::Guard g;
+    for (float f : s.m120) g.in(f);
+    for (float f : s.g1040) g.in(f);
+    for (float f : s.g1024) g.in(f);
+    for (float f : s.g1008) g.in(f);
+    for (float f : s.g96) g.in(f);
+    for (float f : s.g336) g.in(f);
+    for (float f : s.s64) g.in(f);
+    for (float f : s.s72) g.in(f);
+    for (float f : s.orient) g.in(f);
+    for (float f : s.body_orient) g.in(f);
+    for (float f : s.body_com) g.in(f);
+    for (double d : s.com) g.in(d);
+    if (!g.ok) return false;
+    const float* q = s.orient;
+    float A[4], sq[4];
+    for (int i = 0; i < 4; i++) A[i] = g.mul(g.mul(s.s64[i], s.m120[i & 1]), s.g336[i & 1]);
+    for (int i = 0; i < 4; i++) sq[i] = g.mul(A[i], A[i]);
+    const float t = g.add(sq[2], g.add(sq[0], sq[1]));
+    float K[2];
+    for (int j = 0; j < 2; j++) {
+        const float p = g.mul(s.g1040[j], t);
+        const float r = g.mul(t, g.add(s.g1024[j], p));
+        K[j] = g.add(s.g96[j], g.mul(t, g.add(r, s.g1008[j])));
+    }
+    const float D0 = g.sub(g.mul(A[1], q[0]), g.mul(A[0], q[1]));
+    const float D1 = g.sub(g.mul(A[2], q[1]), g.mul(A[1], q[2]));
+    const float D2 = g.sub(g.mul(A[0], q[2]), g.mul(A[2], q[0]));
+    g.sub(g.mul(A[1], q[3]), g.mul(A[3], q[1]));   // (the fourth difference: computed, unused)
+    float u[4];
+    const float w[4] = {g.add(g.mul(A[0], q[3]), D1), g.add(g.mul(A[1], q[3]), D2), g.add(g.mul(A[2], q[3]), D0),
+                        g.add(g.mul(A[3], q[3]), D1)};
+    for (int i = 0; i < 3; i++) u[i] = g.add(w[i], g.mul(q[i], K[i & 1]));
+    g.add(w[3], g.mul(q[3], K[1]));   // (lane 3 is replaced below)
+    float aq[4];
+    for (int i = 0; i < 4; i++) aq[i] = g.mul(A[i], q[i]);
+    const float s5 = g.add(aq[0], aq[1]);
+    const float z0 = g.add(s5, aq[2]), z1 = g.add(s5, aq[3]);
+    u[3] = g.sub(g.mul(K[0], q[3]), z0);
+    g.sub(g.mul(K[1], q[3]), z1);
+    const float n2 = g.add(g.add(g.mul(u[0], u[0]), g.mul(u[1], u[1])), g.add(g.mul(u[2], u[2]), g.mul(u[3], u[3])));
+    const float r = g.sqrt(n2);
+    for (float& x : u) x = g.div(x, r);
+    // the product with the conjugate of the body's orientation, through the tables
+    const float vo[4] = {flip(s.body_orient[0]), flip(s.body_orient[1]), flip(s.body_orient[2]), s.body_orient[3]};
+    float P5[4], P2[4], P3[4], P1[4];
+    tbl(vo, s.tbl[2], P5);
+    tbl(vo, s.tbl[3], P2);
+    tbl(u, s.tbl[0], P3);
+    tbl(u, s.tbl[1], P1);
+    float Y3[4], Y1[4], Y3t[4], Qn[4];
+    for (int i = 0; i < 4; i++) {
+        const float x4 = g.mul(P1[i], P2[i]), x6 = g.mul(P3[i], P5[i]), x2 = g.mul(P3[i], P2[i]), x1 = g.mul(P1[i], P5[i]);
+        Y3[i] = g.sub(x4, x6);
+        Y1[i] = g.add(x1, x2);
+    }
+    tbl(Y3, s.tbl[4], Y3t);
+    for (int i = 0; i < 4; i++) Qn[i] = g.sub(Y3t[i], Y1[i]);
+    // rows from the quaternion
+    const float nq[4] = {flip(Qn[0]), flip(Qn[1]), flip(Qn[2]), flip(Qn[3])};
+    const float dd[4] = {nq[0], nq[1], nq[2], Qn[3]};
+    float d[4], v4[4], e[4], f[4], h[4];
+    for (int i = 0; i < 4; i++) d[i] = g.add(dd[i], dd[i]);
+    for (int i = 0; i < 4; i++) {
+        v4[i] = g.mul(nq[i], d[i]);
+        e[i] = g.mul(d[i], nq[0]);
+        f[i] = g.mul(d[i], nq[1]);
+        h[i] = g.mul(d[i], Qn[3]);
+    }
+    const float one_zz = g.sub(1.0f, v4[2]);
+    float rows[3][4];
+    rows[0][0] = g.sub(one_zz, f[1]);
+    rows[0][1] = g.add(e[1], h[2]);
+    rows[0][2] = g.sub(e[2], h[1]);
+    rows[0][3] = g.sub(f[2], h[0]);
+    rows[1][0] = g.sub(e[1], h[2]);
+    rows[1][1] = g.sub(one_zz, e[0]);
+    rows[1][2] = g.add(f[2], h[0]);
+    rows[1][3] = g.add(e[2], h[1]);
+    rows[2][0] = rows[1][3];
+    rows[2][1] = rows[0][3];
+    rows[2][2] = g.sub(g.sub(1.0f, e[0]), f[1]);
+    rows[2][3] = 0.0f;
+    // the position: the state's centre of mass narrowed, plus the table-permuted velocity lanes times the motion's pair,
+    // minus the rotated local centre of mass
+    float lanes[4];
+    tbl(s.s72, s.tbl[5], lanes);
+    const float c[4] = {g.narrow(s.com[0]), g.narrow(s.com[1]), g.narrow(s.com[2]), 0.0f};
+    for (int i = 0; i < 4; i++) {
+        const float pos = g.add(c[i], g.mul(s.m120[i & 1], lanes[i]));
+        const float rot = g.add(g.mul(rows[2][i], s.body_com[2]),
+                                g.add(g.mul(rows[1][i], s.body_com[1]), g.mul(rows[0][i], s.body_com[0])));
+        out.hi[i] = g.sub(pos, rot);
+    }
+    if (!g.ok) return false;
+    std::memcpy(out.row, rows, sizeof rows);
+    out.lo[0] = out.lo[1] = out.lo[2] = 0.0f;
+    return true;
+}
+}   // namespace swept_twin
+
+void swept_transform_matches_the_twin() {
+    uint8_t real[6][16];
+    bool have = false;
+    if (const char* path = std::getenv("HL_SWEPT_TBL")) {
+        if (std::FILE* fp = std::fopen(path, "rb")) {
+            have = std::fread(real, 1, sizeof real, fp) == sizeof real;
+            std::fclose(fp);
+        }
+    }
+    int total = 0, answered = 0, mism = 0, rotations = 0, bad_rotations = 0;
+    for (int round = 0; round < 400000; round++) {
+        const bool wild = round % 3 == 2;
+        math::SweptIn s;
+        std::memset(&s, 0, sizeof s);
+        auto unit = [&](float* v) {
+            float n = 0;
+            for (int i = 0; i < 4; i++) v[i] = bb_val(false, -1, 1), n += v[i] * v[i];
+            n = std::sqrt(n) + 1e-6f;
+            for (int i = 0; i < 4; i++) v[i] /= n;
+        };
+        if (wild) {
+            for (float& f : s.orient) f = bb_val(true, -1, 1);
+            for (float& f : s.body_orient) f = bb_val(true, -1, 1);
+        } else {
+            unit(s.orient);
+            unit(s.body_orient);
+        }
+        for (float& f : s.m120) f = bb_val(wild, 0, 0.1f);
+        for (double& d : s.com) d = (double)bb_val(wild, -300, 300);
+        for (float& f : s.s64) f = bb_val(wild, -4, 4);
+        for (float& f : s.s72) f = bb_val(wild, -4, 4);
+        s.g96[0] = bb_val(wild, 0.5f, 1.5f), s.g96[1] = bb_val(wild, 0.5f, 1.5f);
+        for (float& f : s.g336) f = bb_val(wild, 0, 0.5f);
+        for (float& f : s.g1008) f = bb_val(wild, 0, 0.2f);
+        for (float& f : s.g1024) f = bb_val(wild, -0.2f, 0.2f);
+        for (float& f : s.g1040) f = bb_val(wild, -0.2f, 0.2f);
+        for (float& f : s.body_com) f = bb_val(wild, -1, 1);
+        const bool real_tables = have && round % 4 != 3;
+        if (real_tables) std::memcpy(s.tbl, real, sizeof real);
+        else
+            for (auto& tb : s.tbl)
+                for (uint8_t& v : tb) v = (uint8_t)(bb_rnd() % 18);
+        math::PreciseTransform a, b;
+        std::memset(&a, 0x5a, sizeof a), std::memset(&b, 0x5a, sizeof b);
+        const bool ra = math::swept_transform(s, a), rb = swept_twin::transform(s, b);
+        total++;
+        answered += rb;
+        if (ra != rb || (ra && std::memcmp(&a, &b, sizeof a) != 0)) {
+            if (++mism < 4) std::printf("swept transform differs from the twin: round %d answers %d %d\n", round, ra, rb);
+        }
+        if (real_tables && ra && !wild) {   // (unit quaternions in: the rows are a rotation)
+            rotations++;
+            float dot01 = 0, n0 = 0, n1 = 0, n2 = 0;
+            for (int i = 0; i < 3; i++)
+                dot01 += a.row[0][i] * a.row[1][i], n0 += a.row[0][i] * a.row[0][i], n1 += a.row[1][i] * a.row[1][i],
+                    n2 += a.row[2][i] * a.row[2][i];
+            if (std::fabs(n0 - 1) > 1e-3f || std::fabs(n1 - 1) > 1e-3f || std::fabs(n2 - 1) > 1e-3f || std::fabs(dot01) > 1e-3f)
+                bad_rotations++;
+        }
+    }
+    std::printf("swept transform/twin: %d inputs, answered %d, differences %d; real tables %s: %d rotations, %d not orthonormal\n",
+                total, answered, mism, have ? "used" : "not available (HL_SWEPT_TBL)", rotations, bad_rotations);
+    CHECK(mism == 0 && answered > 50000 && bad_rotations * 10000 <= rotations);   // (a very large step leaves the polynomial's range)
+}
+
 int main() {
     fmin_fmax_are_arms();
     outward_steps_are_the_guests();
@@ -2814,6 +2998,7 @@ int main() {
     body_box_fast_matches_scalar();
     shape_blocks_match_scalar();
     shape_boxes_match_the_register_twin();
+    swept_transform_matches_the_twin();
     body_box_inline();
     motion_step_still();
     motion_step_moving();
