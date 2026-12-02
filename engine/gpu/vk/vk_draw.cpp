@@ -2014,19 +2014,12 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
             for (uint32_t k = 0; k < answers.size(); k++)
                 answers[k] = {(uint16_t)(r.answers[k] >> 28), (uint16_t)(r.answers[k] >> 12 & 0xFFFF), (uint8_t)(r.answers[k] & 0xFF),
                               (r.answers[k] >> 8 & 1) != 0};
-            // (a version 1 record first as it was, its answers by their descriptors: its variant's hash then is the record's. Else the
-            // answers by their order: the translation here has its own descriptors, and the variant is made under its own hash, which
-            // the notes below find by the record's)
-            const Program* p = nullptr;
-            bool fit = false;
-            if (!r.v2) {
-                p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers, nullptr, nullptr);
-                fit = p && p->variant == r.variant;
-            }
-            if (!fit) {
-                p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers, &order, r.v2 ? &ptrs : nullptr);
-                fit = p && seed_variant_fit();
-            }
+            // (the answers by their order, whatever the record's version: the translation here has its own descriptors, and the variant counts
+            // as made only when it has as many answers as the record; it is made under its own hash, which the notes below find by the
+            // record's. A version 1 record's answers by descriptor were taken for made when the descriptors they name existed, though the
+            // translation had other ones: a variant that play then found by its hash and used)
+            const Program* p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers, &order, r.v2 ? &ptrs : nullptr);
+            const bool fit = p && seed_variant_fit();
             if (fit) {
                 variants_made++;
                 if (p->variant != r.variant) {
