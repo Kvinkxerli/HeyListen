@@ -65,6 +65,25 @@ bool table_shape_box(const float entry[24], const PreciseTransform& t, const flo
 bool scaled_shape_box(const float s[6], uint16_t scale, const PreciseTransform& t, const float g80[2], const float g96[3],
                       const float g336[2], Box& out);
 
+// The second precise transform of the swept cast (guest 0x817d8c90, lines up to its test of the body's flag +140 bit 3): the
+// body's transform moved by the motion's angular and linear step. Inputs, all values the guest reads: the motion's +120 pair,
+// the state's orientation (+0), centre of mass in binary64 (+16, +24, +32) and its +64 .. +79 and +72 .. +87 floats, G's
+// +96, +336, +1008, +1024 and +1040 pairs, the body's orientation (+160) and the local
+// centre of mass (the rows' w lanes), and six 16-byte index vectors of the guest's constant tables (read from guest memory
+// by the caller, never held here). The result is the new rows and the position in single precision (lo = 0).
+struct SweptIn {
+    float m120[2];
+    float orient[4];
+    double com[3];
+    float s64[4];
+    float s72[4];
+    float g96[2], g336[2], g1008[2], g1024[2], g1040[2];
+    float body_orient[4];
+    float body_com[3];
+    uint8_t tbl[6][16];
+};
+bool swept_transform(const SweptIn& in, PreciseTransform& out);
+
 // A box given as centre (3 floats) and half extents (3 floats) under a 3x4 affine matrix m (four float4 columns: the
 // rotation's three, then the translation): centre' = m0 cx + m1 cy + m2 cz + m3 with the guest's two fused
 // multiply-adds, half extents' = |m0| ex + |m1| ey + |m2| ez; out = centre' -/+ extents'.

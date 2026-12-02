@@ -5,7 +5,7 @@
 // caller gives the values the function reads and gets back the body as the function leaves it and the records it
 // appends to the thread's streams; nothing is written to the game here. It declines (returns false, the reason in
 // `why`) where the exactness rules do not cover a value, and on the paths it does not answer: a shape whose box is
-// not one of the two native kernels', the swept cast (0x817d8c90), no thread context, a stream block that is full.
+// not a native kernel's, the swept cast (0x817d8c90) of a body with the inline path (flag +140 bit 3), no thread context, a stream block that is full.
 #ifndef HL_MATH_BODY_BOX_H
 #define HL_MATH_BODY_BOX_H
 
@@ -70,6 +70,11 @@ struct BodyUpdateIn {
     float shape120[6];         // 5: shape +120 .. +143
     uint16_t shape118;         // 5: the 16-bit scale at shape +118
     float g96_2;               // 5: G +104
+    // the swept cast (0x817d8c90): whether it is answered, G's integration constants, and the six index vectors of the
+    // constant tables the guest reads (taken from guest memory by the caller)
+    bool swept_on;
+    float g1008[2], g1024[2], g1040[2];
+    uint8_t swept_tbl[6][16];
     // streams (when there is a thread context): the moved-bodies block's header, and whether the second stream is
     // there, with its block's header (blocks are the same when same_block)
     bool has_ctx;

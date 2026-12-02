@@ -4,6 +4,8 @@
 // through hl/bridge/MathBridge.h.
 #include "hl/c/hl_math.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "hl/bridge/MathBridge.h"
@@ -92,6 +94,25 @@ extern "C" int hl_math_body_box(const hl_guest_host* host, const hl_math_body_ar
     std::memcpy(in.g336, g->f336, 8);
     std::memcpy(in.g512, g->f512, 8);
     std::memcpy(in.g640, g->f640, 8);
+    std::memcpy(in.g1008, g->f1008, 8);
+    std::memcpy(in.g1024, g->f1024, 8);
+    std::memcpy(in.g1040, g->f1040, 8);
+    in.swept_on = a->swept != 0 && (r->flags & 0x20000) != 0;
+    if (in.swept_on) {   // (the guest's six constant index vectors, read where the guest reads them)
+        static const uint64_t kTables[6] = {0x83e40000ull + 1488, 0x83e41000ull + 304, 0x83e40000ull + 2512,
+                                            0x83e40000ull + 32,   0x83e40000ull + 304, 0x83e41000ull + 416};
+        for (int i = 0; i < 6; i++) std::memcpy(in.swept_tbl[i], at(kTables[i]), 16);
+        static bool dumped = false;   // (HL_MATH_SWEPT_DUMP=<file>: the six vectors once into a local file, for the fuzz test)
+        if (!dumped) {
+            dumped = true;
+            if (const char* path = std::getenv("HL_MATH_SWEPT_DUMP")) {
+                if (std::FILE* f = std::fopen(path, "wb")) {
+                    std::fwrite(in.swept_tbl, 1, sizeof in.swept_tbl, f);
+                    std::fclose(f);
+                }
+            }
+        }
+    }
     in.shape_kind = a->shape_kind;
     in.vertices = nullptr;
     in.vertex_count = 0;

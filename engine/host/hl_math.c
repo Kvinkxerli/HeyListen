@@ -262,6 +262,7 @@ static _Thread_local int bypass;   /* the check is running the translated functi
    under the gate and counts in "translated". Counts and mean ticks every 10 s with the other counters. One run with the
    units native and one with HL_MATH_UNITS naming none of them give the two sides on the same calls. */
 static int time_on;
+static int swept_cast = 1;    /* HL_MATH_SWEPT_CAST=0: u3 leaves the swept cast (0x817d8c90) to the translation (native since PHYS-L2) */
 static int shape_boxes = 1;   /* HL_MATH_SHAPE_BOXES=0: u3 declines the shapes 0x81a011b0 and 0x818556f0 (native since PHYS-L) */
 static int body_scalar;   /* HL_MATH_BODY_SCALAR=1: u3's every operation tested one at a time (the exact path, the check's twin) */
 static volatile LONG64 t_calls[UNITS][2], t_ticks[UNITS][2];
@@ -348,6 +349,8 @@ __attribute__((constructor)) static void hl_math_switches(void) {
         body_scalar = bs && atoi(bs) == 1;
         const char *sb = getenv("HL_MATH_SHAPE_BOXES");   /* (0: u3 leaves the two shapes that end in 0x80825860 to the translation) */
         shape_boxes = !(sb && atoi(sb) == 0);
+        const char *sw = getenv("HL_MATH_SWEPT_CAST");   /* (0: the swept cast stays with the translation) */
+        swept_cast = !(sw && atoi(sw) == 0);
         hl_math_set_body_scalar(body_scalar);
     }
     if (chosen && !chosen[0]) chosen = NULL;
@@ -624,7 +627,7 @@ static int run_body(Unit *u, Ctx *c) {
     const uint64_t p0 = time_on ? __builtin_ia32_rdtsc() : 0;
     const hl_math_body_args args = {.ctx = c->x[0], .motion = c->x[1], .record = c->x[2], .prev = c->x[3],
                                     .body = c->x[4], .state = c->x[5], .global = G64(BOX_BIAS_PTR),
-                                    .start = VERTEX_START, .shape_kind = shape_kind(u, c->x[4])};
+                                    .start = VERTEX_START, .shape_kind = shape_kind(u, c->x[4]), .swept = swept_cast};
     static _Thread_local hl_math_body_plan plan;
     const uint64_t p1 = time_on ? __builtin_ia32_rdtsc() : 0;
     if (!hl_math_body_box(hl_host(), &args, &plan)) {
