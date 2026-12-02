@@ -837,12 +837,12 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2321
+     "line": 2322
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: gpu/vk/vk_shader.cpp:2321 (in `translate_into()`) reads it as a text value: `Shader::Optimization::g_gm_port_this = key_listed(hex, \"EDEN_NX2_GM_PORT_PROGS\");`. No comment in the source says what it changes.",
+   "explanation": "undocumented: gpu/vk/vk_shader.cpp:2322 (in `translate_into()`) reads it as a text value: `Shader::Optimization::g_gm_port_this = key_listed(hex, \"EDEN_NX2_GM_PORT_PROGS\");`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -3325,7 +3325,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2799
+     "line": 2800
     }
    ],
    "default": "unset",
@@ -3346,7 +3346,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2798
+     "line": 2799
     }
    ],
    "default": "unset",
@@ -17293,7 +17293,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2312
+     "line": 2313
     }
    ],
    "default": "unset",
@@ -17633,7 +17633,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2224
+     "line": 2225
     }
    ],
    "default": "on (unless set to 0, false, off or no)",
@@ -18656,7 +18656,7 @@
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1041
+     "line": 1042
     }
    ],
    "default": "unset",
@@ -19482,11 +19482,11 @@
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1099
+     "line": 1100
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1109
+     "line": 1110
     }
    ],
    "default": "off (unset)",
@@ -21312,7 +21312,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2674
+     "line": 2675
     }
    ],
    "default": "unset",
@@ -21543,7 +21543,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2361
+     "line": 2362
     }
    ],
    "default": "unset",
@@ -21925,7 +21925,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1524
+     "line": 1525
     }
    ],
    "default": "unset",
@@ -22436,7 +22436,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 743
+     "line": 744
     }
    ],
    "default": "off (unset)",
@@ -23475,19 +23475,19 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 824
+     "line": 825
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 845
+     "line": 846
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1042
+     "line": 1043
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2802
+     "line": 2803
     }
    ],
    "default": "unset",
@@ -23571,7 +23571,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 887
+     "line": 888
     }
    ],
    "default": "unset",
@@ -24120,15 +24120,15 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1276
+     "line": 1277
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2337
+     "line": 2338
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2366
+     "line": 2367
     }
    ],
    "default": "unset",
@@ -24191,7 +24191,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 789
+     "line": 790
     }
    ],
    "default": "off (unset)",
@@ -26069,7 +26069,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1325
+     "line": 1326
     }
    ],
    "default": "empty (unset)",
@@ -26115,7 +26115,7 @@
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2582
+     "line": 2583
     }
    ],
    "default": "off (unset)",
@@ -26539,11 +26539,11 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2306
+     "line": 2307
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2519
+     "line": 2520
     }
    ],
    "default": "unset",
@@ -26799,7 +26799,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2434
+     "line": 2435
     }
    ],
    "default": "on (unless set to 0, false, off or no)",
@@ -26912,7 +26912,7 @@
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2346
+     "line": 2347
     }
    ],
    "default": "off (unset)",
@@ -27699,7 +27699,7 @@
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1721
+     "line": 1722
     }
    ],
    "default": "off (unset)",
@@ -27720,12 +27720,12 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1635
+     "line": 1636
     }
    ],
    "default": "unset",
    "values": "text",
-   "explanation": "undocumented: gpu/vk/vk_shader.cpp:1635 (in `disk_compact()`) reads it as a text value: `if (!pack_on() || raw_bytes < kCompactMin || getenv(\"RX_VK_NO_PROGRAM_COMPACT\")) return false;`. No comment in the source says what it changes.",
+   "explanation": "undocumented: gpu/vk/vk_shader.cpp:1636 (in `disk_compact()`) reads it as a text value: `if (!pack_on() || raw_bytes < kCompactMin || getenv(\"RX_VK_NO_PROGRAM_COMPACT\")) return false;`. No comment in the source says what it changes.",
    "comment": null,
    "documented_in": null,
    "source": "undocumented",
@@ -28306,7 +28306,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1310
+     "line": 1311
     }
    ],
    "default": "the engine's own value",
@@ -28327,7 +28327,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1307
+     "line": 1308
     }
    ],
    "default": "the engine's own value",
@@ -28348,7 +28348,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1305
+     "line": 1306
     }
    ],
    "default": "off (unset)",
@@ -29429,7 +29429,7 @@
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2981
+     "line": 2982
     }
    ],
    "default": "off (unset)",
@@ -30406,7 +30406,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1420
+     "line": 1421
     }
    ],
    "default": "unset",
@@ -31156,11 +31156,11 @@
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 1042
+     "line": 1043
     },
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 2802
+     "line": 2803
     }
    ],
    "default": "off (unset)",
@@ -31793,7 +31793,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 3129
+     "line": 3130
     }
    ],
    "default": "on (unless set to 0, false, off or no)",
@@ -33445,7 +33445,7 @@
    "files": [
     {
      "path": "gpu/vk/vk_shader.cpp",
-     "line": 3092
+     "line": 3093
     }
    ],
    "default": "off (unset)",
