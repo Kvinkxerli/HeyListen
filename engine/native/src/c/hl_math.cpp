@@ -59,6 +59,11 @@ extern "C" int hl_math_model_sphere(const hl_guest_host* host, uint64_t bounds, 
     return 1;
 }
 
+namespace {
+volatile int body_scalar_on = 0;
+}
+extern "C" void hl_math_set_body_scalar(int on) { body_scalar_on = on; }
+
 extern "C" int hl_math_body_box(const hl_guest_host* host, const hl_math_body_args* a, hl_math_body_plan* plan) {
     auto at = [host](uint64_t guest) { return host->ptr(host->user, guest); };
     auto u64 = [&](uint64_t guest) { uint64_t v; std::memcpy(&v, at(guest), 8); return v; };
@@ -138,7 +143,7 @@ extern "C" int hl_math_body_box(const hl_guest_host* host, const hl_math_body_ar
     }
     math::BodyUpdateOut out;
     math::BodyDecline why = math::BodyDecline::none;
-    if (!math::body_box_update(in, out, why)) {
+    if (!(body_scalar_on ? math::body_box_update_scalar(in, out, why) : math::body_box_update(in, out, why))) {
         plan->decline = (int)why;
         return 0;
     }

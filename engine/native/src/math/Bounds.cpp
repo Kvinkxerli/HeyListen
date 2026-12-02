@@ -5,6 +5,7 @@
 #include "hl/math/Bounds.h"
 
 #include "hl/math/Exact.h"
+#include "hl/math/Vec.h"
 
 #if defined(__clang__)
 #pragma clang fp contract(off)
@@ -43,6 +44,31 @@ bool vertex_set_box(const float* vertices, int32_t n, const PreciseTransform& t,
     for (int k = 0; k < 4; k++) {
         mn[k] = start[k];
         mx[k] = f32(bits(start[k]) ^ 0x80000000u);
+    }
+    // The four lanes of a vertex are one block (physics-loops.md 31): the rows and the starting bound are tested once (the
+    // transform's 19 floats and the start are `in`-tested above), each vertex's three coordinates once, each product and sum
+    // by the clean operations (the lanes' results are tested, the operands are clean), the FMIN / FMAX of clean operands
+    // need no test. The block's one mask is tested at the end; when it is not empty the scalar loop below runs, and decides
+    // (the block's rules, built with FZ set, are the Guard's: it gives up on exactly the values the Guard gives up on).
+    if (n > 0) {
+        Block bk(true);
+        const F4 r0 = load4(t.row[0]), r1 = load4(t.row[1]), r2 = load4(t.row[2]);
+        F4 vmn = load4(start), vmx = load4(mx);
+        for (int32_t i = 0; i < n; i++) {
+            const float* p = vertices + 3 * i;
+            bk.chk(_mm_setr_ps(p[0], p[1], p[2], 0.0f), lanes(7));
+            const F4 a = bk.mulc(r0, splat(p[0]));
+            const F4 b = bk.mulc(r1, splat(p[1]));
+            const F4 c = bk.mulc(r2, splat(p[2]));
+            const F4 v = bk.addc(c, bk.addc(a, b));
+            vmn = bk.minc(vmn, v);
+            vmx = bk.maxc(vmx, v);
+        }
+        if (bk.ok()) {
+            store4(mn, vmn);
+            store4(mx, vmx);
+            n = 0;
+        }
     }
     for (int32_t i = 0; i < n; i++) {
         const float* p = vertices + 3 * i;

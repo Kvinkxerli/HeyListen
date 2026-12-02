@@ -91,6 +91,9 @@ struct BodyUpdateOut {
 };
 
 bool body_box_update(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& why);
+// The same function with every operation tested one at a time (hl/math/Exact.h's Guard): the exact path of the fast one's
+// blocks, and the reference the fuzz test compares it with. Same results and same declines, only slower.
+bool body_box_update_scalar(const BodyUpdateIn& in, BodyUpdateOut& out, BodyDecline& why);
 
 }   // namespace hl::math
 

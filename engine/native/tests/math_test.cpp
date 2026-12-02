@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 #include <initializer_list>
 #include <limits>
 
@@ -2454,6 +2455,131 @@ void deferred_scan() {
 }
 }   // namespace
 
+
+// ---- the body box's block form against its scalar one (physics-loops.md 31) ----
+// body_box_update (blocks where the lanes allow) and body_box_update_scalar (every operation through the Guard) are given
+// the same random inputs, ordinary, special (NaN, infinity, subnormal, zero, extreme) in a few lanes, on every path (moving or
+// still, the three native shapes and the inline box, the growth branches, the stream records, the full block, the swept cast):
+// the answers, the reasons of the declines and every byte of the results must be equal.
+uint64_t bb_state = 0x853c49e6748fea9bull;
+uint32_t bb_rnd() {
+    bb_state = bb_state * 6364136223846793005ull + 1442695040888963407ull;
+    return (uint32_t)(bb_state >> 33);
+}
+float bb_unit() { return (float)(bb_rnd() & 0xffffff) / 16777216.0f; }
+float bb_val(bool wild, float lo, float hi) {
+    if (wild && bb_rnd() % 48 == 0) {
+        static const uint32_t sp[] = {0x7fc00000u, 0x7f800000u, 0xff800000u, 0x00000001u, 0x007fffffu, 0x80000001u, 0x00800000u,
+                                      0x7f7fffffu, 0x00000000u, 0x80000000u, 0x00800001u, 0x7f000000u, 0x7f800001u, 0x1f000000u,
+                                      0x5f7f0000u, 0x1e000000u, 0x3f800000u, 0xbf800000u};
+        return f32(sp[bb_rnd() % (sizeof sp / sizeof sp[0])]);
+    }
+    const uint32_t r = bb_rnd() % 40;
+    if (r == 0) return 0.0f;
+    if (r == 1) return -0.0f;
+    return lo + (hi - lo) * bb_unit();
+}
+
+void body_box_fast_matches_scalar() {
+    int total = 0, answered = 0, declined[(int)math::BodyDecline::count] = {}, moving_answered = 0, mism = 0;
+    std::vector<float> verts(3 * 40);
+    for (int round = 0; round < 400000; round++) {
+        const bool wild = round % 3 != 0;
+        math::BodyUpdateIn in;
+        std::memset(&in, 0, sizeof in);
+        math::Body& b = in.body;
+        for (auto& row : b.xf.row)
+            for (float& f : row) f = bb_val(wild, -1, 1);
+        for (float& f : b.xf.hi) f = bb_val(wild, -300, 300);
+        for (float& f : b.xf.lo) f = bb_val(wild, -1e-4f, 1e-4f);
+        b.xf.hi[3] = bb_val(wild, 0.0f, 0.6f);
+        for (float& f : b.orient) f = bb_val(wild, -1, 1);
+        const int kind = round % 5;   // 0 other, 1 convex, 2 oriented box, 3 segment, 4 inline
+        b.flags = (bb_rnd() % 4 == 0) ? 0 : 0x400;
+        b.flags |= (uint16_t)((bb_rnd() % 3) ? 0 : 0x10);
+        b.flags140 = kind == 4 ? 8 : 0;
+        b.id = bb_rnd();
+        b.at176 = ((uint64_t)bb_rnd() << 32) | bb_rnd();
+        b.scale154 = (uint16_t)(wild && bb_rnd() % 30 == 0 ? bb_rnd() : 0x3c00 + bb_rnd() % 0x800);
+        b.b156 = (uint8_t)bb_rnd();
+        for (uint8_t& e : b.ext157) e = (uint8_t)bb_rnd();
+        for (int k = 0; k < 3; k++) b.box_hi[k] = b.xf.hi[k] + (bb_rnd() % 4 ? 3.0f : -0.01f) + bb_val(wild, -1, 1);
+        b.box_hi[3] = b.xf.hi[2] - 3.0f;
+        b.box_lo[0] = b.xf.hi[0] - 3.0f, b.box_lo[1] = b.xf.hi[1] - 3.0f;
+        if (bb_rnd() % 6 == 0)
+            for (int k = 0; k < 3; k++) b.box_hi[k] = b.xf.hi[k] + 1;
+        for (float& f : in.m48) f = bb_val(wild, 0, 2);
+        for (float& f : in.m64) f = bb_val(wild, 0, 60);
+        in.m80 = bb_val(wild, bb_rnd() % 4 ? 0.0f : -1.0f, 0.2f);
+        for (float& f : in.m96) f = bb_val(wild, 0, 2);
+        for (float& f : in.m104) f = bb_val(wild, 0, 2);
+        for (float& f : in.m120) f = bb_val(wild, 0, 0.1f);
+        in.r76 = bb_val(wild, 0, 0.1f);
+        in.r32 = (bb_rnd() % 3 == 0 ? 0x80u : 0u) | (bb_rnd() % 3 == 0 ? 0x20000u : 0u) | (bb_rnd() % 5 == 0 ? 0x300u : 0u);
+        for (int k = 0; k < 8; k++) in.prev[k] = bb_rnd() % 3 ? (k < 4 ? -500.0f : 500.0f) : bb_val(wild, -400, 400);
+        for (float& f : in.orient) f = bb_val(wild, -1, 1);
+        for (int k = 0; k < 3; k++) in.com[k] = bb_rnd() % 4 ? (double)bb_val(wild, -300, 300) : (double)b.xf.hi[k];
+        const bool still = bb_rnd() % 5 == 0;
+        for (float& f : in.s40) f = still ? 0.0f : bb_val(wild, -4, 4);
+        if (!still && bb_rnd() % 4 == 0) in.s40[6] = in.s40[7] = in.s40[8] = 0.0f;   // (linear still, angular not)
+        if (!still && bb_rnd() % 5 == 0) in.s40[9] = in.s40[10] = in.s40[11] = 0.0f;
+        for (float& f : in.g80) f = bb_val(wild, 0, 0.1f);
+        for (float& f : in.g96) f = bb_val(wild, 1, 20);
+        for (float& f : in.g336) f = bb_val(wild, 0, 0.5f);
+        for (float& f : in.g512) f = bb_val(wild, 0, 0.2f);
+        for (float& f : in.g640) f = bb_val(wild, 0, 1);
+        in.shape_kind = kind == 4 ? 0 : kind;
+        const int n = kind == 3 ? 2 : (int)(bb_rnd() % 41);
+        for (int i = 0; i < 3 * 40; i++) verts[i] = bb_val(wild, -2, 2);
+        in.vertices = verts.data();
+        in.vertex_count = kind == 3 ? 2 : n;
+        in.convex_radius = bb_val(wild, 0, 0.2f);
+        in.radius_scale = (uint16_t)(0x3c00 + bb_rnd() % 0x400);
+        alignas(16) float frame[4][4];
+        for (auto& row : frame)
+            for (float& f : row) f = bb_val(wild, 0, 3);
+        in.box_frame = &frame[0][0];
+        in.box_radius = bb_val(wild, 0, 0.2f);
+        alignas(16) float start[4] = {f32(0x7f7fffeeu), f32(0x7f7fffeeu), f32(0x7f7fffeeu), f32(0x7f7fffeeu)};
+        if (wild && bb_rnd() % 40 == 0) start[bb_rnd() % 4] = bb_val(true, -1, 1);
+        in.vertex_start = start;
+        in.has_ctx = bb_rnd() % 12 != 0;
+        in.header1 = bb_rnd() % 25 == 0 ? 0x00fd0fd0u + (bb_rnd() % 3) * 16 : ((bb_rnd() % 100) << 16) | (32 + 16 * (bb_rnd() % 200));
+        in.has_stream2 = bb_rnd() % 4 != 0;
+        in.header2 = bb_rnd() % 25 == 0 ? 0x00fd0fd0u : ((bb_rnd() % 100) << 16) | (32 + 16 * (bb_rnd() % 200));
+        in.same_block = bb_rnd() % 4 == 0;
+        math::BodyUpdateOut oa, ob;
+        std::memset(&oa, 0xa5, sizeof oa), std::memset(&ob, 0xa5, sizeof ob);
+        math::BodyDecline wa = math::BodyDecline::count, wb = math::BodyDecline::count;
+        const bool ra = math::body_box_update(in, oa, wa), rb = math::body_box_update_scalar(in, ob, wb);
+        total++;
+        bool same = ra == rb && wa == wb;
+        if (ra && rb) {
+            same = same && std::memcmp(&oa.body, &ob.body, sizeof oa.body) == 0 && std::memcmp(oa.written, ob.written, 192) == 0 &&
+                   oa.append1 == ob.append1 && oa.append2 == ob.append2;
+            if (same && oa.append1)
+                same = oa.add1.at == ob.add1.at && oa.add1.header == ob.add1.header && oa.add1.len == ob.add1.len &&
+                       std::memcmp(oa.add1.rec, ob.add1.rec, oa.add1.len) == 0;
+            if (same && oa.append2)
+                same = oa.add2.at == ob.add2.at && oa.add2.header == ob.add2.header && oa.add2.len == ob.add2.len &&
+                       std::memcmp(oa.add2.rec, ob.add2.rec, oa.add2.len) == 0;
+            answered++;
+            if (b.flags & 0x400) moving_answered++;
+        } else if (!ra && !rb) {
+            declined[(int)wb]++;
+        }
+        if (!same) mism++;
+        if (!same && mism < 4)
+            std::printf("body box fast/scalar differ: round %d, kind %d, answers %d %d, why %d %d\n", round, kind, ra, rb, (int)wa, (int)wb);
+    }
+    std::printf("body box fast/scalar: %d inputs, %d answered (%d moving), declined: values %d shape %d cast %d no_ctx %d block_full %d, differences %d\n",
+                total, answered, moving_answered, declined[(int)math::BodyDecline::values], declined[(int)math::BodyDecline::shape],
+                declined[(int)math::BodyDecline::cast], declined[(int)math::BodyDecline::no_ctx],
+                declined[(int)math::BodyDecline::block_full], mism);
+    CHECK(mism == 0);
+    CHECK(answered > 20000 && moving_answered > 15000 && declined[(int)math::BodyDecline::values] > 5000);
+}
+
 int main() {
     fmin_fmax_are_arms();
     outward_steps_are_the_guests();
@@ -2470,6 +2596,7 @@ int main() {
     body_box_still_box_shape();
     body_box_declines();
     body_box_moving();
+    body_box_fast_matches_scalar();
     body_box_inline();
     motion_step_still();
     motion_step_moving();
