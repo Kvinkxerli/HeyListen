@@ -20,8 +20,8 @@ def main():
     args = parser.parse_args()
     fails = []
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
-    if "void (*gpu_wrote)(uint64_t guest, uint64_t size, uint64_t value);\n} MkwVkHost;" not in api:
-        fails.append("vk_api.h: gpu_wrote is the host table's last member")
+    if "void (*gpu_wrote)(uint64_t guest, uint64_t size, uint64_t value);" not in api or "int (*gpu_ranges_exact)(uint64_t (*out)[2], int max);\n} MkwVkHost;" not in api:
+        fails.append("vk_api.h: gpu_wrote is in the host table, followed by gpu_ranges_exact (version 25) as the last member")
     internal = (ROOT / "gpu/vk/vk_internal.h").read_text(encoding="utf-8")
     body = internal[internal.index("inline void trace_gpu("):]
     body = body[:body.index("\n}\n")]
@@ -29,7 +29,7 @@ def main():
     if first > body.index("vk_timeline_completed()") or "MKWVK_TRACE_WRITEBACK" not in body[:first] or "MKWVK_TRACE_LAZY" not in body[:first]:
         fails.append("vk_internal.h trace_gpu: the write-backs go to gpu_wrote before (and without) the trace's GPU query")
     rx = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
-    if not re.search(r"hos_out_select, hos_bare_head_live, hos_gpu_wrote,\n};", rx):
+    if not re.search(r"hos_out_select, hos_bare_head_live, hos_gpu_wrote, hos_gpu_guest_ranges_exact,\n};", rx):
         fails.append("rx_backend.c: the host table's gpu_wrote is hos_gpu_wrote")
     glue = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
     crash = glue[glue.index("static LONG WINAPI report_crash("):]
