@@ -201,6 +201,13 @@ int main() {
                     sink += out.body.q76;
                 }
         }, kRounds * kCases);
+        const double scalar = ticks([&] {
+            for (int i = 0; i < kRounds; i++)
+                for (Case& c : cases) {
+                    math::body_box_update_scalar(c.in, out, why);
+                    sink += out.body.q76;
+                }
+        }, kRounds * kCases);
         double verts = 0;
         if (r.kind == 1) {
             math::Box box;
@@ -237,8 +244,8 @@ int main() {
             if (!ok) surface = -1;
         }
         std::printf("   C surface (one body) %7.1f ns\n", surface);
-        std::printf("%-22s answered %2d/%d  update %7.1f ns  vertex-set box %7.1f ns  copy-in+out %6.1f ns\n", r.name, answered,
-                    kCases, whole, verts, copy);
+        std::printf("%-22s answered %2d/%d  blocks %7.1f ns  scalar %7.1f ns  (vertex-set box, blocks %7.1f ns)  copy-in+out %6.1f ns\n", r.name, answered,
+                    kCases, whole, scalar, verts, copy);
     }
     return 0;
 }
