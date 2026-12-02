@@ -269,6 +269,7 @@ static void col_time_report(void);
 static void sv_time_report(void);
 static void ct_report(void);
 static void rw_report(void);
+static void sc_report(void);
 static void dl_report(void);
 static void tc_report(void);
 static void live_log(void);
@@ -279,6 +280,7 @@ static void time_report(void) {
     sv_time_report();
     ct_report();
     rw_report();
+    sc_report();
     for (int i = 0; i < UNITS; i++) {
         if (!t_calls[i][0] && !t_calls[i][1]) continue;
         hos_log("hl math time: %s: native %lld calls, %.0f ticks a call; translated %lld calls, %.0f ticks a call",
@@ -769,12 +771,34 @@ typedef struct {
 } Sil;
 
 /* a guest call from the frame, with the guest's return address */
+/* HL_MATH_TIME=1: the functions a native driver calls (sil's, collide's), timed whole by address (a measurement, PHYS-L): calls and ticks */
+enum { SC_N = 32 };
+static volatile LONG64 sc_fn[SC_N];
+static volatile LONG64 sc_t[SC_N][2];
+static void sc_note(uint64_t fn, uint64_t ticks) {
+    for (int k = 0; k < SC_N; k++) {
+        const LONG64 was = InterlockedCompareExchange64(&sc_fn[k], (LONG64)fn, 0);
+        if (was == 0 || (uint64_t)was == fn) {
+            InterlockedIncrement64(&sc_t[k][0]);
+            InterlockedAdd64(&sc_t[k][1], (LONG64)ticks);
+            return;
+        }
+    }
+}
+static void sc_report(void) {
+    for (int k = 0; k < SC_N; k++)
+        if (sc_fn[k])
+            hos_log("hl math time: driver callee %#llx: %lld calls, %.0f ticks a call, %.1f M ticks", (unsigned long long)sc_fn[k],
+                    (long long)sc_t[k][0], (double)sc_t[k][1] / sc_t[k][0], sc_t[k][1] / 1e6);
+}
 static uint64_t sil_call(Sil *s, uint64_t fn, uint64_t ret) {
     Ctx *c = s->c;
     c->x[31] = s->sp;
     c->x[29] = s->fp;
     c->x[30] = ret;
+    const uint64_t t0 = time_on ? __builtin_ia32_rdtsc() : 0;
     a64_icall(c, fn);
+    if (time_on) sc_note(fn, __builtin_ia32_rdtsc() - t0);
     return c->x[0];
 }
 static uint64_t sil_vcall(Sil *s, uint64_t obj, uint32_t slot, uint64_t ret) {
