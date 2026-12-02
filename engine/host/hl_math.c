@@ -192,7 +192,8 @@ enum { U2, AFFINE, U1, SPHERE, U3, SIL, SUPPORT, RELXF, BEND, LINK, CLOTHBOX, BE
    (Havok Cloth) over the same four: 431,246 and 946,047 calls compared, no mismatch;
    clothbox over the same four (build ph1g): 829,207 calls, no mismatch; bendlink (build ph2a, Kokiri with the village
    save): no mismatch (physics-loops.md 14.5); range (build ph2c): no mismatch (14.6); stretch (build ph2d, the four corrected scenes): no mismatch
-   (14.7); subint (build ph4c, the four scenes): 195,181 calls compared, no mismatch (17.4) */
+   (14.7); subint (build ph4c, the four scenes): 195,181 calls compared, no mismatch (17.4); rows7, tailcopy and defscan (builds ph7c and
+   ph7e, the four scenes): no mismatch (physics-loops.md 21, 22, 23); tailscan is by construction and off */
 static Unit units[UNITS] = {
     [U2] = {.name = "u2", .guest = 0x81a040bcULL, .validated = 1, .native = u2_native, .out_at = u2_out,
             .inputs = u2_inputs},
@@ -244,7 +245,7 @@ static Unit units[UNITS] = {
     /* (the same function's fire-modifier loops, the entries that cannot match stepped over from a hook: tailscan) */
     [TAILSCAN] = {.name = "tailscan", .guest = 0x8177b2a0ULL, .validated = 0},
     /* (the deferred rows' search loop, from a hook inside the translation of 0x81785c60: dl_hook) */
-    [DEFSCAN] = {.name = "defscan", .guest = 0x81785c60ULL, .validated = 0},
+    [DEFSCAN] = {.name = "defscan", .guest = 0x81785c60ULL, .validated = 1},
 };
 
 /* ---- switches ---- */
