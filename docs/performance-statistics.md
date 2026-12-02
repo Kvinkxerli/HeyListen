@@ -96,7 +96,7 @@ time and it is removed. Performance summaries are never published per player: wh
 
 | Field | Type | Required | Limits | What it is |
 |---|---|---|---|---|
-| `v` | integer | yes |  | The format's version: 1 |
+| `v` | integer | yes |  | The format's version: 2 |
 | `version` | string | yes | ≤ 40 characters | The game's version |
 | `cpu` | string |  | ≤ 120 characters | The CPU |
 | `dlss_model` | string |  | ≤ 40 characters | The network DLSS draws with, by its preset's letter (`K`, `M`, `L`, `E`, ...), `default` (NVIDIA's own pick) or `none` while DLSS or DLAA is not what upscales |
@@ -179,11 +179,12 @@ no ID, so two summaries can't be tied to one player.
 ### Pipeline states (`/telemetry/pipelines`, at most 1.5 MiB)
 
 The game keeps a list of the graphics pipelines it has asked for (`hookshot_pipeline_states.bin`, the same format as the shipped
-list `profile/pipeline_states.bin`, installed as `hookshot_pipeline_states_shipped.bin`). A record is 528 bytes of hashes of the
-game's shader stages, texture and vertex formats and draw-state numbers: **no shader code, no game data, no title id, no path**
+list `profile/pipeline_states.bin`, installed as `hookshot_pipeline_states_shipped.bin`). A record is 696 bytes (version 2, `HKSTATE2`; version 1, 528 bytes, is still read) of hashes of the
+game's shader stages, texture and vertex formats, draw-state numbers, the types of the textures the shader was told about (one byte each, in
+the order the translation lists them) and which constant buffer words it took for pointers (stage, buffer, 16-bit offset; never a value): **no shader code, no game data, no title id, no path**
 (`tools/release/check_states.py` is the rule for a record and the game applies it to each one before it is queued). At exit
 (and when the window closes) the game takes the records that are **not in the shipped list**, once each, and leaves out the ones
-it queued before (`hookshot_pipeline_states_sent.bin` keeps their hashes). At most 1,800 a session (under 1 MB); the rest
+it queued before (`hookshot_pipeline_states_sent.bin` keeps their hashes). At most 1,400 a session (under 1 MB); the rest
 wait for the next session. With nothing new, or no shipped list to compare with, nothing is queued.
 
 | Field | Type | Limits | What it is |
@@ -195,15 +196,15 @@ wait for the next session. With nothing new, or no shipped list to compare with,
 | `shader_stamp` | string | 16 hex digits | The shader translation's stamp (`program_cache_stamp`: the translator, the depth mode, the GPU's mesh-shader mode, the C++ library) |
 | `vendor_id` | integer | | The GPU's PCI vendor id (4318 NVIDIA, 4098 AMD, 32902 Intel) |
 | `driver` | string | ≤ 60 characters | The GPU driver as the performance summary's `driver` says it; the server derives the class |
-| `record_size` | integer | | 528 |
-| `count` | integer | 1 to 1800 | The records in `states` |
-| `states` | string | base64 | A state list file, as `nx2/pipeline_states.py` and `tools/release/check_states.py` read it: `HKSTATE1`, a little-endian u32 528, then `count` records. Decoded it can be written to disk and merged as it is |
+| `record_size` | integer | | 696 |
+| `count` | integer | 1 to 1400 | The records in `states` |
+| `states` | string | base64 | A state list file, as `nx2/pipeline_states.py` and `tools/release/check_states.py` read it: `HKSTATE2`, a little-endian u32 696, then `count` records. Decoded it can be written to disk and merged as it is |
 
 Example (the records cut short):
 
 ```json
-{"v": 1, "version": "v0.4.0", "release": true, "state_stamp": "0123456789abcdef", "shader_stamp": "fedcba9876543210",
- "vendor_id": 4318, "driver": "NVIDIA 566.36", "record_size": 528, "count": 2, "states": "SEtTVEFURTEQAgAA..."}
+{"v": 2, "version": "v0.4.0", "release": true, "state_stamp": "0123456789abcdef", "shader_stamp": "fedcba9876543210",
+ "vendor_id": 4318, "driver": "NVIDIA 566.36", "record_size": 696, "count": 2, "states": "SEtTVEFURTIQuAIA..."}
 ```
 
 Never sent: the GPU's name or device id, the CPU, the OS, the PC's name or folders, the user name, any ID. The file in

@@ -17,7 +17,9 @@ a release, pushes a tag or posts anything. (The Windows files are not code-signe
    only reach other players through this step (v0.3.2 to v0.4.4 shipped the list of 14 Nov unchanged, while the relay held
    1,689 states it lacked). Export the relay's records into a new folder, one list per state stamp, and keep the lists
    whose record layout is the tree's (`engine/nx2/translator_files.py` `state_stamp`, or an older stamp when `StateRec`
-   in `engine/gpu/vk/vk_draw.cpp` has not changed since). Players' records are data from outside: run
+   in `engine/gpu/vk/vk_draw.cpp` has not changed since: version 1 records, `HKSTATE1`, 528 bytes, and version 2, `HKSTATE2`, 696
+   bytes, are both read and merged into a version 2 list, one record per pipeline (the first 388 bytes), the one with the answers
+   kept, then the version 2 one, winning). Players' records are data from outside: run
    `python -I tools/release/check_states.py <list>` on each, then merge, the shipped list first:
    `python -I engine/nx2/pipeline_states.py --out profile/pipeline_states.bin profile/pipeline_states.bin <lists>`
    (the development PCs' own `hookshot_pipeline_states.bin` may be added the same way), check the result again, and start
