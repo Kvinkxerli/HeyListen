@@ -65,6 +65,11 @@ struct BodyUpdateIn {
     const float* box_frame;    // box: shape +128, four float4
     float box_radius;          // box: shape +104
     const float* vertex_start; // the starting bound of 0x81746440 (4 floats)
+    // kinds 4 (0x81a011b0) and 5 (0x818556f0): the shape's floats and G's constants they read
+    float table_entry[24];     // 4: the first 96 bytes of the table entry
+    float shape120[6];         // 5: shape +120 .. +143
+    uint16_t shape118;         // 5: the 16-bit scale at shape +118
+    float g96_2;               // 5: G +104
     // streams (when there is a thread context): the moved-bodies block's header, and whether the second stream is
     // there, with its block's header (blocks are the same when same_block)
     bool has_ctx;

@@ -2625,6 +2625,176 @@ void shape_blocks_match_scalar() {
     CHECK(mism == 0 && taken[0] > 5000 && taken[1] > 5000 && taken[2] > 5000);
 }
 
+// ---- the two shape boxes that end in 0x80825860, against a register-for-register twin (PHYS-L) ----
+// The twin follows the guest's sequence on four-lane registers (as the helper uses them, shuffles written out), every
+// operation through the Guard; the production functions are written lane-wise. Both must agree on the answer and every byte.
+namespace twin {
+struct V {
+    float f[4];
+};
+V vop(math::Guard& g, int op, V a, V b, int lanes = 4) {   // 0 add, 1 sub, 2 mul
+    V r = {{0, 0, 0, 0}};
+    for (int i = 0; i < lanes; i++) r.f[i] = op == 0 ? g.add(a.f[i], b.f[i]) : op == 1 ? g.sub(a.f[i], b.f[i]) : g.mul(a.f[i], b.f[i]);
+    return r;
+}
+V dupe(float x) { return {{x, x, x, x}}; }
+V babs(V a) {
+    for (float& f : a.f) f = math::f32(math::bits(f) & 0x7fffffffu);
+    return a;
+}
+V row(const math::PreciseTransform& B, int r) { return {{B.row[r][0], B.row[r][1], B.row[r][2], B.row[r][3]}}; }
+// 0x80825860 on the registers v0 = min, v1 = max
+bool helper(math::Guard& g, const math::PreciseTransform& B, V v0, V v1, const float g80[2], const float g336[2], math::Box& out) {
+    V v2 = {{0, 0, 0, 0}};   // the guest's compare: lane i all ones where the minimum is above the maximum
+    for (int i = 0; i < 4; i++) v2.f[i] = v0.f[i] > v1.f[i] ? math::f32(0xffffffffu) : 0.0f;
+    if ((math::bits(v2.f[0]) | math::bits(v2.f[1]) | math::bits(v2.f[2])) != 0) {
+        std::memcpy(out.min, v0.f, 16), std::memcpy(out.max, v1.f, 16);
+        return true;
+    }
+    for (int r = 0; r < 3; r++)
+        for (float f : B.row[r]) g.in(f);
+    for (float f : B.hi) g.in(f);
+    for (float f : B.lo) g.in(f);
+    g.in(g80[0]), g.in(g80[1]), g.in(g336[0]), g.in(g336[1]);
+    const V pair336 = {{g336[0], g336[1], g336[0], g336[1]}}, pair80 = {{g80[0], g80[1], g80[0], g80[1]}};
+    V s = vop(g, 0, v0, v1);
+    V d = vop(g, 1, v1, v0);
+    s = vop(g, 2, s, pair336);
+    d = vop(g, 2, d, pair336);
+    V r0 = row(B, 0), r1 = row(B, 1), r2 = row(B, 2);
+    V v5 = babs(vop(g, 2, r1, dupe(d.f[1])));
+    V v4 = babs(vop(g, 2, r0, dupe(d.f[0])));
+    V v0n = babs(vop(g, 2, r2, dupe(d.f[2])));
+    V c1 = vop(g, 2, r0, dupe(s.f[0]));
+    V c3 = vop(g, 2, r1, dupe(s.f[1]));
+    V c2 = vop(g, 2, r2, dupe(s.f[2]));
+    c1 = vop(g, 0, c1, c3);
+    v4 = vop(g, 0, pair80, v4);
+    v0n = vop(g, 0, v5, v0n);
+    c1 = vop(g, 0, c2, c1);     // the rotated centre
+    v0n = vop(g, 0, v4, v0n);   // the extents
+    const double hi[4] = {(double)B.hi[0], (double)B.hi[1], (double)B.hi[2], (double)B.hi[3]};
+    const double lo[4] = {(double)B.lo[0], (double)B.lo[1], (double)B.lo[2], (double)B.lo[2]};
+    double P[4], L[4], H[4];
+    for (int k = 0; k < 4; k++) {
+        const double p = g.add(hi[k], lo[k]);
+        P[k] = g.add(p, (double)c1.f[k]);
+        L[k] = g.sub(P[k], (double)v0n.f[k]);
+        H[k] = g.add(P[k], (double)v0n.f[k]);
+    }
+    for (int k = 0; k < 4; k++) {
+        out.min[k] = g.narrow(math::outward_min_bits(L[k]));
+        out.max[k] = g.narrow(math::outward_max_bits(H[k]));
+    }
+    return g.ok;
+}
+bool table(const float e[24], const math::PreciseTransform& B, const float g80[2], const float g336[2], math::Box& out) {
+    math::Guard g;
+    for (int i = 0; i < 24; i++) g.in(e[i]);
+    if (!g.ok) return false;
+    auto pass = [&](int base, bool mx, V& r) {   // three float4 at entry + base, + 32, + 64: x, y, z, w rows then max / min
+        const float* q[3] = {e + base / 4, e + base / 4 + 8, e + base / 4 + 16};
+        V x = {{q[0][0], q[1][0], q[2][0], 0}}, y = {{q[0][1], q[1][1], q[2][1], 0}}, z = {{q[0][2], q[1][2], q[2][2], 0}},
+          w = {{q[0][3], q[1][3], q[2][3], 0}};
+        for (int i = 0; i < 4; i++) {
+            const float a = mx ? math::fmax(x.f[i], y.f[i]) : math::fmin(x.f[i], y.f[i]);
+            const float b = mx ? math::fmax(z.f[i], w.f[i]) : math::fmin(z.f[i], w.f[i]);
+            r.f[i] = mx ? math::fmax(a, b) : math::fmin(a, b);
+        }
+    };
+    V vmax, vmin;
+    pass(16, true, vmax);
+    pass(0, false, vmin);
+    return helper(g, B, vmin, vmax, g80, g336, out);
+}
+bool scaled(const float s[6], uint16_t sc, const math::PreciseTransform& B, const float g80[2], const float g96[3], const float g336[2],
+            math::Box& out) {
+    math::Guard g;
+    for (int i = 0; i < 6; i++) g.in(s[i]);
+    for (int i = 0; i < 3; i++) g.in(g96[i]);
+    const float h = math::f32((uint32_t)sc << 16);
+    g.in(h);
+    if (!g.ok) return false;
+    const V v0 = {{s[0], s[1], s[2], s[3]}}, v1 = {{s[4], s[5], s[3], s[3]}};
+    math::Box r;
+    if (!helper(g, B, v1, v0, g80, g336, r)) return false;
+    V mn = row(B, 0), mx = row(B, 1), r2 = row(B, 2);
+    const V box1 = {{r.min[0], r.min[1], r.min[2], r.min[3]}}, box2 = {{r.max[0], r.max[1], r.max[2], r.max[3]}};
+    mx = vop(g, 2, mx, mx), r2 = vop(g, 2, r2, r2), mn = vop(g, 2, mn, mn);
+    const V a = {{mn.f[0], mx.f[0], mn.f[2], mx.f[2]}};
+    V lo2 = {{mn.f[1], mx.f[1], 0, 0}};
+    lo2 = vop(g, 0, lo2, a, 2);
+    const V hi2 = {{a.f[2], a.f[3], a.f[0], a.f[1]}};
+    lo2 = vop(g, 0, hi2, lo2, 2);
+    V f1 = {{g.add(r2.f[0], r2.f[1]), g.add(r2.f[0], r2.f[1]), 0, 0}};
+    f1 = vop(g, 0, f1, V{{r2.f[2], r2.f[2], 0, 0}}, 2);
+    const V v = {{lo2.f[0], lo2.f[1], f1.f[0], f1.f[1]}};
+    const float gap = math::f32(0x38d1b717u);
+    bool ok = true;
+    for (int k = 0; k < 3; k++) ok = ok && gap >= math::fabs_bits(g.sub(v.f[k], g96[k]));
+    if (!g.ok) return false;
+    if (ok) {
+        g.in(g336[0]), g.in(g336[1]);
+        const V sum = vop(g, 0, box1, box2);
+        const V c = vop(g, 2, sum, V{{g336[0], g336[1], g336[0], g336[1]}});
+        const V lo = vop(g, 1, c, dupe(h)), hi = vop(g, 0, c, dupe(h));
+        for (int k = 0; k < 4; k++) {
+            r.min[k] = math::fmax(box1.f[k], lo.f[k]);
+            r.max[k] = math::fmin(box2.f[k], hi.f[k]);
+        }
+        if (!g.ok) return false;
+    }
+    out = r;
+    return true;
+}
+}   // namespace twin
+
+void shape_boxes_match_the_register_twin() {
+    int answered[2] = {}, passed[2] = {}, clipped = 0, total = 0, mism = 0;
+    for (int round = 0; round < 400000; round++) {
+        const bool wild = round % 3 != 0;
+        math::PreciseTransform t;
+        for (auto& row : t.row)
+            for (float& f : row) f = bb_val(wild, -1, 1);
+        for (float& f : t.hi) f = bb_val(wild, -300, 300);
+        for (float& f : t.lo) f = bb_val(wild, -1e-4f, 1e-4f);
+        const float g80[2] = {bb_val(wild, 0, 0.1f), bb_val(wild, 0, 0.1f)};
+        const float g336[2] = {wild && bb_rnd() % 4 == 0 ? bb_val(true, 0, 1) : 0.5f, 0.5f};
+        const float g96[3] = {1.0f, 1.0f, 1.0f};
+        math::Box x, y;
+        std::memset(&x, 0x5a, sizeof x), std::memset(&y, 0x5a, sizeof y);
+        bool ra, rb;
+        const int kind = round & 1;
+        if (kind == 0) {
+            float e[24];
+            for (float& f : e) f = bb_val(wild, -5, 5);
+            ra = math::table_shape_box(e, t, g80, g336, x);
+            rb = twin::table(e, t, g80, g336, y);
+            passed[0] += ra && (x.min[0] > x.max[0] || x.min[1] > x.max[1] || x.min[2] > x.max[2]);
+        } else {
+            float s[6];
+            for (float& f : s) f = bb_val(wild, -5, 5);
+            const uint16_t sc = (uint16_t)(bb_rnd() % 4 ? 0x3f80 + (bb_rnd() % 0x300) : bb_rnd());
+            if (round % 4 == 1) {   // unit rows and corners make the clip's condition true
+                t.row[2][0] = 1.0f, t.row[2][1] = 0.0f, t.row[2][2] = 0.0f;
+                s[0] = 1, s[1] = 0, s[2] = 0, s[4] = -1, s[5] = 0;
+            }
+            ra = math::scaled_shape_box(s, sc, t, g80, g96, g336, x);
+            rb = twin::scaled(s, sc, t, g80, g96, g336, y);
+            passed[1] += ra && (s[4] > s[0] || s[5] > s[1] || s[3] > s[2]);
+            clipped += ra && round % 4 == 1;
+        }
+        total++;
+        answered[kind] += rb;
+        if (ra != rb || (ra && std::memcmp(&x, &y, sizeof x) != 0)) {
+            if (++mism < 4) std::printf("shape box differs from the twin: round %d kind %d answers %d %d\n", round, kind, ra, rb);
+        }
+    }
+    std::printf("shape boxes/twin: %d inputs, answered table %d scaled %d (passed through %d, %d; clip tried %d), differences %d\n", total,
+                answered[0], answered[1], passed[0], passed[1], clipped, mism);
+    CHECK(mism == 0 && answered[0] > 20000 && answered[1] > 20000);
+}
+
 int main() {
     fmin_fmax_are_arms();
     outward_steps_are_the_guests();
@@ -2643,6 +2813,7 @@ int main() {
     body_box_moving();
     body_box_fast_matches_scalar();
     shape_blocks_match_scalar();
+    shape_boxes_match_the_register_twin();
     body_box_inline();
     motion_step_still();
     motion_step_moving();
