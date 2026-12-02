@@ -345,6 +345,9 @@ for _name in ("nx2/test_texture_phi_dominance.py", "nx2/test_unsigned_image_type
     SKIP[_name] = ({"windows"}, "needs spirv-val: checked on Linux")
 # (glslang: likewise a Linux runner package. The headers it checks are SPIR-V, the same on every platform)
 SKIP["tests/test_fsr3_shaders.py"] = ({"windows"}, "needs glslang: checked on Linux")
+# (owner, 2 Dec 2026: the co-op net test starts a freshly built program that opens sockets, and Windows' firewall then asks the
+# player of that PC about it at every run of the suite, loopback or not)
+SKIP["tests/test_coop_net.py"] = ({"windows"}, "opens sockets (Windows' firewall asks about each freshly built program): checked on Linux")
 
 
 def which(*names):
