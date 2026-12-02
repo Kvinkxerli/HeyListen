@@ -709,7 +709,8 @@ Shader::Profile make_profile(bool wide) {
 
 Shader::HostTranslateInfo host_info() {
     Shader::HostTranslateInfo h{};
-    h.support_handle_table_arrays = handle_tables_other_mode ? (handle_tables_on() ? false : handle_tables_can) : handle_tables_on();
+    h.support_handle_table_arrays = handle_tables_on();
+    if (handle_tables_other_mode) h.support_handle_table_arrays = !h.support_handle_table_arrays && handle_tables_can;   // (the diagnostics' probe)
     h.support_float64 = true;
     h.support_float16 = float16_shaders();   // (without shaderFloat16 the game's f16 math lowered to f32: GTX 10xx, issue 98)
     h.support_int64 = true;

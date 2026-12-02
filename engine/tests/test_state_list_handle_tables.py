@@ -32,7 +32,7 @@ need("noted from the questions of a" in draw, "the log counts the records noted 
 
 # the probe: the other mode is thread-local, host_info follows it, and a probe's program is destroyed and not kept
 need("thread_local bool handle_tables_other_mode" in shader, "the probe's mode is per thread")
-need("handle_tables_other_mode ?" in shader.split("Shader::HostTranslateInfo host_info()")[1][:300], "host_info follows the probe's mode")
+need("if (handle_tables_other_mode) h.support_handle_table_arrays" in shader.split("Shader::HostTranslateInfo host_info()")[1][:400], "host_info follows the probe's mode")
 k = shader.index("if (handle_tables_other_mode) {   // (a probe")
 need(shader.index("return nullptr;", k) < shader.index("programs[p->key]", k), "a probe returns before the program is registered")
 need("vkDestroyShaderModule" in shader[k:k + 300], "a probe destroys the modules it made")
