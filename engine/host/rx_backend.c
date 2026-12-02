@@ -76,6 +76,7 @@ void hos_mark_written(const void *p, size_t n);
 static void host_log(const char *line) { hos_log("%s", line); }
 #if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
 int hos_gpu_guest_ranges(uint64_t (*out)[2], int max);
+int hos_gpu_guest_ranges_exact(uint64_t (*out)[2], int max);   /* (host/nvdrv.c, REFONTE) */
 /* The soft write watch's marks (rt/a64.h A64_MARK, hos_mark_written) over the GPU-visible ranges, read and cleared:
    the Vulkan back end's own collection (gpu/render's rx_collect_written works only with the WebGPU renderer started).
    One consumer: with Vulkan the WebGPU renderer never runs. */
@@ -90,6 +91,11 @@ int hos_gpu_guest_ranges(uint64_t (*out)[2], int max);
    for the next scan, as collect_in leaves a mark set after its own load of that byte (the scan was never a snapshot: it reads
    marks one after another while the game runs). The block reads are plain loads of bytes others store atomically, as
    collect_in's skip checks always were (x86-64: a byte load is atomic). tests/test_collect_fast.py compares the page lists. */
+/* (REFONTE M3, HOS_COLD_WATCH, host/hos_coldwatch.c) a cold region's block of 256 marks is not read, except in a sweep */
+extern uint8_t *a64_cold;
+extern int hos_cold_on;
+int hos_cold_sweep_now(void);
+void hos_cold_late_mark(uint64_t page);
 static int collect_fast_on(void) {
     static int v = -1;
     if (v < 0) {
@@ -105,6 +111,7 @@ static inline void collect_take(uint64_t p, uint32_t **out, size_t *n, size_t *c
     }
 }
 static int64_t collect_in_fast(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
+    const int cold = __atomic_load_n(&hos_cold_on, __ATOMIC_ACQUIRE), sweep = cold ? hos_cold_sweep_now() : 1;
     size_t n = 0, cap = 4096;
     uint32_t *out = hos_xmalloc(cap * sizeof *out, "the written pages' list");
     for (int r = 0; r < nranges; r++) {
@@ -114,9 +121,14 @@ static int64_t collect_in_fast(const uint64_t (*ranges)[2], int nranges, uint32_
         uint64_t p = lo >> 12;
         while (p < p1) {
             if (p + 256 <= p1) {   /* (256 pages a look; the marked bytes taken from the block as read) */
+                if (cold && !(p & 255) && a64_cold[p >> 8] == 2 && !sweep) {
+                    p += 256;
+                    continue;
+                }
                 uint64_t w[32], any = 0;
                 memcpy(w, &a64_dirty[p], 256);
                 for (int k = 0; k < 32; k++) any |= w[k];
+                if (any && cold && a64_cold[p >> 8]) hos_cold_late_mark(p);
                 if (any)
                     for (int k = 0; k < 32; k++)
                         for (int b = 0; w[k] && b < 8; b++)
@@ -151,6 +163,7 @@ static int64_t collect_in_fast(const uint64_t (*ranges)[2], int nranges, uint32_
 }
 static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
     if (collect_fast_on()) return collect_in_fast(ranges, nranges, pages);
+    const int cold = __atomic_load_n(&hos_cold_on, __ATOMIC_ACQUIRE), sweep = cold ? hos_cold_sweep_now() : 1;
     size_t n = 0, cap = 4096;
     uint32_t *out = hos_xmalloc(cap * sizeof *out, "the written pages' list");
     for (int r = 0; r < nranges; r++) {
@@ -159,9 +172,14 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
         if (p1 > A64_DIRTY_PAGES) p1 = A64_DIRTY_PAGES;
         for (uint64_t p = lo >> 12; p < p1;) {
             if (!(p & 255) && p + 256 <= p1) {   /* (256 pages at a time while none is marked: the ranges are mostly clean) */
+                if (cold && a64_cold[p >> 8] == 2 && !sweep) {   /* (HOS_COLD_WATCH: read-only since its marks were last clear) */
+                    p += 256;
+                    continue;
+                }
                 uint64_t w[32], any = 0;
                 memcpy(w, &a64_dirty[p], 256);
                 for (int k = 0; k < 32; k++) any |= w[k];
+                if (any && cold && a64_cold[p >> 8]) hos_cold_late_mark(p);
                 if (!any) {
                     p += 256;
                     continue;
@@ -323,7 +341,7 @@ static MkwVkHost vk_host = {   /* (not const: trace_gpu set when HL_TRACE is on)
     host_watch_guest_writes, hos_pad_raw, hos_binding, hos_bind, host_aspect_ratio, host_take_key_press,
     hos_mouse_pointer, hos_mic_count, hos_mic_name, hos_mic_select, hos_sdl_gyro_status, hos_log_flush, hos_prompts_face,
     host_romfs_dir, NULL, hos_perf_info, host_out_of_memory, host_no_usable_gpu, hos_profile_pc, hos_profile_build_id, hos_profile_threads, hos_oot_player_seen,
-    hos_out_count, hos_out_name, hos_out_id, hos_out_select, hos_bare_head_live, hos_gpu_wrote,
+    hos_out_count, hos_out_name, hos_out_id, hos_out_select, hos_bare_head_live, hos_gpu_wrote, hos_gpu_guest_ranges_exact,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

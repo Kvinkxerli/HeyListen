@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     source = (ROOT / "gpu" / "vk" / "vk_memory.cpp").read_text(encoding="utf-8")
-    start = source.index("BufferRef gpu_buffer_bind(")
+    start = source.index("BufferRef gpu_buffer_bind_main(uint64_t gpu, uint64_t size, bool written) {")
     body = source[start:source.index("\n}\n", start)]
     if not re.search(r"const bool par = par_active\.load\(", body):
         raise SystemExit("FAIL: gpu_buffer_bind no longer reads par_active into par")

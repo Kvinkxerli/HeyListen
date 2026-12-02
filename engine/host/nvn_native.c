@@ -2026,6 +2026,15 @@ static void check_handle(uint64_t h) {
 }
 /* a called recording is copied into the caller at the call (it is complete now; the game may retire it before the
    caller is submitted) */
+static void call_mark(nvn_cmd *o, uint64_t h, uint64_t n);
+static int lists_marked(void) {   /* (RX_VK_DRAW_CAPTURE_LISTS=1) a marker before each called recording's copy: off by default */
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RX_VK_DRAW_CAPTURE_LISTS");
+        on = e && atoi(e) != 0;
+    }
+    return on;
+}
 static void inline_recording(nvn_cmd *o, uint64_t h) {
     check_handle(h);
     const copy_prefix *pre = (const copy_prefix *)(uintptr_t)h - 1;
@@ -2033,6 +2042,7 @@ static void inline_recording(nvn_cmd *o, uint64_t h) {
     if (total <= 16) return;
     const size_t n = total - 16;
     cmd_rec *r = cmd_host(o);
+    if (lists_marked()) call_mark(o, h, n);
     cmd_reserve_rec(r, n);
     memcpy(r->cur, (const uint8_t *)(uintptr_t)h + 8, n);
     r->cur += n;
@@ -2065,6 +2075,14 @@ static void *rec(nvn_cmd *o, uint32_t op, size_t payload) {
     return p + 8;
 }
 #define REC(o, OP, T) ((T *)rec((o), (OP), sizeof(T)))
+/* (RX_VK_DRAW_CAPTURE_LISTS=1) the marker before a called recording's copy: its record is not counted (the accounting as without it) */
+static void call_mark(nvn_cmd *o, uint64_t h, uint64_t n) {
+    const uint64_t cu = o->cmd_used, hu = o->hw_used, lr = o->last_rec;
+    nvn_p_call_mark *k = REC(o, NOP_CALL, nvn_p_call_mark);
+    o->cmd_used = cu, o->hw_used = hu, o->last_rec = lr;
+    cmd_host(o)->extra += (8 + sizeof *k + 7) & ~(size_t)7;
+    k->handle = h, k->bytes = n;
+}
 #define RECN(o, OP, T, ARR, N) ((T *)rec((o), (OP), offsetof(T, ARR) + sizeof(((T *)0)->ARR[0]) * (size_t)(N)))
 
 /* (HeyListen) Records written by native producers (engine/native, hl/c/hl_gfx_rec.h; host/hl_gfx_rec.c hands these to

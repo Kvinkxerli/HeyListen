@@ -46,6 +46,10 @@ def main():
 #include <string.h>
 #define A64_DIRTY_PAGES (1u << 16)
 static uint8_t a64_dirty[A64_DIRTY_PAGES];
+/* (stand-ins: the cold watch of host/hos_coldwatch.c is off here) */
+static uint8_t *a64_cold; static int hos_cold_on;
+static int hos_cold_sweep_now(void) { return 1; }
+static void hos_cold_late_mark(uint64_t page) { (void)page; }
 static uint64_t guest_size;
 static uint64_t hos_guest_size(void) { return guest_size; }
 static int collect_fast_on(void) { return 0; }

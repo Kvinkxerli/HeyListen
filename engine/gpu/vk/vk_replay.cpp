@@ -68,6 +68,7 @@
 #include "vk_present_trace.h"
 
 #include "vk_internal.h"
+#include "draw_capture.h"
 #include "vk_tl_clock.h"   // (RX_VK_TL: the timeline's host time domain)
 #include "vk_lag.h"   // (RX_VK_LAG_LOG)
 #include "readback_late.h"   // (RX_VK_READBACK_LATE)
@@ -2645,10 +2646,251 @@ void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_
     mesh_conv_batch(cmd, items.data(), items.size());
 }
 
+// ---- (HeyListen, refactor WP3 step 1, RX_VK_DRAW_CAPTURE=1; off by default) the flat draw list and its comparison with the draws the
+// existing path executes (gpu/vk/draw_capture.h has what is compared). The flat record of a draw is made where the stream is walked
+// in order without recording (the dry pass, or the serial walk), by decoding the draw's payload here; the executed record is made from
+// the arguments the path hands draw(). Both go to one store; the present compares them. Nothing else reads or changes anything ----
+bool drawcap_on() {   // (RX_VK_DRAW_CAPTURE_KEY=1, step 2, also turns the capture on)
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRAW_CAPTURE");
+        return (e && atoi(e) != 0) || drawcap_key_on() || drawcap_lists_on() || drawcap_markset_on() || drawcap_front_unlocked_on() || drawcap_lookup_time_on() || drawcap_desccmp_on() || drawcap_progcache_on();
+    }();
+    return on;
+}
+drawcap::Store drawcap_store;
+// ---- (HeyListen, refactor WP3 step 5, RX_VK_DRAW_CAPTURE_DRYREBUILD=1; off by default; compare only) what the dry pass makes, made again
+// from the stream's record headers alone and compared: the stream positions of its points, its uniform updates (and their bytes) and
+// the render conditions' places. What it cannot make that way is counted and logged (docs/draw-capture.md) ----
+bool dryrb_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRAW_CAPTURE_DRYREBUILD");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
+std::atomic<int64_t> dryrb_passes{0}, dryrb_stopped{0}, dryrb_ops{0}, dryrb_work{0}, dryrb_points{0}, dryrb_point_bad{0}, dryrb_point_ub_bad{0},
+    dryrb_point_cond_bad{0}, dryrb_ub{0}, dryrb_ub_bad{0}, dryrb_count_bad{0}, dryrb_cond{0}, dryrb_cond_bad{0}, dryrb_scan_ns{0},
+    dryrb_dry_ns{0}, dryrb_copy_ns{0}, dryrb_copies{0}, dryrb_shown{0}, dryrb_cond_unrebuilt{0}, dryrb_part_ns[4], dryrb_part_n[4];   // (step 6: the dry pass's work ops by part: the occlusion counter, the written marks, the point section, all of the walk's ops of these kinds)
+bool drawcap_is_draw(uint32_t op) { return op == NOP_DRAW || op == NOP_DRAW_IDX || op == NOP_DRAW_INDIRECT || op == NOP_DRAW_MESH; }
+uint64_t drawcap_prog(const NvnState& s) {
+    uint64_t h = drawcap::mix(1469598103934665603ull, s.has_prog);
+    if (!s.has_prog) return h;
+    h = drawcap::mix(h, s.prog.nstage), h = drawcap::mix(h, s.prog.serial);
+    for (uint32_t i = 0; i < s.prog.nstage && i < 6; i++) h = drawcap::mix(h, s.prog.sd[i].data), h = drawcap::mix(h, s.prog.sd[i].control);
+    return h;
+}
+uint64_t drawcap_pass(const NvnState& s) {
+    uint64_t h = drawcap::mix(1469598103934665603ull, (uint64_t)(uint32_t)s.rt.n);
+    for (int i = 0; i < s.rt.n && i < 8; i++) h = drawcap::mix(h, (uint64_t)(uintptr_t)s.rt.color[i]);
+    return drawcap::mix(h, (uint64_t)(uintptr_t)s.rt.depth);
+}
+drawcap::Rec drawcap_rec(uint32_t op, const DrawArgs& d, const NvnState& s, uint64_t serial) {
+    drawcap::Rec r;
+    r.serial = serial, r.op = (int32_t)op, r.prog = drawcap_prog(s), r.pass = drawcap_pass(s);
+    r.prim = d.prim, r.itype = d.itype, r.count = d.count, r.first = d.first, r.base_vertex = d.base_vertex;
+    r.base_instance = d.base_instance, r.instances = d.instances, r.ibuf = d.ibuf, r.indirect = d.indirect, r.count_addr = d.count_addr;
+    r.max = d.max, r.stride = d.stride, r.groups[0] = d.groups[0], r.groups[1] = d.groups[1], r.groups[2] = d.groups[2];
+    r.first_task = d.first_task, r.indexed = d.indexed, r.mesh = d.mesh;
+    r.enabled = s.render_enabled && !s.raster_discard;
+    return r;
+}
+/// The walk without recording passes a draw: its flat record (its own decode of the payload)
+std::atomic<int64_t> drawcap_resolves{0}, drawcap_memo_hits{0}, drawcap_resolve_ns{0};
+// (step 3) why a kept answer did not stand, in the order the checks are made: 0 nothing kept, 1 the program object, 2 the targets, 3 the
+// registrations, 4 the vertex inputs, 5 the textures of a stage the answer is read from, 6 a mesh draw after a plain one or the reverse
+std::atomic<int64_t> drawcap_miss[7], drawcap_tex_stage[kNvnStages], drawcap_mask_kept{0};
+/// (step 2) the program key at the draw's state: asked of program_for once, then kept while the program, the targets, the textures'
+/// generations, the registrations and the vertex inputs stay (the bind: what draw() would look up again and again). (Step 3,
+/// RX_VK_DRAW_CAPTURE_KEY_MASK=1) only the texture generations of the stages the program's answers are read from count
+uint64_t drawcap_key_for(NvnState& s, bool mesh) {
+    struct Memo {
+        uint64_t prog = 0, pass = 0, reg = 0, key = 0;
+        uint64_t tex_gen[kNvnStages] = {};
+        uint32_t vattr[16] = {};
+        uint32_t amask = ~0u;
+        int nvattr = -1;
+        bool mesh = false, on = false;
+    };
+    static thread_local Memo m;
+    static const bool masked = drawcap_key_mask_on();
+    const uint64_t prog = drawcap_prog(s), pass = drawcap_pass(s), reg = registrations_generation();
+    int why = 0;
+    bool tex_other = false;
+    if (!m.on) why = 0;
+    else if (m.mesh != mesh) why = 6;
+    else if (m.prog != prog) why = 1;
+    else if (m.pass != pass) why = 2;
+    else if (m.reg != reg) why = 3;
+    else if (m.nvattr != s.nvattr || std::memcmp(m.vattr, s.vattr, sizeof m.vattr)) why = 4;
+    else {
+        for (int k = 0; k < kNvnStages; k++)
+            if (m.tex_gen[k] != s.tex_gen[k]) {
+                const bool counts = !masked || (m.amask >> k & 1);
+                drawcap_tex_stage[k].fetch_add(1, std::memory_order_relaxed);
+                if (counts) why = 5;
+                else tex_other = true;
+            }
+        if (!why && tex_other) drawcap_mask_kept.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (m.on && !why) {
+        drawcap_memo_hits.fetch_add(1, std::memory_order_relaxed);
+        if (tex_other) std::memcpy(m.tex_gen, s.tex_gen, sizeof m.tex_gen);   // (the other stages' generations: kept up to date, they do not count)
+        return m.key;
+    }
+    drawcap_miss[why].fetch_add(1, std::memory_order_relaxed);
+    const auto t0 = std::chrono::steady_clock::now();
+    uint32_t amask = ~0u;
+    const uint64_t key = drawcap_resolve_key(s, mesh, &amask);
+    drawcap_resolve_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
+                                 std::memory_order_relaxed);
+    drawcap_resolves.fetch_add(1, std::memory_order_relaxed);
+    m.on = true, m.prog = prog, m.pass = pass, m.reg = reg, m.nvattr = s.nvattr, m.mesh = mesh, m.key = key, m.amask = amask;
+    std::memcpy(m.tex_gen, s.tex_gen, sizeof m.tex_gen);
+    std::memcpy(m.vattr, s.vattr, sizeof m.vattr);
+    return key;
+}
+void drawcap_flat(uint32_t op, const uint8_t* a, uint32_t avail, NvnState& s, uint64_t serial) {
+    DrawArgs da;
+    switch (op) {
+    case NOP_DRAW: {
+        const auto d = payload<nvn_p_draw>(a, avail);
+        da.prim = d.prim, da.first = d.first, da.count = d.count, da.base_instance = d.base_instance, da.instances = d.instances;
+        break;
+    }
+    case NOP_DRAW_IDX: {
+        const auto d = payload<nvn_p_draw_idx>(a, avail);
+        da.prim = d.prim, da.indexed = true, da.itype = d.itype, da.count = d.count, da.base_vertex = d.base_vertex;
+        da.base_instance = d.base_instance, da.instances = d.instances, da.ibuf = d.ibuf;
+        break;
+    }
+    case NOP_DRAW_INDIRECT: {
+        const auto d = payload<nvn_p_draw_indirect>(a, avail);
+        da.prim = d.prim, da.indexed = d.indexed != 0, da.itype = d.itype, da.indirect = d.indirect, da.count_addr = d.count_addr;
+        da.max = d.max, da.stride = d.stride, da.ibuf = d.ibuf;
+        break;
+    }
+    default: {   // NOP_DRAW_MESH
+        const auto d = payload<nvn_p_draw_mesh>(a, avail);
+        da.mesh = true, da.groups[0] = d.y, da.groups[1] = 1, da.groups[2] = 1;
+        if (d.kind == 0) da.first_task = d.x;
+        da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
+        break;
+    }
+    }
+    drawcap::Rec rec = drawcap_rec(op, da, s, serial);
+    if (drawcap_key_on() && rec.enabled) rec.key = drawcap_key_for(s, da.mesh);
+    drawcap_store.add_flat(rec);
+}
+/// The existing path hands a draw to draw(): its executed record
+void drawcap_exec(uint32_t op, const DrawArgs& da, const NvnState& s, uint64_t serial) {
+    drawcap::Rec rec = drawcap_rec(op, da, s, serial);
+    if (drawcap_key_on()) rec.key = drawcap_draw_key;   // (what draw() just found)
+    if (drawcap_lists_on()) drawcap_observe(s, &rec.st, &rec.uni, rec.stc);   // (step 4)
+    drawcap_store.add_exec(rec);
+}
+// ---- (step 4) the lists called into the stream: the walk without recording (not a worker) sees the host's marker before each copy and
+// follows the copy's extent; the outermost list's draws are the stream numbers from its marker to its end ----
+drawcap::ListMemory drawcap_list_mem;
+drawcap::ListStats drawcap_list_stats;
+struct DrawcapListWalk {
+    struct Open {
+        const uint8_t* end;
+        bool outer;
+        drawcap::ListExec l;
+    };
+    std::vector<Open> open;
+    void enter(const uint8_t* at, uint32_t size, const uint8_t* a, uint32_t avail, uint64_t serial) {
+        if (avail < sizeof(nvn_p_call_mark)) return;
+        const auto k = payload<nvn_p_call_mark>(a, avail);
+        Open o;
+        o.end = at + size + k.bytes, o.outer = open.empty();
+        o.l.id = drawcap::hash_bytes(at + size, (size_t)k.bytes, drawcap::mix(1469598103934665603ull, k.bytes)), o.l.s0 = serial;   // (by content: a list recorded again each frame is the same list; k.handle: not part of it)
+        open.push_back(o);
+    }
+    void tick(const uint8_t* p, uint64_t serial) {
+        while (!open.empty() && p >= open.back().end) {
+            Open o = open.back();
+            open.pop_back();
+            if (o.outer) o.l.s1 = serial, drawcap_store.add_list(o.l);
+        }
+    }
+    ~DrawcapListWalk() {
+        tick((const uint8_t*)~(uintptr_t)0, occ_serial);   // (a list that reached the end of the walk)
+    }
+};
+/// At a present: the frame's two lists compared, logged
+void drawcap_frame_end(int64_t present) {
+    static int64_t frames = 0, equal = 0, bad = 0, draws = 0, passes = 0, missing = 0, extra = 0, different = 0, pass_diff = 0, shown = 0;
+    drawcap::Store::Frame fr = drawcap_store.take();
+    if (drawcap_lists_on()) drawcap_list_mem.analyse(fr.lists, fr.exec, drawcap_list_stats);
+    const drawcap::Result r = drawcap::compare(std::move(fr.flat), std::move(fr.exec));
+    if (!r.flat_draws && !r.exec_draws && !r.missing && !r.extra && !r.disabled) return;
+    frames++, draws += (int64_t)r.exec_draws, passes += (int64_t)r.exec_passes;
+    if (r.equal()) equal++;
+    else bad++, missing += (int64_t)r.missing, extra += (int64_t)r.extra, different += (int64_t)r.different, pass_diff += (int64_t)r.pass_diff;
+    if (frames <= 6 || (!r.equal() && shown < 24) || frames % 120 == 0) {
+        if (!r.equal()) shown++;
+        logf("vk: drawcap: present %lld: flat %llu draws in %llu passes hash %016llx, executed %llu draws in %llu passes hash %016llx "
+             "(%llu left out as disabled): %s%s%s",
+             (long long)present, (unsigned long long)r.flat_draws, (unsigned long long)r.flat_passes, (unsigned long long)r.flat_hash,
+             (unsigned long long)r.exec_draws, (unsigned long long)r.exec_passes, (unsigned long long)r.exec_hash,
+             (unsigned long long)r.disabled, r.equal() ? "EQUAL" : "DIFFERENT (missing ", r.equal() ? "" : std::to_string(r.missing).c_str(),
+             r.equal() ? "" : (std::string(", extra ") + std::to_string(r.extra) + ", different " + std::to_string(r.different) +
+                               ", passes differing " + std::to_string(r.pass_diff) + "; first " + r.first + ")").c_str());
+    }
+    if (frames % 120 == 0 && drawcap_key_on()) {
+        const double dn = (double)drawcap_draw_ns.load(), rn = (double)drawcap_resolve_ns.load();
+        logf("vk: drawcap: program lookups: draw() %lld calls, %.1f ms (%.2f us each); the dry pass %lld resolves (%.2f us each, %.1f ms) and %lld kept answers: %.1f ms of %.1f ms (%.0f %%)",
+             (long long)drawcap_draw_calls.load(), dn / 1e6, dn / 1e3 / std::max<int64_t>(1, drawcap_draw_calls.load()), (long long)drawcap_resolves.load(),
+             rn / 1e3 / std::max<int64_t>(1, drawcap_resolves.load()), rn / 1e6, (long long)drawcap_memo_hits.load(), rn / 1e6, dn / 1e6, dn > 0 ? 100.0 * rn / dn : 0.0);
+        {
+            std::string pf;
+            for (int b = 0; b < 5; b++) pf += " " + std::to_string((long long)drawcap_pf_n[b].load()) + "/" + std::to_string((long long)(drawcap_pf_ns[b].load() / 1000000)) + "ms";
+            logf("vk: drawcap: draw()'s lookup taken apart: the lock %.1f ms; program_for calls by duration (<1us, <4, <16, <64, more) count/time:%s", (double)drawcap_lock_ns.load() / 1e6, pf.c_str());
+        }
+        std::string ts;
+        for (int k = 0; k < kNvnStages; k++) ts += " " + std::to_string((long long)drawcap_tex_stage[k].load());
+        logf("vk: drawcap: kept answers%s: %lld of %lld draws; why not (none kept, program, targets, registrations, vertex inputs, textures, a mesh draw after a plain one or the reverse): %lld %lld %lld %lld %lld %lld %lld; "
+             "stage texture changes by stage:%s; kept through other stages' changes %lld", drawcap_key_mask_on() ? " (stage mask)" : "",
+             (long long)drawcap_memo_hits.load(), (long long)(drawcap_memo_hits.load() + drawcap_resolves.load()), (long long)drawcap_miss[0].load(),
+             (long long)drawcap_miss[1].load(), (long long)drawcap_miss[2].load(), (long long)drawcap_miss[3].load(), (long long)drawcap_miss[4].load(),
+             (long long)drawcap_miss[5].load(), (long long)drawcap_miss[6].load(), ts.c_str(), (long long)drawcap_mask_kept.load());
+    }
+    if (frames % 120 == 0 && drawcap_progcache_on()) logf("vk: drawcap: dry-pass marks: %s", drawcap_markskip_report().c_str());
+    if (frames % 120 == 0 && drawcap_desccmp_on()) logf("vk: drawcap: %s", drawcap_desc_report().c_str());
+    if (frames % 120 == 0 && (drawcap_markset_on() || drawcap_front_unlocked_on() || drawcap_lookup_time_on())) {
+        if (drawcap_markset_on() || drawcap_front_unlocked_on() || drawcap_lookup_time_on())
+            logf("vk: drawcap: program lookups of draw(): %lld calls, %.1f ms (%.2f us each), the lock %.1f ms", (long long)drawcap_draw_calls.load(), drawcap_draw_ns.load() / 1e6,
+                 drawcap_draw_ns.load() / 1e3 / (double)std::max<int64_t>(1, drawcap_draw_calls.load()), drawcap_lock_ns.load() / 1e6);
+        logf("vk: drawcap: dry-pass marks: %s", drawcap_markset_report().c_str());
+        logf("vk: drawcap: dry-pass marks: %s", drawcap_markskip_report().c_str());
+    }
+    if (frames % 120 == 0 && drawcap_lists_on()) {
+        const drawcap::ListStats& l = drawcap_list_stats;
+        const double dr = (double)std::max<uint64_t>(1, l.draws), in = (double)std::max<uint64_t>(1, l.in_lists);
+        logf("vk: drawcap: lists (the last %llu frames): %.1f lists and %.0f of %.0f draws (%.0f %%) a frame came from lists called into the stream; "
+             "against the list's last execution, by draws: first time %.1f %%, unchanged %.1f %%, only its uniform data changed %.1f %%, other state changed %.1f %%; "
+             "by lists: first %llu, unchanged %llu, uniform only %llu, state %llu",
+             (unsigned long long)l.frames, (double)l.lists / l.frames, (double)l.in_lists / l.frames, (double)l.draws / l.frames, 100.0 * l.in_lists / dr,
+             100.0 * l.first_d / in, 100.0 * l.same_d / in, 100.0 * l.uni_d / in, 100.0 * l.state_d / in,
+             (unsigned long long)l.first_l, (unsigned long long)l.same_l, (unsigned long long)l.uni_l, (unsigned long long)l.state_l);
+        logf("vk: drawcap: of the %.1f %% of draws in lists whose state changed, the draws in lists where changed: textures and samplers %.1f %%, vertex inputs %.1f %%, "
+             "fixed-function and targets %.1f %%, storage buffers %.1f %%, texture registrations %.1f %%, uniform sizes %.1f %% (of all draws in lists)",
+             100.0 * l.state_d / in, 100.0 * l.part_d[0] / in, 100.0 * l.part_d[1] / in, 100.0 * l.part_d[2] / in, 100.0 * l.part_d[3] / in,
+             100.0 * l.part_d[4] / in, 100.0 * l.part_d[5] / in);
+        drawcap_list_stats = drawcap::ListStats{};   // (each line is the last 120 frames)
+    }
+    if (frames % 120 == 0)
+        logf("vk: drawcap: %lld frames compared, %lld equal, %lld not; %.0f draws and %.1f passes a frame; missing %lld, extra %lld, different %lld, "
+             "passes differing %lld", (long long)frames, (long long)equal, (long long)bad, (double)draws / frames, (double)passes / frames,
+             (long long)missing, (long long)extra, (long long)different, (long long)pass_diff);
+}
+
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {
     const Mode mode = rmode;
     const bool dry = mode == Mode::Dry, worker = mode == Mode::Worker;
     OpTimer op_timer(dry, worker);
+    DrawcapListWalk list_walk;   // (WP3 step 4: unused unless RX_VK_DRAW_CAPTURE_LISTS=1)
     if (!dry) mesh_rescan_at = nullptr, mesh_conv_batch(cmd, nullptr, 0);   // (RX_VK_MESH_CONV=2: no batch or rescan carries over from another stretch)
     for (;;) {
         if (p == end) return;
@@ -2657,6 +2899,10 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         if (op_timer.on) op_timer.at(h.op);
         const uint8_t* a = p + 8;
         const uint32_t avail = h.size - 8;
+        if (!worker && drawcap_lists_on()) {   // (WP3 step 4)
+            list_walk.tick(p, occ_serial);
+            if (h.op == NOP_CALL) list_walk.enter(p, h.size, a, avail, occ_serial);
+        }
         // (the part's end maybe_split asked for: here, right before a draw with a vertex stage that will be recorded, so that the next
         // part begins with it and not with a mesh draw or a dispatch)
         if (!dry && !worker && part_end_wanted && (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT) &&
@@ -3227,7 +3473,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 da.prim = d.prim, da.first = d.first, da.count = d.count;
                 da.base_instance = d.base_instance, da.instances = d.instances;
                 OccSlot os(worker ? occ_wserial : occ_serial, s.samples_passed == 0);
+                if (drawcap_on()) drawcap_draw_key = 0;   // (WP3 step 2)
                 draw(cmd, s, da);
+                if (drawcap_on()) drawcap_exec(NOP_DRAW, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1: after draw(): its program key, step 2)
             }
             s.samples_passed += 16;
             break;
@@ -3240,7 +3488,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 da.base_vertex = d.base_vertex, da.base_instance = d.base_instance, da.instances = d.instances;
                 da.ibuf = d.ibuf;
                 OccSlot os(worker ? occ_wserial : occ_serial, s.samples_passed == 0);
+                if (drawcap_on()) drawcap_draw_key = 0;   // (WP3 step 2)
                 draw(cmd, s, da);
+                if (drawcap_on()) drawcap_exec(NOP_DRAW_IDX, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1: after draw(): its program key, step 2)
             }
             s.samples_passed += 16;
             break;
@@ -3253,7 +3503,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
                 da.ibuf = d.ibuf;
                 OccSlot os(worker ? occ_wserial : occ_serial, s.samples_passed == 0);
+                if (drawcap_on()) drawcap_draw_key = 0;   // (WP3 step 2)
                 draw(cmd, s, da);
+                if (drawcap_on()) drawcap_exec(NOP_DRAW_INDIRECT, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1: after draw(): its program key, step 2)
             }
             s.samples_passed += 16;
             break;
@@ -3274,7 +3526,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 da.indirect = d.indirect, da.count_addr = d.count_addr, da.max = d.max, da.stride = d.stride;
                 da.op = p;   // (RX_VK_MESH_CONV=2: mesh_conv_at_barrier's scan named it by this)
                 OccSlot os(worker ? occ_wserial : occ_serial, s.samples_passed == 0);
+                if (drawcap_on()) drawcap_draw_key = 0;   // (WP3 step 2)
                 draw(cmd, s, da);
+                if (drawcap_on()) drawcap_exec(NOP_DRAW_MESH, da, s, worker ? occ_wserial : occ_serial);   // (WP3 step 1: after draw(): its program key, step 2)
             }
             s.samples_passed += 16;
             break;
@@ -3291,14 +3545,26 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         }
         default: break;
         }
+        if (!worker && drawcap_is_draw(h.op) && drawcap_on()) drawcap_flat(h.op, a, avail, s, occ_serial);   // (WP3 step 1: the flat record, before the counter moves)
         if (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT || h.op == NOP_DRAW_MESH ||
             h.op == NOP_DISPATCH || h.op == NOP_DISPATCH_INDIRECT) {
+            const bool dryrb_t = dry && dryrb_on();
+            auto dryrb_t0 = dryrb_t ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            const auto dryrb_part = [&](int k) {
+                if (!dryrb_t) return;
+                const auto now = std::chrono::steady_clock::now();
+                dryrb_part_ns[k].fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(now - dryrb_t0).count(), std::memory_order_relaxed);
+                dryrb_part_n[k].fetch_add(1, std::memory_order_relaxed);
+                dryrb_t0 = now;
+            };
             if (worker) occ_wserial++;
             else if (occ_mode()) occ_advance(++occ_serial, rec_value_now);
             else ++occ_serial;
+            dryrb_part(0);
             if (dry) {
                 const bool compute = h.op == NOP_DISPATCH || h.op == NOP_DISPATCH_INDIRECT;
                 if (s.render_enabled && (compute || !s.raster_discard)) dry_mark_written(s, compute, dry_work == 0);
+                dryrb_part(compute ? 2 : 1);
                 static const int64_t point_every = par_point_every();
                 if (++dry_work % point_every == 0 && lean_points && !lean_points->has(dry_work)) {
                     st_lean_left++;   // (TICK-061: a point no boundary can be at, RX_VK_DRY_LEAN: its state not copied)
@@ -3309,11 +3575,17 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                     if (seg_early_hook && dry_wanted_only() && !seg_early_hook->wants(dry_work, p + h.size)) {
                         // (not a boundary)
                     } else {
+                        const auto dryrb_c0 = dryrb_on() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};   // (WP3 step 5: the copy's time)
                         par_points.push_back({p + h.size, s, ub_end(), par_conds.size(), dry_work});
                         if (seg_early_hook) seg_early_hook->on_point(par_points.back());   // (TICK-056, RX_VK_SEG_EARLY)
+                        if (dryrb_on()) {   // (WP3 step 5; the copy's time is the push_back's, the hook's own is in it)
+                            dryrb_copy_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dryrb_c0).count(), std::memory_order_relaxed);
+                            dryrb_copies.fetch_add(1, std::memory_order_relaxed);
+                        }
                     }
                 }
                 if (dry_work == presync_kick_at) presync_early_start();   // (TICK-056: a command buffer big enough to be cut, likely)
+                dryrb_part(3);
             } else if (!worker) {
                 if (rbearly_split_take()) {   // (ORDER2, RX_VK_RB_EARLY: the culling results' last copy goes to the GPU now)
                     if (part_ends_before_draw()) part_end_wanted = true;
@@ -4589,6 +4861,7 @@ const uint8_t* replay_handle_early(VkCommandBuffer& cmd, const uint8_t* h, bool 
         }
     }
     rmode = Mode::Dry;
+    drawcap_dry_epoch++;   // (WP3 step 7: a new dry pass: the marks' sets seen are forgotten)
     VkCommandBuffer none = cmd;
     suspend_ok = may_stop;
     jt_mark(13, 0);
@@ -4755,6 +5028,118 @@ int64_t count_work(const uint8_t* p) {
         p += h.size;
     }
 }
+/// (step 5) the dry pass's points, uniform updates and condition places, made again from the headers of the stream h..stop (stop: where
+/// the dry pass ended, or null: the stream's end) and compared with what it made; dry_ns: its time
+void dryrb_compare(const uint8_t* h, const uint8_t* stop, size_t ub0, size_t cond0, uint64_t serial0, int64_t total, int64_t dry_ns) {
+    const auto t0 = std::chrono::steady_clock::now();
+    struct U {
+        const uint8_t* bytes;
+        uint64_t dst, n;
+        int64_t at;
+    };
+    std::vector<const uint8_t*> ends;
+    std::vector<U> us;
+    struct C {
+        int64_t at;
+        bool enable;
+        uint8_t on;
+    };
+    std::vector<C> conds;   // (a render condition op, and with occ_mode 6 a render enable op too: each makes one entry)
+    const bool enable_makes = occ_mode() == 6;
+    ends.reserve((size_t)total + 8);
+    int64_t ops = 0, work = 0;
+    for (const uint8_t* p = h;;) {
+        if (stop && p >= stop) break;
+        nvn_op_hdr o;
+        std::memcpy(&o, p, sizeof o);
+        if (o.op == NOP_END || o.size < sizeof o) break;
+        ops++;
+        if (o.op == NOP_UPDATE_UB && o.size - 8 >= sizeof(nvn_p_update_ub)) {
+            const auto u = payload<nvn_p_update_ub>(p + 8, o.size - 8);
+            if (u.size && u.size <= o.size - 8 - sizeof u) us.push_back({p + 8 + sizeof u, u.dst, u.size, work});
+        } else if (o.op == NOP_RENDER_COND) {
+            conds.push_back({work, false, 0});
+        } else if (o.op == NOP_RENDER_ENABLE && enable_makes && o.size - 8 >= sizeof(nvn_p_flag)) {
+            conds.push_back({work, true, (uint8_t)(payload<nvn_p_flag>(p + 8, o.size - 8).value != 0)});
+        }
+        if (o.op == NOP_DRAW || o.op == NOP_DRAW_IDX || o.op == NOP_DRAW_INDIRECT || o.op == NOP_DRAW_MESH || o.op == NOP_DISPATCH ||
+            o.op == NOP_DISPATCH_INDIRECT) {
+            work++;
+            ends.push_back(p + o.size);
+        }
+        p += o.size;
+    }
+    int64_t bad_count = work != total, bad_pt = 0, bad_pt_ub = 0, bad_pt_cond = 0, bad_ub = 0, bad_cond = 0;
+    std::string first;
+    for (const ParPoint& q : par_points) {
+        if (q.work < 1 || q.work > work || q.p != ends[(size_t)q.work - 1]) {
+            bad_pt++;
+            if (first.empty()) first = "point at work " + std::to_string((long long)q.work) + " of " + std::to_string((long long)work) + " is not the header walk's";
+            continue;
+        }
+        int64_t nu = 0, nc = 0;
+        for (const U& u : us) nu += u.at < q.work;
+        for (const C& c : conds) nc += c.at < q.work;
+        if ((int64_t)(q.ub - ub0) != nu) bad_pt_ub++;
+        if ((int64_t)(q.cond - cond0) != nc) bad_pt_cond++;
+    }
+    const size_t made_ub = ub_end() - ub0;
+    if (made_ub != us.size()) {
+        bad_ub += (int64_t)(made_ub > us.size() ? made_ub - us.size() : us.size() - made_ub);
+        if (first.empty()) first = "uniform updates: the dry pass made " + std::to_string((long long)made_ub) + ", the headers show " + std::to_string((long long)us.size());
+    }
+    for (size_t i = 0; i < us.size() && ub0 + i < ub_end(); i++) {
+        const UbUpdate& d = ub_at(ub0 + i);
+        if (d.dst != us[i].dst || d.bytes.size() != us[i].n || std::memcmp(d.bytes.data(), us[i].bytes, (size_t)us[i].n)) {
+            bad_ub++;
+            if (first.empty()) first = "uniform update " + std::to_string((long long)i) + " differs";
+        }
+    }
+    // (the conditions: one entry for each render condition op (and render enable op with occ_mode 6) the dry pass reached: its place in the
+    // stream is rebuilt, and an enable's value, which is its payload; a condition's value is what the dry pass read from the GPU's report
+    // memory at that moment, which the stream does not hold: it is not compared, and counted)
+    const int64_t made = (int64_t)par_conds.size() - (int64_t)cond0;
+    if (made != (int64_t)conds.size()) {
+        bad_cond = made > (int64_t)conds.size() ? made - (int64_t)conds.size() : (int64_t)conds.size() - made;
+        if (first.empty()) first = "render conditions: the dry pass made " + std::to_string((long long)made) + " results, the headers show " + std::to_string((long long)conds.size()) + " ops";
+    }
+    int64_t cond_values = 0;
+    for (size_t i = 0; i < conds.size() && (int64_t)i < made; i++) {
+        const CondRes& d = par_conds[cond0 + i];
+        if (d.at != serial0 + (uint64_t)conds[i].at || (conds[i].enable && (d.on != conds[i].on || d.gate != 0))) {
+            bad_cond++;
+            if (first.empty()) first = "render condition entry " + std::to_string((long long)i) + " differs";
+        }
+        cond_values += !conds[i].enable;
+    }
+    dryrb_cond_unrebuilt += cond_values;
+    dryrb_passes++, dryrb_stopped += stop != nullptr, dryrb_ops += ops, dryrb_work += work, dryrb_points += (int64_t)par_points.size();
+    dryrb_point_bad += bad_pt, dryrb_point_ub_bad += bad_pt_ub, dryrb_point_cond_bad += bad_pt_cond, dryrb_ub += (int64_t)us.size(), dryrb_ub_bad += bad_ub;
+    dryrb_count_bad += bad_count, dryrb_cond += (int64_t)conds.size(), dryrb_cond_bad += bad_cond;
+    dryrb_dry_ns += dry_ns;
+    dryrb_scan_ns += (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    if ((bad_count || bad_pt || bad_pt_ub || bad_pt_cond || bad_ub || bad_cond) && dryrb_shown++ < 12)
+        logf("vk: dry rebuild: DIFFERENT: %lld work (dry pass %lld), points off %lld (updates %lld, conditions %lld), updates off %lld, conditions off %lld%s%s",
+             (long long)work, (long long)total, (long long)bad_pt, (long long)bad_pt_ub, (long long)bad_pt_cond, (long long)bad_ub, (long long)bad_cond,
+             first.empty() ? "" : "; ", first.c_str());
+    if (dryrb_passes % 500 == 0) {
+        const double n = (double)std::max<int64_t>(1, dryrb_passes);
+        logf("vk: dry rebuild: %lld dry passes (%lld stopped early): %.1f ops, %.1f draws and dispatches, %.1f points, %.2f uniform updates, %.2f conditions a pass; "
+             "off by pass: work count %lld, points %lld (of %lld; their update counts %lld, condition counts %lld), updates %lld (of %lld), conditions' places and enables %lld (of %lld; %lld values read from report memory not rebuilt); "
+             "time a pass: the dry pass %.1f us, the header walk %.1f us (%.0f %%), the points' copies %.1f us (%.0f %%, %.2f us each)",
+             (long long)dryrb_passes, (long long)dryrb_stopped, dryrb_ops / n, dryrb_work / n, dryrb_points / n, dryrb_ub / n, dryrb_cond / n,
+             (long long)dryrb_count_bad, (long long)dryrb_point_bad, (long long)dryrb_points, (long long)dryrb_point_ub_bad, (long long)dryrb_point_cond_bad,
+             (long long)dryrb_ub_bad, (long long)dryrb_ub, (long long)dryrb_cond_bad, (long long)dryrb_cond, (long long)dryrb_cond_unrebuilt.load(), dryrb_dry_ns / 1e3 / n, dryrb_scan_ns / 1e3 / n,
+             dryrb_dry_ns ? 100.0 * dryrb_scan_ns / dryrb_dry_ns : 0.0, dryrb_copy_ns / 1e3 / n, dryrb_dry_ns ? 100.0 * dryrb_copy_ns / dryrb_dry_ns : 0.0,
+             dryrb_copies ? dryrb_copy_ns / 1e3 / dryrb_copies : 0.0);
+        logf("vk: dry rebuild: a pass's work ops (draws and dispatches) by part, us a pass (ns an op): the occlusion counter %.1f (%.0f), the written marks of a draw %.1f (%.0f), "
+             "of a dispatch %.1f (%.0f), the point section (the state's copy) %.1f (%.0f)",
+             dryrb_part_ns[0] / 1e3 / n, (double)dryrb_part_ns[0] / std::max<int64_t>(1, dryrb_part_n[0]), dryrb_part_ns[1] / 1e3 / n,
+             (double)dryrb_part_ns[1] / std::max<int64_t>(1, dryrb_part_n[1]), dryrb_part_ns[2] / 1e3 / n,
+             (double)dryrb_part_ns[2] / std::max<int64_t>(1, dryrb_part_n[2]), dryrb_part_ns[3] / 1e3 / n,
+             (double)dryrb_part_ns[3] / std::max<int64_t>(1, dryrb_part_n[3]));
+    }
+}
 const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_stop) {
     const int threads = par_threads();
     NvnState& state = *cur_state;
@@ -4899,6 +5284,7 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
         if (nplan < 2 || lean_mode >= 2) lean_points = &lean;
     }
     rmode = Mode::Dry;
+    drawcap_dry_epoch++;   // (WP3 step 7: a new dry pass: the marks' sets seen are forgotten)
     VkCommandBuffer none = cmd;
     suspend_ok = may_stop;
     jt_mark(13, 0);
@@ -4926,6 +5312,8 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
     const uint8_t* const stop = suspend_at ? suspend_at : occ_stop;     // (the segments end there)
     const int64_t total = dry_work;
     pk_total[pk_this] = total;
+    if (dryrb_on())   // (WP3 step 5: compare only; nothing it makes is used)
+        dryrb_compare(h, stop, ub0, cond0, serial0, total, (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_dry0).count());
     static double dry_ms, seg_ms, segs_n;
     static int64_t timed;
     dry_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_dry0).count();
@@ -7351,9 +7739,10 @@ void log_frame_stats() {
             snprintf(libs, sizeof libs, "; %.2f library links tried (%.2f ms), %lld libraries the driver had and %lld cold in all; "
                      "%lld of the cold built by workers (%.0f ms)", (links - l_links) / 120.0, (link_ms - l_link_ms) / 120.0,
                      (long long)lib_hits, (long long)lib_cold, (long long)lib_built, lib_build_ms);
-        logf("vk: a frame: %.0f draws kept their neighbour's descriptors (%.0f of them through other slots' registrations)",
-             (draw_desc_reused() - l_reused) / 120.0, (draw_slotgen_saves() - l_saves) / 120.0);
-        l_reused = draw_desc_reused(), l_saves = draw_slotgen_saves();
+        static int64_t l_partial;
+        logf("vk: a frame: %.0f draws kept their neighbour's descriptors (%.0f of them through other slots' registrations), %.0f made only their uniform buffer slots again (RX_VK_DESC_PARTIAL)",
+             (draw_desc_reused() - l_reused) / 120.0, (draw_slotgen_saves() - l_saves) / 120.0, (draw_desc_partial() - l_partial) / 120.0);
+        l_reused = draw_desc_reused(), l_saves = draw_slotgen_saves(), l_partial = draw_desc_partial();
         static int64_t l_fresh;
         const int64_t fresh = draw_pipe_fresh_skips();
         logf("vk: a frame: %.1f draws left out (not ready; %.2f of them for a pipeline, into targets made that frame), %.2f waits for "
@@ -8192,6 +8581,7 @@ void do_present(const nvn_tex* t, const int crop[4]) {
                                      std::memory_order_relaxed);
             }
         }
+        if (drawcap_on()) drawcap_frame_end((int64_t)presents);   // (WP3 step 1, RX_VK_DRAW_CAPTURE)
         occ_present(presents, occ_serial, completed());
         if (presents == 1) hang_watch_start();
         {   // (EvilBoyce, diagnostics) RX_VK_WATCH_CPU=<present>:<gpu address>[,...] (hex addresses): from that present on, the

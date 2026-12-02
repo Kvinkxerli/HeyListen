@@ -54,7 +54,7 @@ def main():
     expire = block(source, "bool nvn_records_expire() {")
     if "taken >= sub + 1 + lag" not in expire or "it->second.fin_sub != sub" not in expire:
         raise SystemExit("a record is dropped before its last submission is taken, or a newer pool's record is dropped")
-    if "cap_dead_touch(" not in block(source, "BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {"):
+    if "cap_dead_touch(" not in block(source, "BufferRef gpu_buffer_bind_main(uint64_t gpu, uint64_t size, bool written) {"):
         raise SystemExit("a buffer binding into a dropped record does not bring it back")
     if "cap_pool_born_now(lo, hi - lo)" not in block(source, "void cap_dead_touch(uint64_t g) {"):
         raise SystemExit("a revived record is not made GPU-visible and stamped at once")

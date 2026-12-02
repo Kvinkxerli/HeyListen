@@ -2,6 +2,8 @@
 
 // Draws and dispatches (vk_draw.cpp).
 #pragma once
+#include <string>
+#include <atomic>
 
 #include <memory>
 #include <vector>
@@ -59,6 +61,29 @@ bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n);
 /// The open render pass ends (before transfers, clears, barriers and the recording's end)
 void end_pass(VkCommandBuffer cmd);
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d);
+/// (WP3 step 2, RX_VK_DRAW_CAPTURE_KEY=1) the program key a draw in this state resolves to, as draw() finds it (0: none, or the draw is left
+/// out before its program is looked for). draw() leaves its own answer in drawcap_draw_key and its lookups' time in drawcap_draw_ns
+bool drawcap_key_on();
+uint64_t drawcap_resolve_key(NvnState& s, bool mesh, uint32_t* amask = nullptr);   // (amask: the stages whose textures the answer is read from, ~0u: all)
+bool drawcap_lists_on();   // (WP3 step 4, RX_VK_DRAW_CAPTURE_LISTS=1, turns the capture on)
+/// The draw just made, as the lists' measurement sees it: its state without the uniform data, and the uniform data it reads (draw() must have run)
+void drawcap_observe(const NvnState& s, uint64_t* state, uint64_t* uniform, uint64_t* parts);   // (parts: kStateParts values, draw_capture.h)
+/// (WP3 step 7, RX_VK_DRAW_CAPTURE_MARKSET=1, compare only) the dry pass's marks of the written targets checked against marking once per set
+bool drawcap_markset_on();
+bool drawcap_markskip_on();
+bool drawcap_progcache_on();   // (WP3 step 10, RX_VK_DRY_PROGRAM_CACHE=1)
+bool drawcap_desccmp_on();   // (WP3 step 9, RX_VK_DRAW_DESCCMP=1, compare only)
+std::string drawcap_desc_report();
+bool drawcap_front_unlocked_on();   // (WP3 step 8, RX_VK_DRAW_FRONT_UNLOCKED=1)
+bool drawcap_lookup_time_on();   // (WP3 step 8, RX_VK_DRAW_LOOKUP_TIME=1)   // (WP3 step 7, RX_VK_DRY_MARK_SKIP=1: a dispatch whose program is known ready with no written image is not looked up in the dry pass)
+extern uint64_t drawcap_dry_epoch;   // (a dry pass begins: replay_handle bumps it)
+std::string drawcap_markset_report();
+std::string drawcap_markskip_report();
+bool drawcap_key_mask_on();   // (WP3 step 3, RX_VK_DRAW_CAPTURE_KEY_MASK=1, also turns step 2 on)
+extern thread_local uint64_t drawcap_draw_key;
+extern std::atomic<int64_t> drawcap_draw_ns, drawcap_draw_calls;
+// (step 3) draw()'s lookups taken apart: the lock, and program_for's calls by duration (< 1 us, < 4, < 16, < 64, more): count and time
+extern std::atomic<int64_t> drawcap_lock_ns, drawcap_pf_n[5], drawcap_pf_ns[5], drawcap_front_n;
 /// Clears of the bound targets, inside the open pass (NOP_CLEAR_COLOR, NOP_CLEAR_DS)
 void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float rgba[4], uint32_t mask);
 void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool depth_mask, uint32_t stencil,
@@ -87,6 +112,7 @@ int64_t draw_pipe_fresh_skips();   // (TICK-008) draws left out for a pipeline i
 bool draw_stats4(int64_t* links, double* link_ms, int64_t* lib_hits, int64_t* lib_cold, int64_t* lib_built, double* lib_build_ms);
 void draw_skip_report(double frames);   // (hookshot) skips by the line that made them
 int64_t draw_desc_reused();
+int64_t draw_desc_partial();   // (RENDER2: draws that made only their uniform buffer slots again)
 /// (RX_VK_DESC_SLOTGEN) Of those, the reuses the global registrations' generation check would have rebuilt for
 int64_t draw_slotgen_saves();
 /// RX_VK_FLASH_RECORD=<key>,...: the last frames' draws of those programs, written to the log for frames around a flash

@@ -28,7 +28,7 @@ def main():
     p.add_argument("--cxx", default="g++")
     a = p.parse_args()
     source = (ROOT / "gpu" / "vk" / "vk_memory.cpp").read_text(encoding="utf-8")
-    bind = block(source, "BufferRef gpu_buffer_bind(")
+    bind = block(source, "BufferRef gpu_buffer_bind_main(uint64_t gpu, uint64_t size, bool written) {")
     lock = bind.index("ParLock")
     if bind.index("bind_memo_hit(") > lock:
         raise SystemExit("a read bind takes the pool lock before checking the remembered one")
