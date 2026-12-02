@@ -61,6 +61,7 @@ struct Program {   // (the fields of vk_shader.h's Program that a record's head 
     };
     std::vector<Answer> answers;
     std::vector<uint8_t> questions;
+    std::vector<uint32_t> ptr_words;   // (the pointer words: state record version 2)
 };
 """ + "\n".join(parts) + r"""
 int fails = 0;

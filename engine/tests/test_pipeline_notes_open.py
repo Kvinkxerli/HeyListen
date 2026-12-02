@@ -51,7 +51,7 @@ class PipelineNotesOpenTests(unittest.TestCase):
         self.assertIn("if (!state_file) state_open_locked();", record)
         self.assertNotIn("state_list_read", record)
         open_ = block(self.draw, "void state_open_locked()")
-        self.assertIn("state_list_read(path)", open_)
+        self.assertIn("state_list_read(path", open_)
         self.assertIn("state_seen.insert(state_hash(o));", open_)
 
     def test_the_precompile_opens_both_before_play_with_the_notes_it_read(self):
