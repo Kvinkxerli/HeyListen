@@ -161,7 +161,7 @@ def unit(cxx):
             for x in b:
                 h = ((h ^ x) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
             return h
-        (tmp / "sent.bin").write_bytes(b"HKSENT1\0" + b"".join(struct.pack("<Q", fnv(r)) for r in first))
+        (tmp / "sent.bin").write_bytes(b"HKSENT1\0" + b"".join(struct.pack("<Q", fnv(r[:388])) for r in first))
         code, out, err = run(exe, "payload", tmp / "player.bin", tmp / "shipped.bin", tmp / "sent.bin", 1400)
         again = base64.b64decode(json.loads(out.decode())["states"])
         check([again[12 + i * SIZE:12 + (i + 1) * SIZE] for i in range((len(again) - 12) // SIZE)] == [good(5), good(7), good(8)], "records sent before are not in the next batch")

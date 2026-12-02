@@ -3582,7 +3582,9 @@ int seed_stage_of(uint64_t code) {
 /// translated (texture and image counts of each stage, as "t/i,t/i")
 thread_local const char* seed_why = "";
 thread_local char seed_desc[64];
+thread_local bool seed_fit = false;   // (the last seed_variant_of's answers fitted the translation's descriptors)
 thread_local size_t seed_qused = 0;   // (the questions the translation took of those given)
+bool seed_variant_fit() { return seed_fit; }
 const char* seed_variant_why(const char** desc, size_t* questions_used) {
     *desc = seed_desc, *questions_used = seed_qused;
     return seed_why;
@@ -3609,7 +3611,7 @@ std::unique_ptr<Program> seed_program_of(const uint64_t code[3], bool mesh, cons
 const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t attributes[16], const uint8_t color_types[8],
                                const std::vector<uint8_t>& questions, const std::vector<Program::Answer>& answers,
                                const std::vector<uint8_t>* order, const std::vector<uint32_t>* pointer_words) {
-    seed_why = "stage not in the seed", seed_desc[0] = 0;
+    seed_why = "stage not in the seed", seed_desc[0] = 0, seed_fit = false;
     const SeedStage* by_stage[8]{};
     const int want[3] = {mesh ? 7 : 0, 1, mesh ? 6 : -1};
     for (int k = 0; k < 3; k++) {
@@ -3646,7 +3648,8 @@ const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t
     else translate_into(*p, *blank, &code_of[0], fs, nullptr, color_types);
     if (p->failed) return seed_why = "translation failed", nullptr;
     seed_qused = questions_at;
-    seed_why = (order ? answers_order_fit : answers_fit(*p, answers)) ? "translated, answers fit" : "translated, answers do not fit the descriptor lists";
+    seed_fit = order ? answers_order_fit : answers_fit(*p, answers);
+    seed_why = seed_fit ? "translated, answers fit" : "translated, answers do not fit the descriptor lists";
     {
         size_t at = 0;
         for (size_t k = 0; k < p->stages.size() && at + 12 < sizeof seed_desc; k++)

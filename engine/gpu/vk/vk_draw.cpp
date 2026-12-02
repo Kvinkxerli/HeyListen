@@ -1931,6 +1931,7 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
     for (const size_t k : rec_program) program_recs[k]++;
     std::mutex diag_mu;
     std::unordered_map<uint64_t, std::string> diag_why;   // (a variant by mix(key, variant): what the translation said of it)
+    std::unordered_map<uint64_t, uint64_t> variant_alias;   // (a record's variant by mix(key, variant): the hash it was made under here, when that is another)
     std::atomic<size_t> next{0}, made{0}, missing{0};
     const auto worker = [&] {
         ub_thread_off();   // (a background thread: see ub_thread_off; the pipeline state list's builds raced the replay's updates)
@@ -2013,10 +2014,28 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
             for (uint32_t k = 0; k < answers.size(); k++)
                 answers[k] = {(uint16_t)(r.answers[k] >> 28), (uint16_t)(r.answers[k] >> 12 & 0xFFFF), (uint8_t)(r.answers[k] & 0xFF),
                               (r.answers[k] >> 8 & 1) != 0};
-            const Program* p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers, &order, r.v2 ? &ptrs : nullptr);
-            if (p && p->variant == r.variant) variants_made++;
+            // (a version 1 record first as it was, its answers by their descriptors: its variant's hash then is the record's. Else the
+            // answers by their order: the translation here has its own descriptors, and the variant is made under its own hash, which
+            // the notes below find by the record's)
+            const Program* p = nullptr;
+            bool fit = false;
+            if (!r.v2) {
+                p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers, nullptr, nullptr);
+                fit = p && p->variant == r.variant;
+            }
+            if (!fit) {
+                p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers, &order, r.v2 ? &ptrs : nullptr);
+                fit = p && seed_variant_fit();
+            }
+            if (fit) {
+                variants_made++;
+                if (p->variant != r.variant) {
+                    std::lock_guard lk(diag_mu);
+                    variant_alias[mix(want[rec_program[variant_of[i]]].key, r.variant)] = p->variant;
+                }
+            }
             if (p && !background) ensure_layout(const_cast<Program&>(*p));
-            if (diag && !background && !(p && p->variant == r.variant)) {
+            if (diag && !background && !fit) {
                 const char* desc = "";
                 size_t qused = 0;
                 std::string why = seed_variant_why(&desc, &qused);
@@ -2051,15 +2070,25 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
         return;
     }
     size_t noted_n = 0, no_variant = 0, d_trunc = 0, d_noans = 0, d_tried = 0, d_other = 0;
+    // (why a record was not noted, always counted: the log line after the list's says how many records each reason left out)
+    size_t r_header = 0, r_mesh_hw = 0, r_absent = 0, r_trunc = 0, r_unfit = 0, r_variant0 = 0;
+    std::unordered_set<uint64_t> distinct;   // (the pipelines the noted records come to: several records can be one pipeline)
     std::unordered_set<uint64_t> diag_told;
     auto s = std::make_unique<NvnState>();
     for (size_t i = 0; i < recs.size(); i++) {
         const StateRec& r = recs[i];
         const uint64_t key = want[rec_program[i]].key;
-        if (!key) continue;
-        const Program* p = program_find(key, r.variant);
+        if (!key) {
+            (r.code[3] ? r_header : (r.mesh && !dev.mesh_shader) ? r_mesh_hw : r_absent)++;
+            continue;
+        }
+        const auto alias = variant_alias.find(mix(key, r.variant));
+        const Program* p = program_find(key, alias != variant_alias.end() ? alias->second : r.variant);
         if (!p) {
             no_variant++;
+            if (!r.nanswers && !r.nquestions && r.variant) r_trunc++;
+            else if (!r.variant) r_variant0++;
+            else r_unfit++;
             if (diag) {
                 // (a record that kept no answers: more than 24 answers or 32 questions at the time: state_record keeps neither)
                 if (!r.nanswers && !r.nquestions && r.variant) d_trunc++;
@@ -2085,12 +2114,18 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
         at.depth = r.has_depth ? (Texture*)1 : nullptr;   // (never read through: whether there is one)
         for (int k = 0; k < 8; k++) at.color_format[k] = (VkFormat)r.color_format[k];
         if (!p->layout) ensure_layout(const_cast<Program&>(*p));
-        pipeline_note(pipeline_key(*p, *s, at, (VkPrimitiveTopology)r.topo), *p, *s, at, (VkPrimitiveTopology)r.topo);
+        const uint64_t pkey = pipeline_key(*p, *s, at, (VkPrimitiveTopology)r.topo);
+        pipeline_note(pkey, *p, *s, at, (VkPrimitiveTopology)r.topo);
+        distinct.insert(pkey);
         noted_n++;
     }
     if (diag)
         logf("vk: state diag: %zu records without their variant: %zu kept no answers (truncated), %zu with variant 0 and none, %zu asked of the seed, %zu not asked",
              no_variant, d_trunc, d_noans, d_tried, d_other);
+    logf("vk: state list: %zu records not noted: %zu in a header-only stage's program, %zu mesh programs on a GPU without mesh shaders, %zu with a stage not in "
+         "the seed or one that does not translate, %zu whose variant kept no answers (more than the record has room for, or a version 1 record cut), "
+         "%zu whose recorded answers do not fit the translation here; %zu records are %zu distinct pipelines", recs.size() - noted_n, r_header, r_mesh_hw,
+         r_absent, r_trunc, r_unfit + r_variant0, noted_n, distinct.size());
     logf("vk: state list: %zu pipelines (%zu shipped), %zu programs (%zu translated now, %zu with stages not in the seed), %zu variants "
          "by their textures (%zu made), %zu noted, %zu whose program variant was not made, in %.1f s", recs.size(), shipped,
          want.size(), made.load(), missing.load(), variant_of.size(), variants_made.load(), noted_n, no_variant,

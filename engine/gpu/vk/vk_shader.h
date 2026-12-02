@@ -166,6 +166,9 @@ std::unique_ptr<Program> seed_program_of(const uint64_t code[3], bool mesh, cons
 const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t attributes[16], const uint8_t color_types[8],
                                const std::vector<uint8_t>& questions, const std::vector<Program::Answer>& answers,
                                const std::vector<uint8_t>* order = nullptr, const std::vector<uint32_t>* pointer_words = nullptr);
+/// Whether the last seed_variant_of of this thread had as many descriptors as the answers it was given: a variant of the other layout's
+/// stages (a mesh program recorded on a GPU that makes it with a fallback) is made then with the descriptors of this one, under its own hash
+bool seed_variant_fit();
 /// (RX_VK_STATE_LIST_DIAG) the stage a code key is in the seed (-1: absent), and why the last seed_variant_of of this thread gave what it gave
 int seed_stage_of(uint64_t code);
 const char* seed_variant_why(const char** desc, size_t* questions_used);
