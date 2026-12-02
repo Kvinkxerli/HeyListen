@@ -8,8 +8,11 @@
 
 #include "hl/bridge/MathBridge.h"
 #include "hl/math/Bounds.h"
+#include "hl/math/Cloth.h"
 #include "hl/math/Exact.h"
 #include "hl/math/MotionStep.h"
+#include "hl/math/Solver.h"
+#include "hl/math/SubStep.h"
 #include "hl/math/Support.h"
 
 using namespace hl;
@@ -156,8 +159,8 @@ extern "C" int hl_math_body_box(const hl_guest_host* host, const hl_math_body_ar
     return 1;
 }
 
-extern "C" int hl_math_motion_step(const void* motion, const void* a, const void* b, const void* data, const void* global,
-                                   hl_math_motion_plan* plan) {
+namespace {
+math::MotionStepIn motion_in(const void* motion, const void* a, const void* b, const void* data, const void* global) {
     const auto* va = static_cast<const bridge::HavokSolverVelocity*>(a);
     const auto* vb = static_cast<const bridge::HavokSolverVelocity*>(b);
     const auto* d = static_cast<const bridge::HavokSolverStepData*>(data);
@@ -183,11 +186,9 @@ extern "C" int hl_math_motion_step(const void* motion, const void* a, const void
     std::memcpy(in.c1, g->f1008, 8);
     std::memcpy(in.c2, g->f1024, 8);
     std::memcpy(in.c3, g->f1040, 8);
-    math::MotionStepOut out;
-    math::MotionDecline why = math::MotionDecline::none;
-    const bool ok = math::motion_step(in, out, why);
-    plan->decline = (int)why;
-    if (!ok) return 0;
+    return in;
+}
+void planned(const math::MotionStepOut& out, hl_math_motion_plan* plan) {
     std::memcpy(plan->motion, out.motion, sizeof plan->motion);
     plan->clamp_v = out.clamp_v;
     plan->clamp_w = out.clamp_w;
@@ -197,7 +198,270 @@ extern "C" int hl_math_motion_step(const void* motion, const void* a, const void
     plan->still_record = out.still_record;
     std::memcpy(plan->cell_pos, out.cell_pos, sizeof plan->cell_pos);
     std::memcpy(plan->acc, out.acc, sizeof plan->acc);
+}
+math::ExactHost exact_host(const hl_math_exact* ex) {
+    return math::ExactHost{ex->ctx, ex->f32, ex->add64, ex->fz != 0};
+}
+}   // namespace
+
+extern "C" int hl_math_motion_step(const void* motion, const void* a, const void* b, const void* data, const void* global,
+                                   hl_math_motion_plan* plan) {
+    const math::MotionStepIn in = motion_in(motion, a, b, data, global);
+    math::MotionStepOut out;
+    math::MotionDecline why = math::MotionDecline::none;
+    const bool ok = math::motion_step(in, out, why);
+    plan->decline = (int)why;
+    if (!ok) return 0;
+    planned(out, plan);
     return 1;
+}
+
+extern "C" int hl_math_motion_first(const void* motion, const void* a, const void* b, const void* data, const void* global,
+                                    const hl_math_exact* ex, hl_math_motion_mid* mid) {
+    const math::MotionStepIn in = motion_in(motion, a, b, data, global);
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    math::MotionMid m;
+    bool exact = false;
+    if (!math::motion_first(in, m, ex ? &host : nullptr, &exact)) return 0;
+    std::memcpy(mid->cv, m.cv, 16);
+    std::memcpy(mid->cw, m.cw, 16);
+    std::memcpy(mid->nv, m.nv, 16);
+    std::memcpy(mid->nw, m.nw, 16);
+    std::memcpy(mid->rq0, m.rq0, 16);
+    mid->clamp_v = m.clamp_v;
+    mid->clamp_w = m.clamp_w;
+    mid->modifier = m.modifier;
+    mid->n_path = m.n_path;
+    return exact ? 2 : 1;
+}
+
+extern "C" int hl_math_motion_second(const void* motion, const void* a, const void* b, const void* data,
+                                     const void* global, const hl_math_motion_mid* mid, const float nv[4],
+                                     const float nw[4], const hl_math_exact* ex, hl_math_motion_plan* plan) {
+    const math::MotionStepIn in = motion_in(motion, a, b, data, global);
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    math::MotionMid m;
+    std::memcpy(m.cv, mid->cv, 16);
+    std::memcpy(m.cw, mid->cw, 16);
+    std::memcpy(m.nv, mid->nv, 16);
+    std::memcpy(m.nw, mid->nw, 16);
+    std::memcpy(m.rq0, mid->rq0, 16);
+    m.clamp_v = mid->clamp_v;
+    m.clamp_w = mid->clamp_w;
+    m.modifier = mid->modifier;
+    m.n_path = (uint8_t)mid->n_path;
+    math::MotionStepOut out;
+    bool exact = false;
+    plan->decline = 0;
+    if (!math::motion_second(in, m, nv, nw, out, ex ? &host : nullptr, &exact)) {
+        plan->decline = (int)math::MotionDecline::values;
+        return 0;
+    }
+    planned(out, plan);
+    return exact ? 2 : 1;
+}
+
+extern "C" int hl_math_motion_fast(void* motion, const void* a, const void* b, const void* data, const void* global,
+                                   int fz, hl_math_motion_plan* plan) {
+    math::MotionFastOut out;
+    if (!math::motion_fast(static_cast<uint8_t*>(motion), static_cast<const float*>(a), static_cast<const float*>(b),
+                           static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(global), fz != 0, out))
+        return 0;
+    plan->moving = out.moving;
+    plan->still_record = out.still_record;
+    plan->body_flag = 0;
+    plan->clamp_v = plan->clamp_w = plan->n_path = 0;
+    std::memcpy(plan->cell_pos, out.cell_pos, sizeof plan->cell_pos);
+    return 1;
+}
+
+extern "C" int hl_math_sub_step(const void* a, const void* b, const void* data, const float g50[2], const float c[2],
+                                uint16_t half120, int extra, const hl_math_exact* ex, hl_math_sub_out* out) {
+    math::SubStepIn in;
+    const uint8_t* pa = static_cast<const uint8_t*>(a);
+    const uint8_t* pb = static_cast<const uint8_t*>(b);
+    const uint8_t* d = static_cast<const uint8_t*>(data);
+    std::memcpy(in.a, pa, 24);
+    std::memcpy(in.b, pb, 24);
+    std::memcpy(&in.a24, pa + 24, 8);
+    std::memcpy(&in.max_w, pb + 24, 2);
+    std::memcpy(&in.max_v, pb + 26, 2);
+    std::memcpy(&in.b28, pb + 28, 4);
+    in.half120 = half120;
+    in.extra = (math::SubExtra)extra;
+    std::memcpy(&in.d32, d + 0x20, 4);
+    std::memcpy(in.d144, d + 0x90, 8);
+    std::memcpy(in.d152, d + 0x98, 8);
+    std::memcpy(in.r, d + 0xb0, 16);
+    std::memcpy(in.q0, d + 0xc0, 16);
+    std::memcpy(in.g50, g50, 8);
+    std::memcpy(in.c, c, 8);
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    math::SubStepOut o;
+    bool exact = false;
+    if (!math::sub_step(in, o, ex ? &host : nullptr, &exact)) return 0;
+    std::memcpy(out->a, o.a, 24);
+    std::memcpy(out->b, o.b, 24);
+    std::memcpy(out->x, extra == 3 ? o.x : o.a, 16);
+    out->n_path = o.n_path;
+    out->clamp_w = o.clamp_w;
+    out->clamp_v = o.clamp_v;
+    return exact ? 2 : 1;
+}
+
+extern "C" int hl_math_sub_after(const float a[6], const float x[4], const void* data, const hl_math_exact* ex,
+                                 float out[6]) {
+    float d144[2];
+    std::memcpy(d144, static_cast<const uint8_t*>(data) + 0x90, 8);
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    bool exact = false;
+    if (!math::sub_step_after(a, x, d144, out, ex ? &host : nullptr, &exact)) return 0;
+    return exact ? 2 : 1;
+}
+
+extern "C" int hl_math_sub_step_fast(void* a, void* b, const void* data, int fz) {
+    return math::sub_step_fast(static_cast<float*>(a), static_cast<float*>(b), static_cast<const uint8_t*>(data), fz != 0);
+}
+
+extern "C" int hl_math_contact_rows(void* frame, const void* rec, void* imp, const float v9[2], uint32_t mask_sum, int fz,
+                                    uint32_t* last_w14, int* why) {
+    math::RowsWhy w = math::RowsWhy::none;
+    const bool ok = math::contact_rows_100(static_cast<uint8_t*>(frame), static_cast<const uint8_t*>(rec),
+                                           static_cast<float*>(imp), v9, mask_sum, fz != 0, last_w14, &w);
+    if (why) *why = static_cast<int>(w);
+    return ok;
+}
+
+extern "C" int hl_math_contact_rows_f0(void* frame, const void* rec, const void* obj, void* imp, uint32_t mask_sum, int fz,
+                                       uint32_t* last_w14, int* why) {
+    math::RowsWhy w = math::RowsWhy::none;
+    const bool ok = math::contact_rows_f0(static_cast<uint8_t*>(frame), static_cast<const uint8_t*>(rec),
+                                          static_cast<const uint8_t*>(obj), static_cast<float*>(imp), mask_sum, fz != 0, last_w14, &w);
+    if (why) *why = static_cast<int>(w);
+    return ok;
+}
+
+extern "C" int hl_math_deferred_scan(const float v0[4], float w, float thr, const void* items, uint64_t n, int fz, uint64_t* found) {
+    return math::deferred_scan(v0, w, thr, static_cast<const uint8_t*>(items), n, fz != 0, found);
+}
+
+extern "C" int hl_math_cell_lanes(const float pos[4], float cx, const hl_math_exact* ex, int32_t acc[4]) {
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    bool exact = false;
+    if (!math::cell_lanes(pos, cx, acc, ex ? &host : nullptr, &exact)) return 0;
+    return exact ? 2 : 1;
+}
+
+extern "C" int hl_math_cloth_bend(int32_t count, void* particles, const void* data, const void* constraints,
+                                  const void* threshold, const void* k, const void* global, const hl_math_exact* ex) {
+    const auto* g = static_cast<const bridge::HavokPhysicsGlobals*>(global);
+    math::BendArgs a;
+    a.count = count;
+    a.particles = static_cast<float*>(particles);
+    a.data = static_cast<const uint8_t*>(data);
+    a.constraints = static_cast<const uint8_t*>(constraints);
+    std::memcpy(a.threshold, threshold, 8);
+    std::memcpy(&a.k, k, 4);
+    std::memcpy(a.c, g->f96, 8);
+    std::memcpy(a.g50, g->f80, 8);
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    a.slow = ex ? &host : nullptr;
+    return math::bend_apply(a) ? 1 : 0;
+}
+
+extern "C" int hl_math_cloth_box(int32_t count, const void* p, const void* q, const void* words, const void* data,
+                                 const void* big, float r, const hl_math_exact* ex, void* out) {
+    math::ClothBoxArgs a;
+    a.count = count;
+    a.p = static_cast<const float*>(p);
+    a.q = static_cast<const float*>(q);
+    a.words = static_cast<const uint32_t*>(words);
+    a.data = static_cast<const uint8_t*>(data);
+    std::memcpy(a.big, big, 16);
+    a.r = r;
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    a.slow = ex ? &host : nullptr;
+    float b[6][4];
+    if (!math::cloth_box(a, b)) return 0;
+    std::memcpy(out, b, sizeof b);
+    return 1;
+}
+
+extern "C" int hl_math_cloth_link(int32_t count, void* particles, const void* data, const void* constraints, float k,
+                                  const hl_math_exact* ex) {
+    math::LinkArgs a;
+    a.count = count;
+    a.particles = static_cast<float*>(particles);
+    a.data = static_cast<const uint8_t*>(data);
+    a.constraints = static_cast<const uint8_t*>(constraints);
+    a.k = k;
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    a.slow = ex ? &host : nullptr;
+    return math::link_apply(a) ? 1 : 0;
+}
+
+extern "C" int hl_math_cloth_bendlink(int32_t count, void* particles, const void* data, const void* constraints, float k,
+                                      const void* global, const hl_math_exact* ex) {
+    const auto* g = static_cast<const bridge::HavokPhysicsGlobals*>(global);
+    math::BendLinkArgs a;
+    a.count = count;
+    a.particles = static_cast<float*>(particles);
+    a.data = static_cast<const uint8_t*>(data);
+    a.constraints = static_cast<const uint8_t*>(constraints);
+    a.k = k;
+    std::memcpy(a.g50, g->f80, 8);
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    a.slow = ex ? &host : nullptr;
+    return math::bendlink_apply(a) ? 1 : 0;
+}
+
+extern "C" int hl_math_cloth_range(const hl_math_range* r, const hl_math_exact* ex) {
+    const auto* g = static_cast<const uint8_t*>(r->global);
+    math::RangeArgs a;
+    a.count = r->count;
+    a.weighted = r->weighted != 0;
+    a.particles = static_cast<float*>(r->particles);
+    a.constraints = static_cast<const uint8_t*>(r->constraints);
+    a.anchors = static_cast<const uint8_t*>(r->anchors);
+    a.stride = r->stride;
+    std::memcpy(a.m, r->m, sizeof a.m);
+    a.scaled = r->scaled != 0;
+    a.s = r->s;
+    a.k0 = r->k0;
+    a.k1 = r->k1;
+    std::memcpy(a.bias, g + 0x270, 16);
+    std::memcpy(a.g50, g + 0x50, 8);
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    a.slow = ex ? &host : nullptr;
+    return math::range_apply(a) ? 1 : 0;
+}
+
+extern "C" int hl_math_cloth_stretch(int32_t count, void* particles, const void* constraints, float k,
+                                     const hl_math_exact* ex) {
+    math::StretchArgs a;
+    a.count = count;
+    a.particles = static_cast<float*>(particles);
+    a.constraints = static_cast<const uint8_t*>(constraints);
+    a.k = k;
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    a.slow = ex ? &host : nullptr;
+    return math::stretch_apply(a) ? 1 : 0;
+}
+
+extern "C" int hl_math_bone_deform(const hl_math_bone* b, const hl_math_exact* ex) {
+    const auto* g = static_cast<const uint8_t*>(b->global);
+    math::BoneDeformArgs a;
+    a.count = b->count;
+    a.entries = static_cast<const uint32_t*>(b->entries);
+    a.records = static_cast<const uint8_t*>(b->records);
+    a.particles = static_cast<const float*>(b->particles);
+    a.tri = static_cast<const uint8_t*>(b->tri);
+    a.out = static_cast<uint8_t*>(b->out);
+    std::memcpy(a.third, g + 0x160, 16);
+    std::memcpy(&a.one, g + 0x60, 4);
+    const math::ExactHost host = ex ? exact_host(ex) : math::ExactHost{};
+    a.slow = ex ? &host : nullptr;
+    return math::bone_deform(a) ? 1 : 0;
 }
 
 extern "C" int hl_math_last_why(uint64_t values[3]) {
