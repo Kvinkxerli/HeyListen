@@ -80,6 +80,7 @@
 #include "shaders/taau_upscale_rgba_comp_spv.h"
 #include "shaders/movie_upscale_comp_spv.h"
 #include "shader_recompiler/backend/spirv/mma_layout.h"
+#include "pcache_bound.h"       // (the size the pipeline cache file may reach, and the room a save of it in play wants)
 #include "precompile_save.h"   // (the pipeline cache written before the title after a long precompile)
 #include "prepare_work.h"   // (what a program of the seed costs a preparation: its progress bar)
 #include "mesh_conv.h"   // (RX_VK_MESH_CONV: the indirect mesh draws' ring slots and the batch at the game's barriers)
@@ -1040,6 +1041,29 @@ VkResult pcache_get_data(size_t* n, void* data) {
 }
 /// The cache a build is given: none once a fetch faulted in this session
 VkPipelineCache pcache_usable() { return pcache_poisoned.load(std::memory_order_acquire) ? VK_NULL_HANDLE : pcache; }
+std::string pcache_base_path;   // (the note beside the file: the size of a cache after a start that began with none)
+bool pcache_fresh_start = false;
+/// A file that has outgrown what a rebuild from the state list yields (pcache_bound.h) is let go: data emptied, file deleted. The
+/// ledger is dropped by pcache_init as for any start with no data, so the precompile builds every pipeline again into a new cache
+void pcache_bound_check(std::vector<uint8_t>& data) {
+    if (data.empty()) return;
+    uint64_t base = 0;
+    if (FILE* f = fopen(pcache_base_path.c_str(), "rb")) {
+        char b[48]{};
+        const size_t got = fread(b, 1, sizeof b - 1, f);
+        fclose(f);
+        base = pcache_bound::parse_base(std::string(b, got));
+    }
+    // (RX_VK_PCACHE_MAX_MB=<n>: the pipeline cache file is let go at the start when it is over n MB, whatever the first-start note says; 0: no bound. Unset: 3 times the note's size and 256 MB, or 1 GB with no note)
+    const uint64_t limit = pcache_bound::limit_bytes(base, pcache_bound::env_cap_bytes(getenv("RX_VK_PCACHE_MAX_MB")));
+    if (!pcache_bound::too_big(data.size(), limit)) return;
+    logf("vk: the pipeline cache file is %zu MB, over the %llu MB it may reach (%s): it is let go and built again from the state list "
+         "(RX_VK_PCACHE_MAX_MB=0: no bound)", data.size() >> 20, (unsigned long long)(limit >> 20),
+         base ? "3 times the size of a first start's, and 256 MB" : "no first-start size noted: the general bound");
+    std::vector<uint8_t>().swap(data);
+    remove(pcache_path.c_str());
+    remove(pcache_base_path.c_str());
+}
 void pcache_init() {
     if (pcache) return;
     char exe[MAX_PATH];
@@ -1057,7 +1081,10 @@ void pcache_init() {
             }
             fclose(f);
         }
+    remove((pcache_path + ".tmp").c_str());   // (a save the exit cut short, or a crash in one: up to the cache's whole size of nothing)
+    pcache_base_path = pcache_path + ".base";
     std::vector<uint8_t> data = pcache_file_data(pcache_path);
+    pcache_bound_check(data);
     VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     ci.initialDataSize = data.size();
     ci.pInitialData = data.empty() ? nullptr : data.data();
@@ -1066,6 +1093,7 @@ void pcache_init() {
         vkCreatePipelineCache(dev.device, &ci, nullptr, &pcache);
     }
     pcache_loaded = pcache && ci.initialDataSize >= 32;
+    pcache_fresh_start = !pcache_loaded;   // (precompile_finished notes the size a start from nothing comes to: pcache_note_base)
     if (!pcache_loaded && shader_key_on()) ledger_drop_all();   // (what the ledger lists was built into a cache that is not this one)
     // (what it holds as read: a save of data that size has nothing to add to the file)
     size_t held = 0;
@@ -11826,6 +11854,23 @@ struct Pre {
     std::chrono::steady_clock::time_point t0;
     std::string marker;
 };
+/// The cache's size now, kept as the size a start from nothing comes to (precompile_finished, after such a start)
+void pcache_note_base() {
+    if (!pcache_fresh_start || !pcache || pcache_fetch_faulted.load() || pcache_base_path.empty()) return;
+    pcache_fresh_start = false;
+    size_t n = 0;
+    {
+        PcacheFetch lock(kFetchQueueMs, true);   // (Intel: no build inside the driver while its data is asked for)
+        if (!lock.held() || pcache_get_data(&n, nullptr) != VK_SUCCESS || !n) return;
+    }
+    if (FILE* f = fopen(pcache_base_path.c_str(), "wb")) {
+        const std::string s = pcache_bound::base_text(n);
+        fwrite(s.data(), 1, s.size(), f);
+        fclose(f);
+        logf("vk: the pipeline cache after a start from nothing: %zu MB (the file may reach 3 times that and 256 MB before it is let go)",
+             n >> 20);
+    }
+}
 void precompile_finished(Pre* pre) {
     logf("vk: precompile: %zu graphics (%zu made, %zu not) and %zu compute pipelines built in %.0f ms%s", pre->items.size(),
          pre->made.load(), pre->failed.load(), pre->computes.size(),
@@ -11845,6 +11890,7 @@ void precompile_finished(Pre* pre) {
              "(RX_VK_PRECOMPILE_SAVE_S=0: not)", build_s,
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count());
     }
+    if (!pre->background && !pre->abandoned.load()) pcache_note_base();   // (a start from nothing: what it came to is the bound's measure)
     // (FOOT2, RX_VK_PCACHE_RELEASE=1, off by default) The driver holds the file's whole data (2.1 GB here) and every pipeline it built
     // from it in host memory for the session (nvoglv64's arenas: 6 GB of commit, 5.8 GB of it resident in the first minute, 2 GB of it
     // this cache). The start-up precompile built everything the notes name; what is built in play after this goes into an empty
@@ -13535,12 +13581,14 @@ void pipeline_cache_between_builds() {
 // out of the working set came back: pages the new file pages had pushed out of RAM, read back from the page file. Room: the
 // physical memory available is at least twice the cache plus kPlaySaveSpareMB, so that its pages take free RAM, not the
 // game's. 0 save, 1 put off for room, 2 put off for the interval, 3 never in play
-constexpr uint64_t kPlaySaveSpareMB = 4096;
+// (pcache_bound.h play_spare_mb: the spare is 4 GB for a cache over 512 MB, 1 GB for a smaller one. The RX 6600 player's 16 GB PC
+// had 4.5 GB free at best: with the cache let to grow to 1.2 GB the gate needed 6.5 GB and never opened until it did, once, and that
+// one save took 134 s; with the file bounded at the start (pcache_init) a cache is a few hundred MB and the gate asks 1.3 GB for 145 MB)
 constexpr int64_t kPlaySaveMinS = 300;
 int pcache_play_save_gate(int mode, uint64_t avail_bytes, uint64_t cache_bytes, int64_t since_last_s) {
     if (mode >= 2) return 0;
     if (mode <= 0) return 3;
-    if (avail_bytes < 2 * cache_bytes + (kPlaySaveSpareMB << 20)) return 1;
+    if (avail_bytes < 2 * cache_bytes + (pcache_bound::play_spare_mb(cache_bytes) << 20)) return 1;
     if (since_last_s >= 0 && since_last_s < kPlaySaveMinS) return 2;
     return 0;
 }
@@ -13568,9 +13616,10 @@ uint64_t pcache_available_bytes() {
 /// PC 3050 it seldom did: 4.5-4.8 GB free against the 4.6 GB the gate wants); the next start's precompile built them again. The file
 /// is written whole as .tmp and renamed (pcache_save_mapped / the vector path): a save cut by the exit leaves the old file as it was.
 /// RX_VK_EXIT_SAVE=0: nothing written at the close, as before
-int caches_save_at_exit(uint32_t budget_ms) {
-    static const bool off = getenv("RX_VK_EXIT_SAVE") && env_value_off(getenv("RX_VK_EXIT_SAVE"));
-    if (off || !pcache) return 0;
+/// The forced save on a thread of its own, waited for at most budget_ms: true when it ended in time. A save that has not ended then
+/// goes on in the background (the cache is written aside and renamed, so what the caller does next cannot tear the file) and the
+/// caller goes on: nothing that closes the window or restarts the game waits on the driver's serialisation of the cache
+bool pcache_forced_save_within(uint32_t budget_ms) {
     const auto t0 = std::chrono::steady_clock::now();
     auto done = std::make_shared<std::atomic<bool>>(false);
     try {
@@ -13579,18 +13628,34 @@ int caches_save_at_exit(uint32_t budget_ms) {
             done->store(true, std::memory_order_release);
         }).detach();
     } catch (const std::exception&) {
-        return 0;
+        return false;
     }
     while (!done->load(std::memory_order_acquire) &&
            std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(budget_ms))
         Sleep(5);
-    const bool ok = done->load(std::memory_order_acquire);
+    return done->load(std::memory_order_acquire);
+}
+/// (the menu's Restart now and its restart questions) The pipeline cache saved with a limit of its own: it ran on the menu's thread
+/// (the replay's), and one save of a cache that had grown to 1.2 GB took 134 s of the driver's time
+void pipeline_cache_save_within(uint32_t budget_ms) {
+    if (!pcache) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool ok = pcache_forced_save_within(budget_ms);
+    logf("vk: the menu's restart: pipeline cache %s in %.0f ms (at most %u ms; the window's close tries again)",
+         ok ? "saved" : "still being saved, not waited for", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+         budget_ms);
+}
+int caches_save_at_exit(uint32_t budget_ms) {
+    static const bool off = getenv("RX_VK_EXIT_SAVE") && env_value_off(getenv("RX_VK_EXIT_SAVE"));
+    if (off || !pcache) return 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool ok = pcache_forced_save_within(budget_ms);
     logf("vk: the window's close: pipeline cache %s in %.0f ms (at most %u ms; RX_VK_EXIT_SAVE=0: not)", ok ? "saved" : "not saved",
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), budget_ms);
     return ok ? 1 : 0;
 }
 // (FOOT3, RX_VK_PCACHE_RELEASE=1 only) A save of the play file: the cache the release left holds only what play met (a few hundred
-// pipelines, a few MB), so the room the file's own saves in play ask for (twice the cache and kPlaySaveSpareMB more, for a 2 GB
+// pipelines, a few MB), so the room the file's own saves in play ask for (twice the cache and pcache_bound's spare more, for a 2 GB
 // fetch) is not what this fetch takes: its own size twice is. Written on a thread of its own, as those are; RX_VK_PCACHE_PLAY_SAVE=0
 // keeps it to the forced saves (Restart now), and force writes it there and then.
 constexpr int64_t kPlayFileSaveMinS = 120;
@@ -13703,7 +13768,8 @@ void pipeline_cache_save(bool force) {
                      gate == 3 ? "RX_VK_PCACHE_PLAY_SAVE=0" : "too little free memory for it", (long long)pcache_built_since_save.load());
             if (gate == 1 && (told <= 4 || told % 32 == 0))
                 logf("vk:   (%llu MB available, %llu MB of cache: a save in play wants twice the cache and %llu MB more)",
-                     (unsigned long long)(avail >> 20), (unsigned long long)(size >> 20), (unsigned long long)kPlaySaveSpareMB);
+                     (unsigned long long)(avail >> 20), (unsigned long long)(size >> 20),
+                     (unsigned long long)pcache_bound::play_spare_mb(size));
             return;
         }
         pcache_saved_at_s = now_s;

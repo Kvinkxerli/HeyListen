@@ -138,9 +138,9 @@ def main():
     assert "std::unique_lock swap(pcache_swap_mu);" in release, "the release swaps the cache without the exclusive hold"
     assert release.index("swap.unlock();") < release.index("vkDestroyPipelineCache(dev.device, old, nullptr);")
     assert release.index("pcache = fresh;") < release.index("pcache_released.store(true, std::memory_order_release);")
-    assert draw.count("vkGetPipelineCacheData(") == 2 and draw.count("pcache_get_data(") == 6, \
+    assert draw.count("vkGetPipelineCacheData(") == 2 and draw.count("pcache_get_data(") == 7, \
         "a fetch outside pcache_get_data (CRASH1: the guarded wrapper; its callers: the save's, the mapped write's under it, " \
-        "the play save's two, and pcache_init's size query before any build)"
+        "the play save's two, pcache_init's size query before any build, and pcache_note_base's, under the fetch lock)"
     with tempfile.TemporaryDirectory(prefix="pcache-fetch-") as tmp:
         source, exe = Path(tmp) / "check.cpp", Path(tmp) / "check.exe"
         source.write_text(HEAD + lock + MAIN, encoding="utf-8")

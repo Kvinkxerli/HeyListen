@@ -128,6 +128,7 @@ uint64_t ub_view(uint64_t* limit);
 void ub_thread_off();
 /// The pipeline cache to disk (force: whatever was built since the last save; else only after a few new ones)
 void pipeline_cache_save(bool force);
+void pipeline_cache_save_within(uint32_t budget_ms);   // (the menu's restart: a forced save waited for at most budget_ms)
 void shader_key_commit();   // (RX_VK_SHADER_KEY: what the driver built so far goes to hookshot_compiled.bin)
 /// (longshot #404) the serial builds' thread between two builds: a save put off for builds under way, run there (vk_jobs.cpp)
 void pipeline_cache_between_builds();

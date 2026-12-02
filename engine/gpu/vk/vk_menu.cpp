@@ -71,6 +71,7 @@ HWND app_window();
 Options opts;
 
 namespace {
+constexpr uint32_t kRestartSaveMs = 5000;   // (the pipeline cache saved before a restart: waited for at most this long)
 
 enum MenuTab {
     TAB_GRAPHICS = 0,
@@ -3412,7 +3413,7 @@ void menu_tick() {
         } else if (press[7]) {   // (Restart now: everything saved, then the window closes as the player would close it)
             logf("menu: restart now, to apply %s", restart_list(", ").c_str());
             save();
-            pipeline_cache_save(true);
+            pipeline_cache_save_within(kRestartSaveMs);
             open_now = false, page = 0, changed = true;
             PostMessageA(app_window(), WM_APP + 9, 0, 0);
         }
@@ -3683,7 +3684,7 @@ void menu_tick() {
                     pending = &r, changed = true;
                 } else {   // (as Restart now: saved first, as the window's own close does not force the pipeline cache)
                     save();
-                    pipeline_cache_save(true);
+                    pipeline_cache_save_within(kRestartSaveMs);
                     pending = nullptr;
                     if (&r == &rows[kRestartRow]) {   // (the restart question's Restart now: the window closes, then the game starts again)
                         logf("menu: restart");

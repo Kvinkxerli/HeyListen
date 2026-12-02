@@ -107,7 +107,7 @@ def sources():
         raise SystemExit("set_row does not tell the restart state of a change")
     tick = function(menu, "void menu_tick() {")
     for need in ("restart_ask()", "choose_later(", "menu_hit::kButton", "PostMessageA(app_window(), WM_APP + 9", "save();",
-                 "pipeline_cache_save(true)"):
+                 "pipeline_cache_save_within(kRestartSaveMs)"):
         if need not in tick:
             raise SystemExit("menu_tick: the restart question lacks " + need)
     win = (ROOT / "host" / "display.c").read_text(encoding="utf-8")
