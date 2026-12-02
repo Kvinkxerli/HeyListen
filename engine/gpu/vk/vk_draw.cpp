@@ -65,6 +65,7 @@
 #include "vk_menu.h"     // (psychov35_bank: PsychoV35's grading for its bank, uniform_range)
 #include "vk_texture.h"
 #include "vk_ledger.h"   // (RX_VK_LEDGER)
+#include "grass_distance.h"   // (the Grass distance row: uniform_range)
 #include "ubo_memo.h"    // (HL_UBO_MEMO)
 #include "predict_limits.h"   // (what the prediction of pipelines holds itself to)
 #include "compile_gate.h"     // (Longshot c392df3a: how many of the driver's compiles run at once)
@@ -3227,6 +3228,23 @@ void ubo_memo_compare(const VkDescriptorBufferInfo& memo, const VkDescriptorBuff
              (unsigned long long)bad.load());
 }
 
+// (The Grass distance row, ported from Longshot's, #1382: opts.grass_distance) How far the short decorative blades reach (Kokiri Forest's
+// tufts, the moss on its stones). The game draws them from patches that a compute program picks around Link, its scene buffer's word 75
+// the radius, and each blade goes through a random cut by its distance in the task stage of both programs that draw it, words 46 and 47
+// of their scene buffer giving a fade between two distances. At n times the reach the radius is n times as large and both fades n
+// times as far (below 1 they are shorter: 3/4, 1/2, 1/4, for a small card): the copy the GPU reads is changed, never the game's
+// memory. Only a positive value of those words is changed (the same buffer slot has other numbers in other stages). The programs are
+// named by their keys (grass_distance.h). Large-scale simulated turf is not touched. RX_VK_GRASS_DISTANCE=<x> (a factor, 0.25 to 8)
+// over the row for a run
+thread_local uint64_t ub_prog_key = 0;   // (the program whose descriptors build_descriptors, or rebuild_uniform_slots, is making)
+float grass_reach() {
+    static const char* const env = getenv("RX_VK_GRASS_DISTANCE");
+    static const float forced = env && *env ? std::clamp((float)atof(env), 0.25f, 8.0f) : 0.0f;
+    if (forced > 0.0f) return forced;
+    static const float times[] = {0.25f, 0.5f, 0.75f, 1.0f, 2.0f, 3.0f, 4.0f};   // (menu_grass_distance's values; test_grass_distance.py)
+    const int v = menu_grass_distance();
+    return v >= 0 && v < 7 ? times[v] : 1.0f;
+}
 VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
     VkDescriptorBufferInfo bi{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minUniformBufferOffsetAlignment, 16);
@@ -3327,7 +3345,11 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         ubomemo::Key memo_key;
         VkDescriptorBufferInfo memo_hit{};
         bool memo_hit_found = false;
-        if (memo_mode && u.addr < (1ull << 40) && !s.ubo_bytes[memo_stage][index - 3]) {
+        // (the Grass distance row: a buffer whose words are patched is a copy of its own each time, never the memo's pool buffer)
+        uint16_t grass_at[2];
+        int grass_pow[2];
+        const bool grass = index == 3 && ub_prog_key && grass_words(ub_prog_key, grass_at, grass_pow) && grass_reach() != 1.0f;
+        if (memo_mode && !grass && u.addr < (1ull << 40) && !s.ubo_bytes[memo_stage][index - 3]) {
             memo = &ubo_memo_slots()[memo_stage][index - 3];
             uint64_t limit = 0;
             memo_key = {u.addr, n, gpu_bind_stamp(), ub_view(&limit), limit, texture_segment()};
@@ -3342,6 +3364,30 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         const auto full = [&]() -> VkDescriptorBufferInfo {
         const LedgerUse ledger_scope_(kUseUniform);   // (RX_VK_LEDGER: the block's memory, whichever way it reaches the GPU below)
         ledger_mark(u.addr, n, kUseUniform);
+        if (grass && stream_reserve(n, align)) {   // (a copy made as the ways below make theirs, then the words changed in it)
+            const float reach = grass_reach();
+            uint64_t at = UINT64_MAX;
+            if (const uint8_t* bytes = s.ubo_bytes[memo_stage][index - 3]) {
+                const uint64_t have = s.ubo_bytes_n[memo_stage][index - 3];
+                if ((at = stream_alloc(n, align)) != UINT64_MAX) {
+                    std::memcpy(cur->mapped + at, bytes, std::min(n, have));
+                    if (n > have) std::memset(cur->mapped + at + have, 0, n - have);
+                    ub_overlay_onto(u.addr, n, cur->mapped + at);
+                }
+            } else if ((at = ub_overlay(u.addr, n, cur->mapped, [&](uint64_t bytes) { return stream_alloc(bytes, align); })) == UINT64_MAX) {
+                if ((at = stream_alloc(n, align)) != UINT64_MAX) memory_read_as_submitted(u.addr, cur->mapped + at, n);
+            }
+            if (at == UINT64_MAX) return bi;
+            grass_patch(ub_prog_key, index, cur->mapped + at, n, reach, [&](uint16_t word, float was, float v) {
+                static std::mutex told_mu;   // (once for each program and word: what the row changes)
+                static std::set<std::pair<uint64_t, uint16_t>> told;
+                std::lock_guard<std::mutex> lk(told_mu);
+                if (told.insert({ub_prog_key, word}).second)
+                    logf("vk: Grass distance %gx: program %016llx word %u %g -> %g", (double)reach, (unsigned long long)ub_prog_key,
+                         (unsigned)word, (double)was, (double)v);
+            });
+            return {cur->stream, at, n};
+        }
         // (HeyListen, HL_UBO_INLINE: a slot bound with its bytes: those, with the stream's updates over them as ub_overlay
         // does, copied into the stream; past the bytes the bind carried, zeros. No guest read, no mirror)
         if (const uint8_t* bytes = s.ubo_bytes[std::clamp(st.nvn_stage, 0, kNvnStages - 1)][index - 3]) {
@@ -3778,6 +3824,7 @@ bool program_partial_ok(const Program& p) {
 /// replaced. Only for a program that program_partial_ok judged, over a writer that holds that program's build
 void rebuild_uniform_slots(const NvnState& s, const Program& p) {
     DescWriter& out = dw();
+    ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
     size_t at = 0;
     for (const Stage& st : p.stages)
         for (const auto& d : st.info.constant_buffer_descriptors)
@@ -3791,6 +3838,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
     // (hookshot) the thread's writer asked for once: each out is a call and a thread-local read (__tls_get_addr in the shared
     // library), and a build made dozens of them. The same object for the thread's life, reset in place here
     DescWriter& out = dw();
+    ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
     out.reset();
     out.prog = &p;
     desc_fp().clear(), desc_fp_dummy = false;   // (RX_VK_DESC_SLOTGEN: the samplers' generation is read before the first handle,
@@ -5248,12 +5296,12 @@ struct IndexBind {
 thread_local IndexBind last_ib;
 SplitCount st_desc_reused;   // (TICK-052: split_count.h)
 SplitCount st_desc_partial;  // (RENDER2: draws that made only their uniform buffer slots again)
-/// (RENDER2, RX_VK_DESC_PARTIAL=1) A draw of the same program as the one before, after which only uniform buffers were bound anew, keeps the descriptor writes of
-/// its texture, sampler and image slots and makes only its uniform buffer slots again. Exact by construction (RX_VK_DRAW_CHECK=1 compares with a whole build); off by default until measured
+/// (RENDER2, RX_VK_DESC_PARTIAL, on by default since RENDER3; =0 the whole build as before) A draw of the same program as the one before, after which only uniform buffers were bound anew, keeps the descriptor writes of
+/// its texture, sampler and image slots and makes only its uniform buffer slots again. Exact by construction (RX_VK_DRAW_CHECK=1 compares with a whole build: 120,001 compared, none differed)
 bool desc_partial_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_DESC_PARTIAL");
-        return e && !env_value_off(e);
+        return !e || !env_value_off(e);   // (RENDER3: on by default, proven exact by RX_VK_DRAW_CHECK=1; =0 is the old path)
     }();
     return on;
 }

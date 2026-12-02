@@ -79,6 +79,7 @@ struct Options {
     int gyro_deadzone = 1;   // the motion's deadzone: 0 tight, 1 standard (the console's default), 2 loose
     int prompts = 0;      // the button icons: 0 Auto (the controller), 1 Switch, 2 Xbox, 3 PS4, 4 PS5, 5 Steam Deck, 6 Keyboard (host/prompts.c)
     int aniso = 0;        // (RENDER1, ported from Longshot's row) Anisotropic filtering: 0 Game's own, 1 2x, 2 4x, 3 8x, 4 16x (vk_draw.cpp aniso_override). Read once, at the start; saved as anisotropic_filtering; RX_VK_ANISO over it
+    int grass_distance = 3;   // (Longshot #1382, ported) Grass distance: how far the short decorative blades reach, 0 a quarter, 1 half, 2 three quarters, 3 Game's (the default), 4 2x, 5 3x, 6 4x (vk_draw.cpp grass_reach; grass_distance.h). Applies at once; saved as grass_distance; RX_VK_GRASS_DISTANCE=<factor> over it
     int shadow_res = 0;   // (RENDER1) Shadow resolution: 0 Auto (the game's, half on a card of 4.5 GB or less), 1 Game's, 2 Half, 3 Quarter, 4 Eighth, each way (vk_texture.cpp, RX_VK_SHADOW_SHIFT). Read when the map is made; saved as shadow_resolution
     int tex_low = 0;      // (HeyListen) Texture resolution: 0 High (every level of the game's textures), 1 Low (large ones lose their top level, 4x smaller; vk_texture.cpp, tex_low.h). Read once, at the start; saved as texture_resolution; RX_VK_TEX_LOW over it
     int robust = 0;       // bounds-checked buffer access: 0 Auto (on), 1 Off, 2 On (gpu/vk/vk_main.cpp; RX_VK_ROBUST)
@@ -152,6 +153,7 @@ bool hdr_forced();
 void psychov35_bank(float* out);
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)
 bool fog_runs();              // (the Volumetric fog row, RX_VK_FOG over it: lowend_rule.h; asked at each fog dispatch: the row applies at once)
+int menu_grass_distance();   // the Grass distance row, 0 to 6 (3 is the game's): read by the replay threads
 int menu_handheld_now();      // (the Handheld profile row, 0 or 1; -1 until the options file is read: host/nn_applet.c tells the game of a change)
 void menu_first_run_lowend(uint32_t vendor_id, bool integrated, bool mesh_shader);
 bool lowend_mirror_not_wait();   // (lowend_rule.h mirror_not_wait for this device: set by menu_first_run_lowend)   // (the Minimum preset and the fog off on a low-end GPU: lowend_rule.h)

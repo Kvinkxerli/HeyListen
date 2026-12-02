@@ -751,6 +751,18 @@ MENU_HINTS(hn_shadow_res, 0,
            "Half the size each way: a quarter of the memory and of the shadow pass's pixels; the shadows' edges are a little softer.",
            "A quarter of the size each way: 18 MB; the shadows are visibly coarser.",
            "An eighth of the size each way: the smallest; blocky shadows, for the smallest cards.")
+const char* tx_grass_distance(int v) {
+    static const char* t[] = {"1/4", "1/2", "3/4", "Game's", "2x", "3x", "4x"};
+    return t[std::min(std::max(v, 0), 6)];
+}
+MENU_HINTS(hn_grass_distance, 0,
+           "A quarter of the game's reach: the short blades stop at about 5 m. For the smallest cards.",
+           "Half of the game's reach: the blades stop at about 10 m.",
+           "Three quarters of the game's reach: the blades stop at about 15 m.",
+           "The game's own reach: the blades stop at about 20 m.",
+           "Twice the game's reach: the blades go on to about 40 m, for some GPU time.",
+           "Three times the game's reach: about 60 m, for more GPU time.",
+           "Four times the game's reach: about 80 m, for the most GPU time.")
 const char* tx_preset(int v) {
     static const char* t[] = {"Custom", "Lowest (integrated GPU)", "Minimum (4GB)", "Low (6GB)", "Balanced (8GB)", "High (12GB)", "Ultra (16GB+)"};
     return t[std::min(std::max(v, 0), 6)];
@@ -1129,6 +1141,10 @@ Row rows[] = {
     {TAB_GRAPHICS, "Anisotropic filtering", &opts.aniso, 0, 4, 1, tx_aniso,
      "How sharp textures stay when seen at a slant. Game's keeps the console's filtering. Applies after a restart; RX_VK_ANISO in the environment wins over it.",
      hn_aniso, true, true},
+    {TAB_GRAPHICS, "Grass distance", &opts.grass_distance, 0, 6, 1, tx_grass_distance,
+     "How far away the short grass blades reach, such as Kokiri Forest's tufts and the moss on its stones. The game stops them at about "
+     "20 m. Lower is lighter on the GPU, higher extends their reach. Applies at once; RX_VK_GRASS_DISTANCE=<factor> in the environment wins over it.",
+     hn_grass_distance, false, true},
     {TAB_GRAPHICS, "Shadow resolution", &opts.shadow_res, 0, 4, 1, tx_shadow_res,
      "The size of the sun's shadow map. Auto and Game's are the game's own size (Auto halves it on a card of 4.5 GB or less). Applies after a restart; "
      "RX_VK_SHADOW_SHIFT in the environment wins over it.",
@@ -2715,6 +2731,7 @@ bool fog_runs() {   // (asked at each fog dispatch: the row applies at once; RX_
     return v;
 }
 static std::atomic<bool> options_read{false};   // (set at the end of menu_init: the rows hold the options file's values)
+int menu_grass_distance() { return std::atomic_ref<int>(opts.grass_distance).load(std::memory_order_relaxed); }
 int menu_handheld_now() { return options_read.load(std::memory_order_acquire) ? opts.handheld != 0 : -1; }
 static bool lowend_mirror;
 bool lowend_mirror_not_wait() { return lowend_mirror; }
