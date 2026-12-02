@@ -2248,3 +2248,43 @@ no timing lines):
 (The translation's costs, from the same lines in earlier sessions: `rows` 682, `rows7` 815, `defscan` 2,130: they are now 0.31, 0.48 and 0.12 of
 it.) Native by default as before. The cloth kernels (`Cloth.cpp`, `MotionStep.cpp`, `SubStep.cpp`) still use the plain operations: their lanes
 carry NaNs by design (cloth) or were not argued yet (motions); the same conversion is a self-contained task for each.
+
+## 29. The mesh bone deform `0x81ce6500`: the answer is never asked (stream PHYS8, open question of 14.8 and 16.3)
+
+Section 16.3 and the sample of this session (`p8s0`, `p8s1`): 34 samples in `f_81ce6500`, all with the stack `f_80168320` or `f_8016b320` or
+`f_8016b150` -> `f_8016b620` -> `a64_icall_site` -> `f_81ce6500`: the function runs in the Market, beyond doubt, at offsets spread over its
+20 KB of host code (0.2 % of the game threads' running samples). Yet `HL_MATH_UNITS=bonedeform` with `HL_MATH_CHECK=1` counts no call, and
+a build with a log line in `bone_on` (the unit's `on` callback, which `a64_lookup_replaced` asks once, `hl_host.c`) and one in
+`a64_lookup_replaced` itself for this address (build `ph8d`, Market, map confirmed, `HL_MATH_LOG=1`) shows neither: **the runtime never asks
+the answer list for `0x81ce6500`**, though the call site is a plain `A64_ICALL` (`f_8016b620`'s one site, line 491 of its lifted text) and
+`a64_lookup` asks the list before its table. The image has one table entry for it and the lift one `a64_table.c` line. So the site's first
+lookup of this target reached the lifted function by another way than `a64_lookup`'s miss path: a lookup cache filled before the answers were
+asked, or a target that is not `0x81ce6500` itself but a different address mapped to the same function body. What was ruled out: an overflow of
+the 256 answers (there are fewer than twenty), an exeFS patch (no such line in the log), the build check (`hl_supported_build`). **Next step**:
+a counter in `a64_lookup` (third_party/a64-kit/rt/a64_rt.c, a build of the kit's own) for any address in `0x81ce6500 .. 0x81ce6c8c`, logging
+the first address and who called, to see whether the target is an address inside the function. Until then `bonedeform` stays written, unit-
+tested and off (0.2 % of the running samples is also the most it could ever give).
+
+## 30. State at the end of stream PHYS8, and the next step
+
+Native by default and checked bit for bit on the four scenes: the fifteen units of section 25, `rows`, `rows7`, `defscan` now on the clean block
+operations (section 28: 0.69 to 0.73 of their former cost). Off: `bonedeform`, `solskip`, `tailscan`. Measured, not written: no kernel for the
+callees of the contact solver and of the Jacobian build (section 27: no plain loop above 0.1 % of an executor; the modifier loop of `0x81779980`
+is 0.02 %). Not done this session: collide's mode 1 and the cloth leaves `0x81b8c000`, `0x81b56de0` (60 % of physics' processor time, in the parallel pass: no
+frame time; the sample of section 26 puts `0x81b8c000` at 8.8 %, `0x81b56de0` 7.8 %, `0x81c7f880` 7.0 %, `0x81b5a3c0` 3.0 % of what is left of physics).
+
+**What the serial stretch still holds** (section 26: 73 of 3,623 rounds, 2.0 %): the solver task 52 rounds, of them `sil` -> `u3` the largest single leaf (17 rounds),
+the contact solver's own body (11), the Jacobian build's callees (20). The one unit that moves it most is **a block form of `u3`** (`0x817d9d80`,
+`hl::math::body_box_update`, section 6.3 and `BodyBox.cpp`): measured on the Market (`HL_MATH_TIME=1`, build `ph8d`, executor threads) u3 costs
+**4,666 .. 4,747 ticks a call translated (all calls of a run with u3 off) and 3,362 .. 3,384 native** (an executor's 454,033 native calls; about 70 bodies in a `sil` call: 235,000 of its 303,000 .. 309,000 ticks), written on the scalar
+`Guard` (one test and branch per operation) where the translation's own blocks test four lanes at once. The plan: keep the scalar function as
+the exact path (it is the reference of the check), add a fast path on `hl::math::Block` with the clean operations of section 28 for the arithmetic
+that is single precision and lane-shaped (the speeds' quantisation, the quaternion product, the rows, the box's growth: sections 6.3 steps 1, 2, 3,
+5 and 6), the binary64 parts (the precise position, the outward rounding) staying scalar; give up to the scalar function on any lane the block
+does not take. Check: the unit's replay (`HL_MATH_CHECK=1 HL_MATH_UNITS=u3`) and the fuzz of section 28's pattern (the old function kept in the test).
+The calls u3 declines (3.9 %: 18,305 of 472,338 on one executor; 17,663 for a shape function it does not cover, `0x81a011b0` 9,851 and `0x818556f0`
+7,812, 428 by a value, 214 the swept cast) run translated at 13,000 ticks each, **14 % of u3's time**: native versions of those two shape boxes are the second lever.
+The glue around it (the bridge's input structure of about 400 bytes, the plan's per-byte `written` marks) is not measured: a micro-benchmark of
+`body_box_update` alone on the test's inputs tells how much of the 3,256 ticks is arithmetic before anything is rewritten.
+
+Builds made: `ph8a` .. `ph8d` (the clean operations; the probes with their hashes; the bone diagnostics; the lookup log). Runs: every scene's map line confirmed (a scripted run that missed it was repeated). Nothing left running.
