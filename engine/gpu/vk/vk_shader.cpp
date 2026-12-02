@@ -54,6 +54,7 @@
 #include "shader_recompiler/runtime_info.h"
 
 #include "prog_memo.h"   // (HL_PROG_MEMO)
+#include "spirv_polish.h"   // (SHADERQ: RX_VK_POLISH, run-time polish of the modules the driver gets)
 #include "vk_paths.h"
 #include "zstd.h"   // (third_party/zstd: the program cache's records are kept compressed)
 #include "vk_internal.h"
@@ -791,7 +792,15 @@ VkShaderModule make_module(const std::vector<uint32_t>& spirv_in) {
     const bool lacks = !keep && (dev.denorm_preserve_widths != 7 || dev.denorm_flush_widths != 7);
     const std::vector<uint32_t> cleaned = lacks ? strip_float_controls(spirv_in, dev.denorm_preserve_widths, dev.denorm_flush_widths)
                                                 : std::vector<uint32_t>{};
-    const std::vector<uint32_t>& spirv = cleaned.empty() ? spirv_in : cleaned;
+    const std::vector<uint32_t>& stripped = cleaned.empty() ? spirv_in : cleaned;
+    // (SHADERQ, RX_VK_POLISH=<names>, default off: the module as the driver gets it is rewritten in a few places where the translator's
+    // SPIR-V costs the GPU what the guest's program did not; spirv_polish.h. The cache keeps what the translator made)
+    std::vector<uint32_t> polished;
+    if (const uint32_t polish = SpirvPolish::EnvMask()) {
+        polished = stripped;
+        if (!SpirvPolish::Apply(polished, polish)) polished.clear();
+    }
+    const std::vector<uint32_t>& spirv = polished.empty() ? stripped : polished;
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = spirv.size() * 4;
     ci.pCode = spirv.data();
@@ -1884,6 +1893,7 @@ uint64_t program_fingerprint(const Program& p, const std::vector<std::vector<uin
         h ^= h >> 32;
     };
     add(1);   // (the fingerprint's own version)
+    if (const uint32_t polish = SpirvPolish::EnvMask()) add(0x504F4C49534800ull | polish);   // (SHADERQ: the driver gets another module)
     add(Shader::Backend::SPIRV::MESH_FALLBACK_PUSH_END);
     add((p.compute ? 1u : 0u) | (p.mesh ? 2u : 0u) | (p.fallback ? 4u : 0u) | (p.fallback_task ? 8u : 0u));
     add(p.workgroup[0]), add(p.workgroup[1]), add(p.workgroup[2]), add(p.shared_memory);

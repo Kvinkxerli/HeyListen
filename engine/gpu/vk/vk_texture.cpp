@@ -294,6 +294,35 @@ struct Pooled {
 std::mutex pool_mu;
 std::unordered_map<uint64_t, std::vector<Pooled>> target_pool;   // by pool_key_of
 uint64_t pool_bytes, pool_n, st_pool_reused, st_pool_made, st_pool_destroyed;
+// (REFONTE, RX_VK_POOL_SHAPES=1, a diagnosis) the render target images made new, by shape: which shapes the pool does not hand back
+struct PoolShape { uint32_t w, h, layers, format; uint64_t n; };
+std::mutex pool_shapes_mu;
+std::unordered_map<uint64_t, PoolShape> pool_shapes;
+bool pool_shapes_on() {
+    static const bool v = getenv("RX_VK_POOL_SHAPES") && atoi(getenv("RX_VK_POOL_SHAPES")) != 0;
+    return v;
+}
+void pool_made_note(uint64_t key, const Texture& x) {
+    if (!key || !pool_shapes_on()) return;
+    std::lock_guard lk(pool_shapes_mu);
+    PoolShape& p = pool_shapes[key];
+    p.w = x.width, p.h = x.height, p.layers = x.layers, p.format = (uint32_t)x.format, p.n++;
+}
+std::string pool_shapes_report() {
+    std::lock_guard lk(pool_shapes_mu);
+    std::vector<PoolShape> v;
+    for (const auto& kv : pool_shapes) v.push_back(kv.second);
+    std::sort(v.begin(), v.end(), [](const PoolShape& a, const PoolShape& b) { return a.n > b.n; });
+    std::string s;
+    char b[96];
+    snprintf(b, sizeof b, "%zu shapes;", v.size());
+    s += b;
+    for (size_t i = 0; i < v.size() && i < 14; i++) {
+        snprintf(b, sizeof b, " %ux%ux%u vk %u: %llu;", v[i].w, v[i].h, v[i].layers, v[i].format, (unsigned long long)v[i].n);
+        s += b;
+    }
+    return s;
+}
 uint8_t pool_pressure = 0;   // (VRAM near what the driver allows: texture_frame's budget) 0 normal, 1 short (>90%: half the pool), 2 critical (>97%: all given back)
 // (Hookshot 2972 by NotRexed, Longshot 91a1ae8b; issue 55 and 62) the commit the textures leave free for the rest of the system:
 // texture_frame's commit rule. RX_VK_COMMIT_RESERVE_MB (default 2560, 0: off). Windows: RAM plus the page file. Linux
@@ -2732,7 +2761,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     // (depth-stencil: the depth aspect only; packed D24S8 storage is not copied into it as is: such targets are
     // rendered, not uploaded)
     if (tex.aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) return false;
-    if (tex.shrink && tex.image) {   // (RX_VK_SHADOW_SHIFT: its guest storage is another size's; the game clears the map before it draws it)
+    if ((tex.shrink || tex.fit_w) && tex.image) {   // (RX_VK_SHADOW_SHIFT: its guest storage is another size's; the game clears the map before it draws it)
         texture_resident_flush(&tex);
         const VkImageSubresourceRange range{tex.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
         const VkClearDepthStencilValue z{0.0f, 0};
@@ -3175,6 +3204,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         // or less gets the map at half size each way (288 -> 72 MB; the shadows' edges a little softer); RX_VK_SHADOW_SHIFT=0 keeps it whole)
         static const uint32_t shift = [] {
             if (const char* e = getenv("RX_VK_SHADOW_SHIFT")) return (uint32_t)std::clamp(atoi(e), 0, 3);
+            if (opts.shadow_res >= 1) return (uint32_t)std::clamp(opts.shadow_res - 1, 0, 3);   // (RENDER1: the Shadow resolution row; 0 is Auto, below)
             const uint64_t vram = device_vram_bytes();
             const bool small = dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && vram && vram <= (4608ull << 20);
             if (small) logf("vk: the sun's shadow map at half size each way by default (%llu MB of VRAM: 4.5 GB or less; RX_VK_SHADOW_SHIFT=0: whole)",
@@ -3187,6 +3217,29 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             x.width = std::max(1u, x.width >> shift), x.height = std::max(1u, x.height >> shift);
             static int told;
             if (told++ < 4) logf("vk: shadow map %ux%u made %ux%u (RX_VK_SHADOW_SHIFT=%u)", d.width, d.height, x.width, x.height, shift);
+        }
+    }
+    {   // (REFONTE R2, RX_VK_DEPTH_BUCKET=<texels>, off by default) The game's dynamic shadow maps are square depth-only targets whose
+        // size slides a few percent from frame to frame (1920, 1876, 1822, 1765, 1705 ...): no two frames ask for the same image, so
+        // the render target pool cannot hand one back, and each is a vkCreateImage and a bind in the driver, and a destroy a few
+        // presents later (the 3050's Market: 8 to 10 a frame, 28,944 let go in a run; image creation and destruction were 4.4 % of
+        // the order thread's frame, sample rf-3050-mkt). Here such a map is made at the nearest multiple of the bucket: a few
+        // sizes that come back, taken from the pool. The guest still addresses it at its own size: its draws' viewport and scissor
+        // and its clears are scaled to the image's (vk_draw.cpp), and nothing is uploaded into it. What reads it by normalized
+        // coordinates sees the same map at up to bucket / 2 texels more or fewer a side
+        static const uint32_t bucket = [] {
+            const char* e = getenv("RX_VK_DEPTH_BUCKET");
+            const uint32_t v = e ? (uint32_t)std::clamp(atoi(e), 0, 1024) : 0;
+            if (v) logf("vk: sliding depth-only targets made at multiples of %u texels (RX_VK_DEPTH_BUCKET)", v);
+            return v;
+        }();
+        if (bucket && as_target && !x.shrink && depth && x.aspect == VK_IMAGE_ASPECT_DEPTH_BIT && d.target == NVN_TEXTURE_TARGET_2D &&
+            d.width == d.height && d.width >= 512 && d.width < 8192 && d.samples <= 1 && d.depth <= 1 && d.levels <= 1 && d.width % bucket) {
+            const uint32_t side = std::max(bucket, (d.width + bucket / 2) / bucket * bucket);
+            x.fit_w = x.width, x.fit_h = x.height;
+            x.width = x.height = side;
+            static std::atomic<int64_t> st_fit{0};
+            if (st_fit.fetch_add(1, std::memory_order_relaxed) < 6) logf("vk: depth target %ux%u made %ux%u (RX_VK_DEPTH_BUCKET)", d.width, d.height, side, side);
         }
     }
     switch (d.target) {
@@ -3510,7 +3563,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
                    return (half_byte_bc(x.format) ? px / 2 : px) * x.layers >= big_image_bytes();
                }();
                !(pool_key ? pool_take(pool_key, x.image, x.allocation, x.views) : take_spare(ci, x.image, x.allocation)) &&
-               (st_pool_made += pool_key != 0, true) &&
+               (st_pool_made += pool_key != 0, pool_made_note(pool_key, x), true) &&
                !create_image(ci, x.image, x.allocation, big, as_target && !is_bc(x.format) && !is_astc(x.format)) &&
                // (a compressed image refused: made again without its raw attachment usage, then without its raw storage
                // usage, as #1332 does; its raw views are then not made, as before)
@@ -6829,6 +6882,7 @@ void texture_frame(uint64_t completed) {
         vma_log_image_blocks();
         {
             std::lock_guard lk(pool_mu);
+            if (pool_shapes_on()) logf("vk: render target images made new, by shape (RX_VK_POOL_SHAPES): %s", pool_shapes_report().c_str());
             logf("vk: render target images: %llu reused from the pool, %llu made new, %llu destroyed from it; it holds %llu "
                  "(%llu MB)%s", (unsigned long long)st_pool_reused, (unsigned long long)st_pool_made,
                  (unsigned long long)st_pool_destroyed, (unsigned long long)pool_n, (unsigned long long)(pool_bytes >> 20),

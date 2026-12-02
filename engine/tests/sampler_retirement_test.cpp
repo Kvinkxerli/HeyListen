@@ -38,6 +38,8 @@
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "check failed: %s (line %d)\n", #c, __LINE__); std::abort(); } } while (0)
 
 namespace mkwvk {
+// (the Anisotropic filtering row of the menu, read by aniso_override: the game's own here)
+struct { int aniso = 0; } opts;
 
 // ---- the modeled driver and timeline ----
 struct { VkDevice device = (VkDevice)(uintptr_t)1; VkPhysicalDeviceProperties props{}; VkPhysicalDeviceFeatures features{};

@@ -1097,6 +1097,67 @@ bool cap_records_drop();
 bool cap_dead_diag();
 void cap_dead_note(uint64_t g, uint64_t n, bool written);
 const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged();
+bool collect_gaps_on() {   // (REFONTE: memory_collect_written reads only the marks outside the captures' ranges; RX_VK_COLLECT_GAPS=0: all of them, as before)
+    // (on by default since 1 Dec 2026, the owner's rule: work removed counts even where the frame rate does not show it. Exact by
+    // construction; measured: 0 pages a call against ~1,440 on the 5070 and ~90 on the 3050, memory sync 0.49 -> 0.27 ms a frame
+    // on the 5070, submit 13.41 -> 13.21 ms on the 3050; pictures right in the Market and Kokiri Forest)
+    static const bool v = !getenv("RX_VK_COLLECT_GAPS") || atoi(getenv("RX_VK_COLLECT_GAPS")) != 0;
+    return v;
+}
+/// (REFONTE, RX_VK_COLLECT_GAPS) memory_collect_written's read of the marks outside the captures' ranges (its comment there); false: not
+/// made (the switch off, a host without the ranges, no capture yet), the caller reads them all. Called with collect_mu held
+bool collect_by_gaps(uint32_t** pages_out, int64_t* n_out) {
+    bool by_gaps = false;
+    if (collect_gaps_on() && host->gpu_ranges_exact && host->collect_written_in && host->maps_generation) {
+        const auto& owned0 = capture_ranges_merged();
+        if (!owned0.empty()) {
+            static thread_local std::vector<uint64_t>* all = nullptr;
+            static thread_local std::vector<uint64_t>* gaps = nullptr;
+            static thread_local uint64_t key = 0, all_bytes = 0, gap_bytes = 0;
+            static thread_local bool usable = false;
+            if (!all) all = new std::vector<uint64_t>(2 * 16384), gaps = new std::vector<uint64_t>();
+            uint64_t h = 1469598103934665603ull ^ host->maps_generation();
+            for (const auto& [lo, hi] : owned0) h = (h ^ lo) * 1099511628211ull, h = (h ^ hi) * 1099511628211ull;
+            if (h != key || gaps->empty()) {
+                key = h, usable = false, all_bytes = gap_bytes = 0;
+                gaps->clear();
+                const int m = host->gpu_ranges_exact(reinterpret_cast<uint64_t(*)[2]>(all->data()), (int)(all->size() / 2));
+                if (m >= 0) {
+                    size_t k = 0;
+                    for (int i = 0; i < m; i++) {
+                        uint64_t lo = (*all)[2 * i];
+                        const uint64_t hi = (*all)[2 * i + 1];
+                        all_bytes += hi - lo;
+                        while (k < owned0.size() && owned0[k].second <= lo) k++;
+                        for (size_t q = k; lo < hi; q++) {
+                            // (the captures' ranges are byte ranges: a page they cover only in part stays in the gaps, whole)
+                            const uint64_t olo = q < owned0.size() ? std::max(lo, (uint64_t)((owned0[q].first + 4095) & ~4095ull)) : hi;
+                            const uint64_t ohi = q < owned0.size() ? owned0[q].second & ~4095ull : hi;
+                            const uint64_t cut = std::min(olo, hi);
+                            if (cut > lo) gaps->push_back(lo), gaps->push_back(cut), gap_bytes += cut - lo;
+                            if (q >= owned0.size() || olo >= hi) break;
+                            lo = std::max(lo, std::max(ohi, cut));
+                        }
+                    }
+                    usable = true;
+                    if (gaps->empty()) gaps->push_back(0), gaps->push_back(0);   // (nothing outside the captures: an empty range)
+                }
+            }
+            if (usable) {
+                *n_out = host->collect_written_in(reinterpret_cast<const uint64_t(*)[2]>(gaps->data()), (int)(gaps->size() / 2), pages_out);
+                by_gaps = true;
+                static std::atomic<int64_t> st_calls{0}, st_pages{0};
+                st_pages.fetch_add(*n_out > 0 ? *n_out : 0, std::memory_order_relaxed);
+                if (st_calls.fetch_add(1, std::memory_order_relaxed) % 6000 == 5999)
+                    logf("vk: collection by gaps (RX_VK_COLLECT_GAPS): the marks read are of %llu MB in %zu ranges outside the captures' ranges, of %llu MB "
+                         "the GPU can reach; %.1f pages a call over 6000 calls",
+                         (unsigned long long)(gap_bytes >> 20), gaps->size() / 2, (unsigned long long)(all_bytes >> 20),
+                         st_pages.exchange(0, std::memory_order_relaxed) / 6000.0);
+            }
+        }
+    }
+    return by_gaps;
+}
 void memory_collect_written() {
     // (DEGRADE4, RX_VK_MEM_DIAG=1: log only, the parts of this call timed and counted; about 8 clock reads a call, ~0.3 us)
     const bool dg = mem_diag_on();
@@ -1117,7 +1178,15 @@ void memory_collect_written() {
     int64_t n = 0;
     {   // (from taking the marks to marking the captured pages again: no capture scans in between, collect_mu)
         std::lock_guard lk(collect_mu);
-        n = host->collect_written(&pages);
+        // (REFONTE, 1 Dec 2026; RX_VK_COLLECT_GAPS=0: off) The host's collection reads the marks of every
+        // range the GPU can reach, made one when less than 16 MB apart (4.8 GB of pools in the Market: 1.2 M mark bytes read at each
+        // submit for about 90 pages, 0.063 of the collection's 0.07 ms on an i5-10400F, RX_VK_MEM_DIAG). A page of the captures'
+        // ranges found marked here is only marked again for the next capture (the loop below), so those ranges' marks need not be
+        // read at all: here the marks of the GPU's ranges OUTSIDE the captures' ranges are read, and a captured range's marks stay
+        // as they are for its next capture. The gaps are made again when the mappings or the captures' ranges change. A page of a
+        // captured range that still comes out (the ranges moved between the two reads) is marked again by the loop, as before
+        const bool by_gaps = collect_by_gaps(&pages, &n);
+        if (!by_gaps) n = host->collect_written(&pages);
         if (dg) t2 = DgClock::now();
         if (n > 0) {
             const uint32_t g = ++gen_now;
@@ -7734,7 +7803,61 @@ BufferRef gpu_buffer_bind_guess(uint64_t gpu, uint64_t size) {
     return r;
 }
 
+bool cap_excl_note_all() {   // (RX_VK_CAP_EXCL_NOTE_ALL=1: the left-out ranges' note at every binding, as before 1 Dec 2026)
+    static const bool v = getenv("RX_VK_CAP_EXCL_NOTE_ALL") && atoi(getenv("RX_VK_CAP_EXCL_NOTE_ALL")) != 0;
+    return v;
+}
+BufferRef gpu_buffer_bind_main(uint64_t gpu, uint64_t size, bool written);   // (below)
+namespace {
+thread_local uint64_t tl_probe_key = 0;
+const char* probe_prefix() {
+    static const char* v = getenv("RX_VK_BIND_PROBE");
+    return v && *v ? v : nullptr;
+}
+}   // namespace
+bool bind_probe_begin(uint64_t key) {
+    const char* pre = probe_prefix();
+    if (!pre) return false;
+    char hex[20];
+    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key);
+    if (strncmp(hex, pre, strlen(pre)) != 0) return false;
+    tl_probe_key = key;
+    return true;
+}
+void bind_probe_end() { tl_probe_key = 0; }
+// (the probe's line: once for each distinct pool, kind and direction, then again at the 1000th and the 100000th time)
+static void bind_probe_log(uint64_t gpu, uint64_t size, bool written, const BufferRef& r) {
+    const uint64_t guest = gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu;
+    static std::mutex mu;
+    static std::map<std::tuple<uint64_t, int, bool, bool>, int64_t> seen;
+    const Pool* p = nullptr;
+    {
+        std::lock_guard lk(pools_mu);
+        p = pool_of(guest, size);
+    }
+    int kind = 3;   // other: a stream copy, staging, a capture buffer
+    if (p && r.buffer && r.buffer == p->mirror) kind = 1;
+    else if (p && r.buffer && r.buffer == p->buffer) kind = 0;
+    else if (!r.buffer) kind = 4;
+    std::lock_guard lk(mu);
+    const int64_t n = ++seen[{p ? p->lo : 0, kind, written, p ? p->mstate == Pool::MIRROR_ON : false}];
+    if (n != 1 && n != 1000 && n != 100000) return;
+    static const char* const kn[] = {"IMPORT of guest memory (host memory, reached over the bus)", "MIRROR (device buffer)", "?", "OTHER (stream copy, staging or capture buffer)", "NOT BOUND"};
+    uint32_t flags = 0;
+    if (kind == 1) flags = vma_alloc_flags(p->mirror_alloc);
+    logf("vk: bind-probe prog %016llx: %s %#llx+%#llx (%llu bytes) -> %s%s; pool %#llx..%#llx (%llu MB) mirror-state %d lazy-held %d gpu-written %d; memory flags %#x (device-local %d, host-visible %d), seen %lld",
+         (unsigned long long)tl_probe_key, written ? "WRITTEN" : "read", (unsigned long long)guest, (unsigned long long)size, (unsigned long long)size,
+         kn[kind], r.buffer ? "" : "", p ? (unsigned long long)p->lo : 0ull, p ? (unsigned long long)p->hi : 0ull,
+         p ? (unsigned long long)((p->hi - p->lo) >> 20) : 0ull, p ? (int)p->mstate : -1, p ? (int)p->lazy_held : -1,
+         p ? (int)p->gpu_written : -1, flags, (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0, (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0,
+         (long long)n);
+}
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
+    const BufferRef r = gpu_buffer_bind_main(gpu, size, written);
+    if (__builtin_expect(tl_probe_key != 0, 0)) bind_probe_log(gpu, size, written, r);
+    return r;
+}
+BufferRef gpu_buffer_bind_main(uint64_t gpu, uint64_t size, bool written) {
     if (written) texture_gpu_wrote(gpu, size);
     if (written) rbring_note_written(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size);   // (STEP1, HL_RB_LAG)
     if (written && size == 0x3980) ot_note_r4_writer();   // (FLASH2: the culling results' writer's place in its frame, for the order thread's precise wait)
@@ -7742,7 +7865,6 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         r4map_note_write(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size);   // (ORDER2, RX_VK_ORDER_R4_MAP: logging only)
     if (written) rbearly_note_written(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size);   // (ORDER2, RX_VK_RB_EARLY: an overlap taints a served range)
     if (written && rbwho_on()) rbwho_write(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size);
-    if (cap_only_gpu()) cap_excl_note(gpu, size, written ? "a buffer binding (written)" : "a buffer binding", __builtin_return_address(0));
     if (cap_records_drop()) cap_dead_touch(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu);   // (DEGRADE5)
     if (cap_dead_diag()) cap_dead_note(gpu >= (1ull << 40) ? host->gpu_guest(gpu) : gpu, size, written);   // (DEGRADE5)
     // (below 1 TB a GPU address is the guest address itself, and a pool holds the whole range or nothing: the host's
@@ -7763,9 +7885,16 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     };
     if (!written) {
         const BindMemo& m = bind_memo[bind_slot(guest, size)];
+        if (cap_excl_note_all() && cap_only_gpu()) cap_excl_note(gpu, size, "a buffer binding", __builtin_return_address(0));
         if (bind_memo_hit(guest, size, gpu_bind_stamp(), m.guest, m.size, m.stamp, m.ref.buffer != VK_NULL_HANDLE))
             return m.ref;
     }
+    // (REFONTE, 1 Dec 2026) the left-out ranges' note is a diagnosis (a count, and the first forty logged): it ran before the memo, at
+    // every binding, about ten a draw on every recording thread, two searches of the left-out list each (cap_excl_hit and
+    // cap_excl_note: 5.3 % of the renderer threads' running samples in the Market on an RTX 3050 / i5-10400F). A binding the memo
+    // answers is the same range under the same stamp as the one that was noted when it was remembered, so it is noted once a stamp
+    // (a submission), not once a binding; the count in the capture's line is of those. RX_VK_CAP_EXCL_NOTE_ALL=1: at every binding
+    if (cap_only_gpu() && !(cap_excl_note_all() && !written)) cap_excl_note(gpu, size, written ? "a buffer binding (written)" : "a buffer binding", __builtin_return_address(0));
     // (a read binding of a pool this thread found before and whose mirror is in use this submission or that has none,
     // without the lock: every thread's, the replay thread's too (each draw binds several uniform buffers: the pool's
     // lookup under the lock was ~8% of the replay's time in a race); the rest under it, as below)

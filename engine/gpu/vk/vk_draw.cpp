@@ -10,6 +10,7 @@
 // Pipelines persist in a VkPipelineCache next to the executable (mkw_vk_pipelines.bin).
 #include <algorithm>
 #include <tuple>
+#include "draw_capture.h"
 #include "checkpoint_mask.h"
 #include <cmath>
 #include <filesystem>
@@ -64,6 +65,7 @@
 #include "vk_menu.h"     // (psychov35_bank: PsychoV35's grading for its bank, uniform_range)
 #include "vk_texture.h"
 #include "vk_ledger.h"   // (RX_VK_LEDGER)
+#include "grass_distance.h"   // (the Grass distance row: uniform_range)
 #include "ubo_memo.h"    // (HL_UBO_MEMO)
 #include "predict_limits.h"   // (what the prediction of pipelines holds itself to)
 #include "compile_gate.h"     // (Longshot c392df3a: how many of the driver's compiles run at once)
@@ -2987,7 +2989,11 @@ VkSamplerAddressMode wrap(uint8_t w) {
 // get at least n-times anisotropic filtering (the game's value if it asks for more; the device's limit if n is above it): surfaces seen
 // at a slant keep their detail, for some GPU time. Part of every sampler's key below, so no cached sampler is one made for another n
 uint32_t aniso_override() {
-    static const uint32_t n = getenv("RX_VK_ANISO") ? (uint32_t)std::clamp(atoi(getenv("RX_VK_ANISO")), 0, 16) : 0u;
+    static const uint32_t n = [] {
+        if (getenv("RX_VK_ANISO")) return (uint32_t)std::clamp(atoi(getenv("RX_VK_ANISO")), 0, 16);
+        static const uint32_t rows[] = {0u, 2u, 4u, 8u, 16u};   // (RENDER1: the Anisotropic filtering row's steps)
+        return rows[std::clamp(opts.aniso, 0, 4)];
+    }();
     return n;
 }
 /// compare: the shader reads depth with a reference (a sampler without one cannot compare)
@@ -3440,6 +3446,23 @@ void ubo_memo_compare(const VkDescriptorBufferInfo& memo, const VkDescriptorBuff
              (unsigned long long)bad.load());
 }
 
+// (The Grass distance row, ported from Longshot's, #1382: opts.grass_distance) How far the short decorative blades reach (Kokiri Forest's
+// tufts, the moss on its stones). The game draws them from patches that a compute program picks around Link, its scene buffer's word 75
+// the radius, and each blade goes through a random cut by its distance in the task stage of both programs that draw it, words 46 and 47
+// of their scene buffer giving a fade between two distances. At n times the reach the radius is n times as large and both fades n
+// times as far (below 1 they are shorter: 3/4, 1/2, 1/4, for a small card): the copy the GPU reads is changed, never the game's
+// memory. Only a positive value of those words is changed (the same buffer slot has other numbers in other stages). The programs are
+// named by their keys (grass_distance.h). Large-scale simulated turf is not touched. RX_VK_GRASS_DISTANCE=<x> (a factor, 0.25 to 8)
+// over the row for a run
+thread_local uint64_t ub_prog_key = 0;   // (the program whose descriptors build_descriptors, or rebuild_uniform_slots, is making)
+float grass_reach() {
+    static const char* const env = getenv("RX_VK_GRASS_DISTANCE");
+    static const float forced = env && *env ? std::clamp((float)atof(env), 0.25f, 8.0f) : 0.0f;
+    if (forced > 0.0f) return forced;
+    static const float times[] = {0.25f, 0.5f, 0.75f, 1.0f, 2.0f, 3.0f, 4.0f};   // (menu_grass_distance's values; test_grass_distance.py)
+    const int v = menu_grass_distance();
+    return v >= 0 && v < 7 ? times[v] : 1.0f;
+}
 VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
     VkDescriptorBufferInfo bi{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minUniformBufferOffsetAlignment, 16);
@@ -3540,7 +3563,11 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         ubomemo::Key memo_key;
         VkDescriptorBufferInfo memo_hit{};
         bool memo_hit_found = false;
-        if (memo_mode && u.addr < (1ull << 40) && !s.ubo_bytes[memo_stage][index - 3]) {
+        // (the Grass distance row: a buffer whose words are patched is a copy of its own each time, never the memo's pool buffer)
+        uint16_t grass_at[2];
+        int grass_pow[2];
+        const bool grass = index == 3 && ub_prog_key && grass_words(ub_prog_key, grass_at, grass_pow) && grass_reach() != 1.0f;
+        if (memo_mode && !grass && u.addr < (1ull << 40) && !s.ubo_bytes[memo_stage][index - 3]) {
             memo = &ubo_memo_slots()[memo_stage][index - 3];
             uint64_t limit = 0;
             memo_key = {u.addr, n, gpu_bind_stamp(), ub_view(&limit), limit, texture_segment()};
@@ -3555,6 +3582,30 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         const auto full = [&]() -> VkDescriptorBufferInfo {
         const LedgerUse ledger_scope_(kUseUniform);   // (RX_VK_LEDGER: the block's memory, whichever way it reaches the GPU below)
         ledger_mark(u.addr, n, kUseUniform);
+        if (grass && stream_reserve(n, align)) {   // (a copy made as the ways below make theirs, then the words changed in it)
+            const float reach = grass_reach();
+            uint64_t at = UINT64_MAX;
+            if (const uint8_t* bytes = s.ubo_bytes[memo_stage][index - 3]) {
+                const uint64_t have = s.ubo_bytes_n[memo_stage][index - 3];
+                if ((at = stream_alloc(n, align)) != UINT64_MAX) {
+                    std::memcpy(cur->mapped + at, bytes, std::min(n, have));
+                    if (n > have) std::memset(cur->mapped + at + have, 0, n - have);
+                    ub_overlay_onto(u.addr, n, cur->mapped + at);
+                }
+            } else if ((at = ub_overlay(u.addr, n, cur->mapped, [&](uint64_t bytes) { return stream_alloc(bytes, align); })) == UINT64_MAX) {
+                if ((at = stream_alloc(n, align)) != UINT64_MAX) memory_read_as_submitted(u.addr, cur->mapped + at, n);
+            }
+            if (at == UINT64_MAX) return bi;
+            grass_patch(ub_prog_key, index, cur->mapped + at, n, reach, [&](uint16_t word, float was, float v) {
+                static std::mutex told_mu;   // (once for each program and word: what the row changes)
+                static std::set<std::pair<uint64_t, uint16_t>> told;
+                std::lock_guard<std::mutex> lk(told_mu);
+                if (told.insert({ub_prog_key, word}).second)
+                    logf("vk: Grass distance %gx: program %016llx word %u %g -> %g", (double)reach, (unsigned long long)ub_prog_key,
+                         (unsigned)word, (double)was, (double)v);
+            });
+            return {cur->stream, at, n};
+        }
         // (HeyListen, HL_UBO_INLINE: a slot bound with its bytes: those, with the stream's updates over them as ub_overlay
         // does, copied into the stream; past the bytes the bind carried, zeros. No guest read, no mirror)
         if (const uint8_t* bytes = s.ubo_bytes[std::clamp(st.nvn_stage, 0, kNvnStages - 1)][index - 3]) {
@@ -3959,12 +4010,53 @@ void meter_work_note(uint64_t key, const MeterOut& m, bool dispatch) {
     auto& v = cur[{key, m.guest, (uint64_t)(uintptr_t)m.buffer, (uint64_t)m.offset}];
     (dispatch ? v.second : v.first)++;
 }
+/// (RENDER2, RX_VK_DESC_PARTIAL=1; the uniform buffer slots of the last build rebuilt over its other writes) Whether the program's descriptors
+/// other than its uniform buffers are the same whatever a uniform buffer holds: no storage buffer (its address is read from a bank), no table
+/// or handle program, and every handle read from the driver banks (c0 to c2) and never from a bound uniform buffer
+template <class D>
+bool desc_handle_plain(const D& d) {
+    if constexpr (requires { d.handle_program; })
+        if (d.handle_program != ~0U) return false;
+    if (d.cbuf_index >= 3) return false;
+    if constexpr (requires { d.has_secondary; })
+        if (d.has_secondary && d.secondary_cbuf_index >= 3) return false;
+    return true;
+}
+bool program_partial_ok(const Program& p) {
+    const int8_t v = p.desc_partial.load(std::memory_order_relaxed);
+    if (v >= 0) return v == 1;
+    if (!p.ready.load(std::memory_order_acquire)) return false;
+    bool ok = !p.fallback && !p.stages.empty();
+    for (const Stage& st : p.stages) {
+        const Shader::Info& i = st.info;
+        ok = ok && i.storage_buffers_descriptors.empty() && !i.uses_global_memory && !i.stores_global_memory;
+        for (const auto& d : i.texture_descriptors) ok = ok && desc_handle_plain(d);
+        for (const auto& d : i.texture_buffer_descriptors) ok = ok && desc_handle_plain(d);
+        for (const auto& d : i.image_descriptors) ok = ok && desc_handle_plain(d);
+        for (const auto& d : i.image_buffer_descriptors) ok = ok && desc_handle_plain(d);
+    }
+    p.desc_partial.store(ok ? 1 : 0, std::memory_order_relaxed);
+    return ok;
+}
+/// (RENDER2) The uniform buffer slots of the writer's last build made again, in place: the writes stay as they are, their buffer infos are
+/// replaced. Only for a program that program_partial_ok judged, over a writer that holds that program's build
+void rebuild_uniform_slots(const NvnState& s, const Program& p) {
+    DescWriter& out = dw();
+    ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
+    size_t at = 0;
+    for (const Stage& st : p.stages)
+        for (const auto& d : st.info.constant_buffer_descriptors)
+            for (uint32_t k = 0; k < d.count; k++) out.bufs[at++] = uniform_range(s, st, d.index + k);
+}
+
+
 void build_descriptors(const NvnState& s, const Program& p) {
     const RbWhoProg rbwho_scope(p.key);   // (READB2, RX_VK_RB_WHO: the program whose bindings the writes below belong to)
     if (p.key == 0x435a0138b9013040ull || p.key == 0x592079442d7129daull) meter_out = {};
     // (hookshot) the thread's writer asked for once: each out is a call and a thread-local read (__tls_get_addr in the shared
     // library), and a build made dozens of them. The same object for the thread's life, reset in place here
     DescWriter& out = dw();
+    ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
     out.reset();
     out.prog = &p;
     desc_fp().clear(), desc_fp_dummy = false;   // (RX_VK_DESC_SLOTGEN: the samplers' generation is read before the first handle,
@@ -5421,6 +5513,30 @@ struct IndexBind {
 };
 thread_local IndexBind last_ib;
 SplitCount st_desc_reused;   // (TICK-052: split_count.h)
+SplitCount st_desc_partial;  // (RENDER2: draws that made only their uniform buffer slots again)
+/// (RENDER2, RX_VK_DESC_PARTIAL, on by default since RENDER3; =0 the whole build as before) A draw of the same program as the one before, after which only uniform buffers were bound anew, keeps the descriptor writes of
+/// its texture, sampler and image slots and makes only its uniform buffer slots again. Exact by construction (RX_VK_DRAW_CHECK=1 compares with a whole build: 120,001 compared, none differed)
+bool desc_partial_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DESC_PARTIAL");
+        return !e || !env_value_off(e);   // (RENDER3: on by default, proven exact by RX_VK_DRAW_CHECK=1; =0 is the old path)
+    }();
+    return on;
+}
+/// (RENDER2, RX_VK_DRAW_CHECK) a hash of what a writer's texture, sampler and view writes name (not its buffers)
+uint64_t desc_texture_hash(const DescWriter& w) {
+    uint64_t h = 1469598103934665603ull;
+    const auto mixw = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+    for (const VkWriteDescriptorSet& x : w.writes) {
+        if (x.pBufferInfo) continue;
+        mixw(((uint64_t)x.dstBinding << 32) | x.descriptorType);
+        for (uint32_t i = 0; i < x.descriptorCount; i++) {
+            if (x.pImageInfo) mixw((uint64_t)x.pImageInfo[i].sampler), mixw((uint64_t)x.pImageInfo[i].imageView), mixw((uint64_t)x.pImageInfo[i].imageLayout);
+            if (x.pTexelBufferView) mixw((uint64_t)x.pTexelBufferView[i]);
+        }
+    }
+    return h;
+}
 
 thread_local uint64_t targets_serial = ~0ull;   // (the state's render targets resolved once per NOP_SET_RT)
 thread_local Targets cached_targets;
@@ -5692,6 +5808,7 @@ int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, boo
     std::memcpy(raw + atb, &prog, 8);
     return atb + 8;
 }
+VkRect2D fit_rect(int32_t x, int32_t y, int32_t rw, int32_t rh, uint32_t gw, uint32_t gh, uint32_t w, uint32_t h);   // (RX_VK_DEPTH_BUCKET, below)
 
 void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh) {
     Pass& ps = pass();   // (hookshot, once: the accessor is a call and a thread-local read at each use (__tls_get_addr in the shared library). The same object for the thread's life: draw_begin_recording resets it in place)
@@ -5747,15 +5864,24 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
                     std::find(footprint.begin(), footprint.end(), cur_program->key) != footprint.end();
     // the viewport upside down (negative height): NVN's NDC has +y up, Vulkan's down
     float vx = s.viewport[0][0], vy = s.viewport[0][1], vw = s.viewport[0][2], vh = s.viewport[0][3];
-    if (vw == 0.0f && vh == 0.0f) vx = 0, vy = 0, vw = (float)at.width, vh = (float)at.height;
+    const bool given_whole = vw == 0.0f && vh == 0.0f;   // (no viewport given: the image's own size, nothing to scale)
+    if (given_whole) vx = 0, vy = 0, vw = (float)at.width, vh = (float)at.height;
     const uint32_t shrink = at.n == 0 && at.depth ? at.depth->shrink : 0;   // (RX_VK_SHADOW_SHIFT: the guest's coordinates are of the bigger map)
     if (shrink) {
         const float k = 1.0f / (float)(1u << shrink);
         vx *= k, vy *= k, vw *= k, vh *= k;
     }
+    // (RX_VK_DEPTH_BUCKET: a depth-only target made at a size class of its own: the guest's coordinates are of its own size)
+    const Texture* const fit = at.n == 0 && at.depth && at.depth->fit_w ? at.depth : nullptr;
+    if (fit && !given_whole) {
+        const float kx = (float)at.width / (float)fit->fit_w, ky = (float)at.height / (float)fit->fit_h;
+        vx *= kx, vw *= kx, vy *= ky, vh *= ky;
+    }
     d.vp = {vx, vy + vh, vw, -vh, std::clamp(s.depth_near, 0.0f, 1.0f), std::clamp(s.depth_far, 0.0f, 1.0f)};
     d.sc = {{0, 0}, {at.width, at.height}};
-    if (s.scissor[2] > 0 && s.scissor[3] > 0) {
+    if (fit && s.scissor[2] > 0 && s.scissor[3] > 0) {
+        d.sc = fit_rect(s.scissor[0], s.scissor[1], s.scissor[2], s.scissor[3], fit->fit_w, fit->fit_h, at.width, at.height);
+    } else if (s.scissor[2] > 0 && s.scissor[3] > 0) {
         const int32_t x0 = std::max(0, s.scissor[0] >> shrink), y0 = std::max(0, s.scissor[1] >> shrink);
         const int32_t x1 = std::min<int32_t>((s.scissor[0] + s.scissor[2] + (1 << shrink) - 1) >> shrink, (int32_t)at.width);
         const int32_t y1 = std::min<int32_t>((s.scissor[1] + s.scissor[3] + (1 << shrink) - 1) >> shrink, (int32_t)at.height);
@@ -6030,6 +6156,15 @@ void make_dummies() {
 
 // ---- clears: between the draws of a pass, cut by scissor 0 (as deko3d programs every clear), a channel mask with
 // a full-screen triangle (vkCmdClearAttachments has no write mask; TOTK's maxwell.md 1.3) ----
+/// (RX_VK_DEPTH_BUCKET) a rectangle given in a target's guest size (gw x gh), in the image's (w x h): rounded outwards, clamped
+VkRect2D fit_rect(int32_t x, int32_t y, int32_t rw, int32_t rh, uint32_t gw, uint32_t gh, uint32_t w, uint32_t h) {
+    const int64_t x0 = std::clamp<int64_t>((int64_t)x * w / gw, 0, w), y0 = std::clamp<int64_t>((int64_t)y * h / gh, 0, h);
+    const int64_t x1 = std::clamp<int64_t>(((int64_t)(x + rw) * w + gw - 1) / gw, 0, w);
+    const int64_t y1 = std::clamp<int64_t>(((int64_t)(y + rh) * h + gh - 1) / gh, 0, h);
+    return {{(int32_t)x0, (int32_t)y0}, {(uint32_t)std::max<int64_t>(0, x1 - x0), (uint32_t)std::max<int64_t>(0, y1 - y0)}};
+}
+/// The scissor as a clear's rectangle in a target that may be a depth-only one made at another size (shift, or the fit)
+VkRect2D clear_rect_of(const NvnState& s, uint32_t w, uint32_t h, const Texture* depth);
 VkRect2D clear_rect(const NvnState& s, uint32_t w, uint32_t h, uint32_t shift = 0) {
     VkRect2D r{{0, 0}, {w, h}};
     if (s.scissor[2] > 0 && s.scissor[3] > 0) {
@@ -6039,6 +6174,11 @@ VkRect2D clear_rect(const NvnState& s, uint32_t w, uint32_t h, uint32_t shift = 
         r = {{x0, y0}, {(uint32_t)std::max(0, x1 - x0), (uint32_t)std::max(0, y1 - y0)}};
     }
     return r;
+}
+VkRect2D clear_rect_of(const NvnState& s, uint32_t w, uint32_t h, const Texture* depth) {
+    if (depth && depth->fit_w && s.scissor[2] > 0 && s.scissor[3] > 0)
+        return fit_rect(s.scissor[0], s.scissor[1], s.scissor[2], s.scissor[3], depth->fit_w, depth->fit_h, w, h);
+    return clear_rect(s, w, h, depth ? depth->shrink : 0);
 }
 
 /// The SPIR-V of a module with its Location 0 output moved to location (masked clears of target n)
@@ -6214,7 +6354,7 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     if (index < 0 || index >= at.n || !at.color_view[index]) return;
     clear_after_draws(cmd);
     const uint32_t lw = at.width, lh = at.height;
-    const VkRect2D rect = clear_rect(s, lw, lh, at.depth ? at.depth->shrink : 0);
+    const VkRect2D rect = clear_rect_of(s, lw, lh, at.depth);
     const bool as_load = load_clear_on() && mask == 0xF && rect.offset.x == 0 && rect.offset.y == 0 && rect.extent.width == lw &&
                          rect.extent.height == lh && !pass_continues(at);
     if (as_load) {
@@ -6272,7 +6412,7 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
         if (logged++ < 4) logf("vk: stencil clear with write mask %#x: cleared whole", stencil_mask);
     }
     clear_after_draws(cmd);
-    const VkRect2D rect = clear_rect(s, at.width, at.height, at.depth ? at.depth->shrink : 0);
+    const VkRect2D rect = clear_rect_of(s, at.width, at.height, at.depth);
     const VkImageAspectFlags all_aspects = (depth_aspect(at.depth_format) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
                                            (has_stencil(at.depth_format) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
     const bool as_load = load_clear_on() && aspect == all_aspects && (!has_stencil(at.depth_format) || (stencil_mask & 0xFF) == 0xFF) &&
@@ -8853,8 +8993,17 @@ constexpr int kProgFront = 32;
 thread_local ProgFront prog_front[kProgFront];
 thread_local uint32_t prog_front_next = 0;
 thread_local int prog_front_tonemap = -1;
+bool drawcap_front_unlocked_on() {   // (WP3 step 8, RX_VK_DRAW_FRONT_UNLOCKED=1: the draws' kept program answers are looked for before ParLock is taken)
+    static const bool on = env_on("RX_VK_DRAW_FRONT_UNLOCKED");
+    return on;
+}
+bool drawcap_lookup_time_on() {   // (WP3 step 8, RX_VK_DRAW_LOOKUP_TIME=1: draw()'s program lookup timed, logged with the capture's lines)
+    static const bool on = env_on("RX_VK_DRAW_LOOKUP_TIME");
+    return on;
+}
+std::atomic<int64_t> st_front_hits{0}, st_front_checked{0}, st_front_wrong{0}, st_front_lockfree{0};
 bool prog_front_on() {
-    static const bool on = env_on("RX_VK_DRAW_PROGFRONT");   // (off by default: it answers a third of the draws and gained nothing measurable)
+    static const bool on = env_on("RX_VK_DRAW_PROGFRONT") || drawcap_front_unlocked_on();   // (off by default: it answers a third of the draws and gained nothing measurable)
     return on;
 }
 uint64_t prog_front_sig(const nvn_prog& p) {   // (vk_shader.cpp's prog_stage_sig)
@@ -8926,7 +9075,196 @@ void prog_front_keep(const NvnState& s, const uint8_t color_types[8], const Prog
     std::memcpy(f.ct, color_types, sizeof f.ct);
 }
 
+// ---- (HeyListen, refactor WP3 step 2, RX_VK_DRAW_CAPTURE_KEY=1; off by default) the draw's program key found by the dry pass, once per state ----
+bool drawcap_key_mask_on() {   // (WP3 step 3: the kept answer stands while the textures of the stages the answer is read from do)
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRAW_CAPTURE_KEY_MASK");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
+bool drawcap_lists_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRAW_CAPTURE_LISTS");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
+bool drawcap_key_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRAW_CAPTURE_KEY");
+        return (e && atoi(e) != 0) || drawcap_key_mask_on();
+    }();
+    return on;
+}
+thread_local const Program* drawcap_draw_prog = nullptr;   // (the program draw() just used, for the lists' measurement)
+void drawcap_observe(const NvnState& s, uint64_t* state, uint64_t* uniform, uint64_t* parts) {
+    using drawcap::hash_bytes;
+    uint64_t p[drawcap::kStateParts];
+    for (uint64_t& x : p) x = 1469598103934665603ull;
+    p[0] = hash_bytes(s.tex, sizeof s.tex, p[0]), p[0] = hash_bytes(s.samp, sizeof s.samp, p[0]), p[0] = hash_bytes(s.img, sizeof s.img, p[0]);
+    p[1] = hash_bytes(&s.nvattr, sizeof s.nvattr, p[1]), p[1] = hash_bytes(s.vattr, sizeof s.vattr, p[1]);
+    p[1] = hash_bytes(s.vstream, sizeof s.vstream, p[1]), p[1] = hash_bytes(s.vbuf, sizeof s.vbuf, p[1]);
+    p[2] = hash_bytes(s.blend, sizeof s.blend, p[2]), p[2] = hash_bytes(&s.color, sizeof s.color, p[2]), p[2] = hash_bytes(&s.chmask, sizeof s.chmask, p[2]);
+    p[2] = hash_bytes(&s.ms, sizeof s.ms, p[2]), p[2] = hash_bytes(&s.poly, sizeof s.poly, p[2]), p[2] = hash_bytes(&s.ds, sizeof s.ds, p[2]);
+    p[2] = hash_bytes(s.viewport, sizeof s.viewport, p[2]), p[2] = hash_bytes(s.scissor, sizeof s.scissor, p[2]);
+    p[2] = hash_bytes(s.stencil_value_mask, sizeof s.stencil_value_mask, p[2]), p[2] = hash_bytes(s.stencil_mask, sizeof s.stencil_mask, p[2]);
+    p[2] = hash_bytes(s.stencil_ref, sizeof s.stencil_ref, p[2]), p[2] = hash_bytes(s.poly_offset, sizeof s.poly_offset, p[2]);
+    p[2] = hash_bytes(s.blend_color, sizeof s.blend_color, p[2]), p[2] = hash_bytes(&s.depth_near, 8, p[2]);
+    for (int ns = 0; ns < kNvnStages; ns++)
+        for (int i = 0; i < 16; i++) p[3] = drawcap::mix(drawcap::mix(p[3], s.ssbo[ns][i].addr), s.ssbo[ns][i].size);
+    p[4] = drawcap::mix(p[4], (uint64_t)registrations_generation());
+    for (int ns = 0; ns < kNvnStages; ns++)   // (the uniform buffers' sizes; their addresses and bytes are the uniform data)
+        for (int i = 0; i < 16; i++) p[5] = drawcap::mix(p[5], s.ubo[ns][i].addr ? s.ubo[ns][i].size : 0);
+    uint64_t h = 1469598103934665603ull;
+    for (int k = 0; k < drawcap::kStateParts; k++) h = drawcap::mix(h, p[k]), parts[k] = p[k];
+    *state = h;
+    uint64_t u = 1469598103934665603ull;
+    if (const Program* p = drawcap_draw_prog) {   // (what the program reads: the uniform buffers its stages use)
+        for (const Stage& st : p->stages) {
+            const int ns = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
+            for (int i = 0; i < 16; i++) {
+                const nvn_p_bind_buf& b = s.ubo[ns][i];
+                if (!b.addr || !(i + 3 < Shader::Info::MAX_CBUFS && st.info.constant_buffer_used_sizes[i + 3])) continue;
+                uint8_t buf[4096];
+                const uint64_t n = std::min<uint64_t>(sizeof buf, b.size ? b.size : sizeof buf);
+                u = drawcap::mix(drawcap::mix(u, b.addr), b.size);
+                if (ub_read(b.addr, buf, n)) u = hash_bytes(buf, n, u);
+            }
+        }
+    }
+    *uniform = u;
+}
+thread_local uint64_t drawcap_draw_key = 0;
+std::atomic<int64_t> drawcap_draw_ns{0}, drawcap_draw_calls{0};
+std::atomic<int64_t> drawcap_lock_ns{0}, drawcap_pf_n[5], drawcap_pf_ns[5], drawcap_front_n{0};
+uint64_t drawcap_resolve_key(NvnState& s, bool mesh, uint32_t* amask) {
+    if (amask) *amask = ~0u;
+    VkPrimitiveTopology topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    (void)topo;
+    const Targets at = bare_targets(s, targets(s));
+    if (!at.width || !at.height) return 0;
+    uint8_t types[8];
+    for (int i = 0; i < 8; i++) {
+        const VkFormat f = i < at.n ? at.color_format[i] : VK_FORMAT_UNDEFINED;
+        switch (f) {
+        case VK_FORMAT_R8_UINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R16_UINT:
+        case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16B16A16_UINT: case VK_FORMAT_R32_UINT: case VK_FORMAT_R32G32_UINT:
+        case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_A2B10G10R10_UINT_PACK32:
+            types[i] = (uint8_t)Shader::AttributeType::UnsignedInt;
+            break;
+        case VK_FORMAT_R8_SINT: case VK_FORMAT_R8G8_SINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_R16_SINT:
+        case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R32G32_SINT:
+        case VK_FORMAT_R32G32B32A32_SINT:
+            types[i] = (uint8_t)Shader::AttributeType::SignedInt;
+            break;
+        default: types[i] = (uint8_t)Shader::AttributeType::Float; break;
+        }
+    }
+    ParLock lk(mesh);
+    program_load_async_here(true);
+    const Program* cp = program_for(s, mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types);
+    program_load_async_here(false);
+    if (cp && amask && !mesh) *amask = prog_front_mask(*cp);
+    return cp ? cp->key : 0;
+}
+
+// ---- (HeyListen, refactor WP3 step 9, RX_VK_DRAW_DESCCMP=1; off by default; compare only) the descriptors a draw builds, against the ones
+// an earlier draw built: after each build, a hash of the writes' content (bindings, types, buffers, views, samplers, layouts) is taken and
+// compared with the last draw's, the last 16 and every one seen this frame; and a key made of what the build reads (the program, the stages'
+// bound handles, buffers, storage and the generations) is looked up in what earlier draws of this thread built: the same key must give the
+// same content (the count of those that do not is the count of a reuse by that key that would be WRONG). Why the draw's own gate
+// (the program, bind_gen, the uniform and registration generations) did not reuse the last set is counted as well ----
+bool drawcap_desccmp_on() {
+    static const bool on = env_on("RX_VK_DRAW_DESCCMP");
+    return on;
+}
+struct DescCmpStats {
+    std::atomic<int64_t> draws{0}, reused{0}, built{0}, built_ns{0}, same_last{0}, same_last_ns{0}, same_ring{0}, same_frame{0}, same_frame_ns{0}, writes{0};
+    std::atomic<int64_t> why[8], why_same_last[8];
+    std::atomic<int64_t> key_seen{0}, key_wrong{0}, key_new{0}, key_seen_ns{0};
+} desc_cmp;
+uint64_t desc_content_hash(const DescWriter& w) {
+    using drawcap::hash_bytes;
+    using drawcap::mix;
+    uint64_t h = 1469598103934665603ull;
+    for (const VkWriteDescriptorSet& x : w.writes) {
+        h = mix(h, ((uint64_t)x.dstBinding << 32) | x.descriptorType), h = mix(h, ((uint64_t)x.dstArrayElement << 32) | x.descriptorCount);
+        for (uint32_t i = 0; i < x.descriptorCount; i++) {
+            if (x.pBufferInfo) h = mix(mix(mix(h, (uint64_t)x.pBufferInfo[i].buffer), x.pBufferInfo[i].offset), x.pBufferInfo[i].range);
+            if (x.pImageInfo) h = mix(mix(mix(h, (uint64_t)x.pImageInfo[i].sampler), (uint64_t)x.pImageInfo[i].imageView), (uint64_t)x.pImageInfo[i].imageLayout);
+            if (x.pTexelBufferView) h = mix(h, (uint64_t)x.pTexelBufferView[i]);
+        }
+    }
+    return h;
+}
+uint64_t desc_input_key(const NvnState& s, const Program& p, uint64_t reg_gen, uint64_t ub_gen, uint64_t dgen) {
+    using drawcap::hash_bytes;
+    using drawcap::mix;
+    uint64_t h = mix(mix(mix(mix(1469598103934665603ull, (uint64_t)(uintptr_t)&p), reg_gen), ub_gen), dgen);
+    h = mix(h, sampler_registrations_generation());
+    for (const Stage& st : p.stages) {
+        const int ns = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
+        h = hash_bytes(s.tex[ns], sizeof s.tex[ns], h), h = hash_bytes(s.samp[ns], sizeof s.samp[ns], h), h = hash_bytes(s.img[ns], sizeof s.img[ns], h);
+        h = hash_bytes(s.ubo[ns], sizeof s.ubo[ns], h), h = hash_bytes(s.ssbo[ns], sizeof s.ssbo[ns], h);
+    }
+    return h;
+}
+/// After a build: reason: why the draw's gate did not reuse the last set (1 none valid, 2 other program, 3 bind_gen, 4 uniform updates, 5 destroyed
+/// texture, 6 registrations, 7 fallback, 0 reuse switched off)
+void desc_cmp_note(const NvnState& s, const Program& p, int reason, int64_t ns, uint64_t reg_gen, uint64_t ub_gen, uint64_t dgen) {
+    static thread_local uint64_t last_c = 0, ring[16] = {};
+    static thread_local int ring_n = 0;
+    static thread_local uint64_t frame = ~0ull;
+    static thread_local std::unordered_set<uint64_t> frame_seen;
+    static thread_local std::unordered_map<uint64_t, uint64_t> key_content;
+    const DescWriter& w = dw();
+    const uint64_t cont = desc_content_hash(w);
+    desc_cmp.built++, desc_cmp.built_ns += ns, desc_cmp.writes += (int64_t)w.writes.size(), desc_cmp.why[reason]++;
+    if (frame != texture_frame_no()) frame = texture_frame_no(), frame_seen.clear();
+    const bool same_last = cont == last_c;
+    bool in_ring = false;
+    for (int i = 0; i < 16 && i < ring_n; i++) in_ring |= ring[i] == cont;
+    if (same_last) desc_cmp.same_last++, desc_cmp.same_last_ns += ns, desc_cmp.why_same_last[reason]++;
+    if (in_ring) desc_cmp.same_ring++;
+    if (!frame_seen.insert(cont).second) desc_cmp.same_frame++, desc_cmp.same_frame_ns += ns;
+    last_c = cont, ring[ring_n++ % 16] = cont, ring_n = ring_n > 1000000 ? 16 : ring_n;
+    const uint64_t key = desc_input_key(s, p, reg_gen, ub_gen, dgen);
+    const auto it = key_content.find(key);
+    if (it == key_content.end()) {
+        desc_cmp.key_new++;
+        if (key_content.size() > (1u << 18)) key_content.clear();
+        key_content[key] = cont;
+    } else {
+        desc_cmp.key_seen++, desc_cmp.key_seen_ns += ns;
+        if (it->second != cont) desc_cmp.key_wrong++, it->second = cont;
+    }
+}
+std::string drawcap_desc_report() {
+    char b[1500];
+    const double n = (double)std::max<int64_t>(1, desc_cmp.built.load());
+    snprintf(b, sizeof b,
+             "descriptors: %lld draws, %lld reused by the draw's own gate, %lld built (%.2f us each, %.1f writes); of the built: content the same as the last draw's "
+             "%lld (%.0f %%, %.0f %% of the build time), as one of the last 16 %lld, as one seen this frame %lld (%.0f %% of the time); why the gate did not reuse "
+             "(none valid %lld, other program %lld, bind_gen %lld, uniform updates %lld, destroyed texture %lld, registrations %lld, fallback %lld), of those the same as the last: "
+             "(%lld %lld %lld %lld %lld %lld %lld); a key of what the build reads (program, stages' handles and buffers, generations) was seen before for %lld builds (%.0f %%, %.0f %% "
+             "of the time), new for %lld, and gave another content than before in %lld WRONG",
+             (long long)(desc_cmp.reused.load() + desc_cmp.built.load()), (long long)desc_cmp.reused.load(), (long long)desc_cmp.built.load(),
+             desc_cmp.built_ns.load() / 1e3 / n, desc_cmp.writes.load() / n, (long long)desc_cmp.same_last.load(), 100.0 * desc_cmp.same_last.load() / n,
+             desc_cmp.built_ns.load() ? 100.0 * desc_cmp.same_last_ns.load() / desc_cmp.built_ns.load() : 0.0, (long long)desc_cmp.same_ring.load(),
+             (long long)desc_cmp.same_frame.load(), desc_cmp.built_ns.load() ? 100.0 * desc_cmp.same_frame_ns.load() / desc_cmp.built_ns.load() : 0.0,
+             (long long)desc_cmp.why[1].load(), (long long)desc_cmp.why[2].load(), (long long)desc_cmp.why[3].load(), (long long)desc_cmp.why[4].load(),
+             (long long)desc_cmp.why[5].load(), (long long)desc_cmp.why[6].load(), (long long)desc_cmp.why[7].load(), (long long)desc_cmp.why_same_last[1].load(),
+             (long long)desc_cmp.why_same_last[2].load(), (long long)desc_cmp.why_same_last[3].load(), (long long)desc_cmp.why_same_last[4].load(),
+             (long long)desc_cmp.why_same_last[5].load(), (long long)desc_cmp.why_same_last[6].load(), (long long)desc_cmp.why_same_last[7].load(),
+             (long long)desc_cmp.key_seen.load(), 100.0 * desc_cmp.key_seen.load() / n,
+             desc_cmp.built_ns.load() ? 100.0 * desc_cmp.key_seen_ns.load() / desc_cmp.built_ns.load() : 0.0, (long long)desc_cmp.key_new.load(),
+             (long long)desc_cmp.key_wrong.load());
+    return b;
+}
+
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
+    if (drawcap_lists_on()) drawcap_draw_prog = nullptr;   // (WP3 step 4: set below once the program is found)
     FineDraw fine_draw;   // (DRAW1, RX_VK_PROF_FINE: the draw's whole time, by size, section and program)
     const int64_t fine_pre_t0 = g_fine ? prof_now() : 0;
     Pass& ps = pass();   // (hookshot, once: the accessor is a call and a thread-local read at each use (__tls_get_addr in the shared library). The same object for the thread's life: draw_begin_recording resets it in place)
@@ -8967,24 +9305,54 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     const Program* cp;
+    const bool dck = drawcap_key_on() || drawcap_lists_on() || drawcap_lookup_time_on();   // (WP3 step 2: this draw's lookup timed, its answer left for the replay's record)
+    const auto dck_t0 = dck ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (g_fine) fine_ns[FT_PRE] += prof_now() - fine_pre_t0;
     {
         PROF_HOT(PROF_PROGRAM);
         FINE_SCOPE(FT_PROGRAM);
-        ParLock lk(d.mesh);   // (graphics programs: each thread's picks, program_pick's own lock)
+        // (WP3 step 8, RX_VK_DRAW_FRONT_UNLOCKED=1) the kept answers (this thread's own table, an atomic and the immutable program) looked
+        // for before the lock; a hit takes none. With RX_VK_DRAW_CHECK=1 a hit is still asked of program_for under the lock and compared
         ProgFrontNow front_now{};
         const bool use_front = !d.mesh && s.has_prog && prog_front_on();
-        const Program* front = use_front ? prog_front_find(s, types, &front_now) : nullptr;
-        if (front && !draw_check_on()) {
+        const bool unlocked = use_front && drawcap_front_unlocked_on();
+        const Program* front = unlocked ? prog_front_find(s, types, &front_now) : nullptr;
+        if (front && unlocked && !draw_check_on()) {
             cp = front;
+            st_front_hits++, st_front_lockfree++;
             FINE_N(FC_FRONT_HIT, 1);
         } else {
-            program_load_async_here(true);   // (Hookshot 53c8fa5a: a cached program's read goes to the workers: vk_shader.cpp)
-            cp = program_for(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types);
-            program_load_async_here(false);
-            if (front && cp != front) draw_check_note("program front", front->key);
-            if (use_front) prog_front_keep(s, types, cp, front_now);
+            const auto dck_l0 = dck ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            ParLock lk(d.mesh);   // (graphics programs: each thread's picks, program_pick's own lock)
+            if (dck) drawcap_lock_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dck_l0).count(), std::memory_order_relaxed);
+            if (!unlocked) front = use_front ? prog_front_find(s, types, &front_now) : nullptr;
+            if (front && !draw_check_on()) {
+                cp = front;
+                st_front_hits++;
+                FINE_N(FC_FRONT_HIT, 1);
+            } else {
+                program_load_async_here(true);   // (Hookshot 53c8fa5a: a cached program's read goes to the workers: vk_shader.cpp)
+                const auto dck_p0 = dck ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+                cp = program_for(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types);
+                if (dck) {
+                    const int64_t ns = (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dck_p0).count();
+                    const int b = ns < 1000 ? 0 : ns < 4000 ? 1 : ns < 16000 ? 2 : ns < 64000 ? 3 : 4;
+                    drawcap_pf_n[b].fetch_add(1, std::memory_order_relaxed), drawcap_pf_ns[b].fetch_add(ns, std::memory_order_relaxed);
+                }
+                program_load_async_here(false);
+                if (front) {
+                    st_front_checked++;
+                    if (cp != front) st_front_wrong++, draw_check_note("program front", front->key);
+                }
+                if (use_front) prog_front_keep(s, types, cp, front_now);
+            }
         }
+    }
+    if (dck) {
+        drawcap_draw_key = cp ? cp->key : 0;
+        drawcap_draw_prog = cp;
+        drawcap_draw_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dck_t0).count(), std::memory_order_relaxed);
+        drawcap_draw_calls.fetch_add(1, std::memory_order_relaxed);
     }
     if (cp) fine_draw.key = cp->key;
     if (cp) zone_note_program(cp->key);   // (the zone recorder's set lookup: on the program pick's own path, once a key per map)
@@ -9304,14 +9672,57 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (told++ < 3) logf("vk: fallback: %016llx's descriptors built again after a dispatch", (unsigned long long)p.key);
     }
     if (same_desc && slotgen && last_desc_reg != reg_gen) st_desc_slotgen_saves++;   // (the global check would have rebuilt)
+    // (RENDER2, RX_VK_DESC_PARTIAL=1) the same program as the draw before, and nothing but uniform buffers moved since its build: no texture,
+    // sampler or image bind, no registration, no destroyed texture, no other writes held: its texture slots stand, only its uniform buffer
+    // slots are made again (an unchanged range makes the same info; the push compares and sends only what differs)
+    bool partial = false;
+    if (!same_desc && desc_partial_on() && !no_reuse && last_desc_valid && last_desc_prog == &p && dw().prog == &p && last_desc_dgen == dgen &&
+        (slotgen ? desc_slots_kept(reg_gen) : last_desc_reg == reg_gen) && !dump_on() && program_partial_ok(p)) {
+        partial = true;
+        for (const Stage& st : p.stages) {
+            const int ns = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
+            if (s.tex_gen[ns] > last_desc_bind || s.ssbo_gen[ns] > last_desc_bind) {
+                partial = false;
+                break;
+            }
+        }
+    }
     if (g_fine) fine_ns[FT_GATES] += prof_now() - fine_gates_t0;
-    if (!same_desc) {
+    if (partial) {
         PROF_HOT(PROF_DESC);
         FINE_N(FC_BUILDS, 1);
-        trace_tex_hit = nullptr, trace_tex_mask = 0;
+        FINE_SCOPE(FT_BUILD);
+        static thread_local uint64_t part_checked = 0;
+        const bool chk = draw_check_on() && (part_checked++ & 15) == 0;
+        uint64_t before = 0;
+        if (chk) before = desc_texture_hash(dw());
+        rebuild_uniform_slots(s, p);
+        st_desc_partial++;
+        if (chk) {   // (RX_VK_DRAW_CHECK=1: a whole build into the same writer, its texture writes compared with the kept ones)
+            static std::atomic<int64_t> compared{0}, differ{0};
+            build_descriptors(s, p);
+            compared++;
+            if (desc_texture_hash(dw()) != before) {
+                differ++;
+                draw_check_note("partial descriptors", p.key);
+            }
+            if (compared % 2000 == 1)
+                logf("vk: partial descriptors (check): %lld compared with a whole build, %lld differed", (long long)compared.load(), (long long)differ.load());
+        }
+    }
+    if (!same_desc && !partial) {
+        PROF_HOT(PROF_DESC);
+        FINE_N(FC_BUILDS, 1);        trace_tex_hit = nullptr, trace_tex_mask = 0;
         {
             FINE_SCOPE(FT_BUILD);
+            const bool desccmp = drawcap_desccmp_on();
+            const auto dc0 = desccmp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
+            if (desccmp) {   // (WP3 step 9: why the gate did not reuse the last set, and what the build gave against the earlier ones)
+                const int why = no_reuse ? 0 : !last_desc_valid ? 1 : last_desc_prog != &p ? 2 : last_desc_bind != s.bind_gen ? 3 : last_desc_ub != ub_gen ? 4 :
+                                last_desc_dgen != dgen ? 5 : (slotgen ? false : last_desc_reg != reg_gen) ? 6 : 7;
+                desc_cmp_note(s, p, why, (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dc0).count(), reg_gen, ub_gen, dgen);
+            }
         }
         // (hookshot) A draw whose build held a sampled texture back: it would sample the placeholder, and the descriptor
         // set it built would keep doing so for the presents it is reused over — a storm hold's release drew the market
@@ -9488,11 +9899,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p)) SKIP_HERE();
         last_desc_valid = true, last_desc_prog = &p, last_desc_bind = s.bind_gen, last_desc_reg = reg_gen;
         last_desc_ub = ub_gen, last_desc_dgen = dgen;
-        if (slotgen)   // (RX_VK_DESC_SLOTGEN: what its handles resolved; the next such draw may keep it through other slots' churn)
+        if (slotgen && !partial)   // (RX_VK_DESC_SLOTGEN: what its handles resolved; the next such draw may keep it through other slots' churn)
             last_desc_fp() = desc_fp(), last_desc_fp_dummy = desc_fp_dummy, last_desc_samp = desc_samp_seen,
             last_desc_destroy = desc_destroy_seen;
     } else {
         st_desc_reused++;
+        if (drawcap_desccmp_on()) desc_cmp.reused++;
     }
     {
         FINE_SCOPE(FT_PUSHC);
@@ -12406,7 +12818,20 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     end_pass(cmd);
     static const bool no_grid_patch = getenv("RX_VK_NO_GRID_PATCH") != nullptr;
     grid_patch_want = indirect && !no_grid_patch, grid_patch_at = UINT64_MAX;
+    const bool bind_probed = bind_probe_begin(p.key);   // (CHAIN1, RX_VK_BIND_PROBE)
     build_descriptors(s, p);
+    if (bind_probed) {
+        bind_probe_end();
+        static std::mutex pmu;
+        static std::unordered_map<uint64_t, int> pseen;
+        std::lock_guard lk(pmu);
+        if (pseen[p.key]++ == 0) {
+            logf("vk: bind-probe prog %016llx: dispatch %ux%ux%u%s, %zu sampled textures, %zu storage images in the program", (unsigned long long)p.key, x, y, z,
+                 indirect ? " (indirect)" : "", draw_sampled().size(), p.stages.empty() ? (size_t)0 : p.stages[0].info.image_descriptors.size());
+            for (const Texture* t : draw_sampled())
+                if (t) logf("vk: bind-probe prog %016llx: texture %ux%ux%u format %u, device image", (unsigned long long)p.key, t->width, t->height, t->depth, (unsigned)t->format);
+        }
+    }
     grid_patch_want = false;
     dclock.t_desc = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (dump_on())
@@ -12608,9 +13033,241 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
 // uploaded stale guest memory over it, an upload that runs after the earlier segment's work. Targets change address
 // and size as the camera moves: flashes of a lit scene gone black or white in motion (22 per 1000 frames moving, 45
 // against 2 with serial replay). RX_VK_NO_DRY_MARKS=1: as before
+// ---- (HeyListen, refactor WP3 step 7, RX_VK_DRAW_CAPTURE_MARKSET=1; off by default; compare only) the dry pass's marks of the targets a
+// draw writes and of the storage images a dispatch writes, done as before, with each texture's marked state (the memory generation
+// stamp, the frame stamps, the flags, the page map's size) taken before and after, and each set (a draw's targets, a dispatch's program
+// and images) noted as seen or not in this dry pass: the second and later marks of a set are the ones that marking each set once would
+// leave out. The report says how many there are, what they cost and whether they change anything ----
+uint64_t drawcap_dry_epoch = 1;
+bool drawcap_markset_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRAW_CAPTURE_MARKSET");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
+namespace {
+struct MarkFp {
+    uint32_t gen = 0;
+    uint64_t last_written = 0, first_written = 0, dry_value = 0, page_map = 0;
+    uint8_t flags = 0;
+};
+MarkFp mark_fp(const Texture& t) {
+    MarkFp f;
+    f.gen = t.gpu_gen, f.last_written = t.last_written, f.first_written = t.first_written, f.dry_value = t.dry_value, f.page_map = t.page_map.size();
+    f.flags = (uint8_t)(t.uploaded | t.gpu_written << 1 | t.only_cleared << 2 | t.released << 3 | t.vw_listed << 4);
+    return f;
+}
+struct MarkStats {
+    std::atomic<int64_t> sets[2], repeat_sets[2], marks[2], repeat_marks[2], same[2], d_gen[2], d_last[2], d_first[2], d_dry[2], d_flags[2], d_pm[2];
+    std::atomic<int64_t> ns_total[2], ns_repeat[2], ns_prog, ns_resolve, ns_mark, calls_skipped_same_rt[2];
+} mark_stats;
+struct MarkSeen {
+    uint64_t epoch = 0;
+    std::vector<uint64_t> keys;
+};
+void mark_one(Texture* tex, int why, int kind, bool repeat) {   // (why: 0 a draw's target, 1 its depth, 2 a dispatch's image)
+    const MarkFp b = mark_fp(*tex);
+    if (why == 0) texture_written(tex, "the dry pass (a draw's target, compared)");
+    else if (why == 1) texture_written(tex, "the dry pass (a draw's depth, compared)");
+    else texture_written(tex, "the dry pass (a dispatch's storage image, compared)");
+    const MarkFp a = mark_fp(*tex);
+    mark_stats.marks[kind]++;
+    if (!repeat) return;
+    mark_stats.repeat_marks[kind]++;
+    const bool g = a.gen != b.gen, l = a.last_written != b.last_written, f = a.first_written != b.first_written, dv = a.dry_value != b.dry_value,
+               fl = a.flags != b.flags, pm = a.page_map != b.page_map;
+    if (!(g || l || f || dv || fl || pm)) mark_stats.same[kind]++;
+    mark_stats.d_gen[kind] += g, mark_stats.d_last[kind] += l, mark_stats.d_first[kind] += f, mark_stats.d_dry[kind] += dv, mark_stats.d_flags[kind] += fl,
+        mark_stats.d_pm[kind] += pm;
+}
+uint64_t dry_prog_key(const nvn_prog& p) {   // (the bound program object: what a compute program's pick is keyed by (its serial), and the code it runs)
+    uint64_t h = drawcap::mix(1469598103934665603ull, ((uint64_t)p.nstage << 32) | p.magic);
+    for (int i = 0; i < 6; i++) h = drawcap::mix(drawcap::mix(h, p.sd[i].data), p.sd[i].control);
+    return drawcap::mix(h, p.serial);
+}
+bool prog_writes_images(const Program& p) {
+    for (const Stage& st : p.stages)
+        for (const auto& d : st.info.image_descriptors)
+            if (d.is_written) return true;
+    return false;
+}
+// (the programs known ready and writing no image: a dispatch of one marks nothing, so its lookup in the dry pass is not needed)
+TLS_OBJECT(dry_no_images, std::unordered_map<uint64_t, bool>)
+std::atomic<int64_t> st_skip_calls{0}, st_skip_hits{0}, st_skip_check{0}, st_skip_wrong{0};
+// (WP3 step 10) a dispatch's program lookup in the dry pass by what it found: 0 ready and writing no image, 1 ready and writing one, 2 not ready or failed or
+// none; the time of the first call and of a second call at once after it (every fourth dispatch), and a cache of every ready program by its bound
+// program object, checked against the lookup
+std::atomic<int64_t> st_pc_n[3], st_pc_ns[3], st_pc_n2[3], st_pc_ns2[3], st_pc_checked{0}, st_pc_wrong{0}, st_pc_hits{0};
+TLS_OBJECT(dry_prog_cache, std::unordered_map<uint64_t, const Program*>)
+using mark_clock = std::chrono::steady_clock;
+int64_t mark_ns(mark_clock::time_point a, mark_clock::time_point b) { return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count(); }
+}  // namespace
+bool drawcap_progcache_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRY_PROGRAM_CACHE");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
+bool drawcap_markskip_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRY_MARK_SKIP");
+        return e && atoi(e) != 0;
+    }();
+    return on;
+}
+std::string drawcap_markset_report() {
+    const char* kn[2] = {"a draw's targets", "a dispatch's images"};
+    std::string out;
+    char b[1800];
+    for (int k = 0; k < 2; k++) {
+        const double n = (double)std::max<int64_t>(1, mark_stats.sets[k].load());
+        snprintf(b, sizeof b,
+                 "%s: %lld sets marked (%lld of them seen before in the same dry pass), %lld textures (%lld in the repeated sets); of the repeated "
+                 "marks %lld changed nothing; stamps that differ: memory generation %lld, frame written %lld, first written %lld, dry value %lld, flags %lld, "
+                 "page map %lld; time %.2f us a set (%.2f us a repeated one, %.0f %% of the time)%s",
+                 kn[k], (long long)mark_stats.sets[k].load(), (long long)mark_stats.repeat_sets[k].load(), (long long)mark_stats.marks[k].load(),
+                 (long long)mark_stats.repeat_marks[k].load(), (long long)mark_stats.same[k].load(), (long long)mark_stats.d_gen[k].load(),
+                 (long long)mark_stats.d_last[k].load(), (long long)mark_stats.d_first[k].load(), (long long)mark_stats.d_dry[k].load(),
+                 (long long)mark_stats.d_flags[k].load(), (long long)mark_stats.d_pm[k].load(), mark_stats.ns_total[k].load() / 1e3 / n,
+                 mark_stats.ns_repeat[k].load() / 1e3 / (double)std::max<int64_t>(1, mark_stats.repeat_sets[k].load()),
+                 mark_stats.ns_total[k].load() ? 100.0 * mark_stats.ns_repeat[k].load() / mark_stats.ns_total[k].load() : 0.0, k ? "; " : "; ");
+        out += b;
+    }
+    snprintf(b, sizeof b, "a dispatch's time by part: finding its program %.1f ms, resolving its images' views %.1f ms, marking %.1f ms; a draw's marks skipped as the same targets as the draw before: %lld",
+             mark_stats.ns_prog.load() / 1e6, mark_stats.ns_resolve.load() / 1e6, mark_stats.ns_mark.load() / 1e6,
+             (long long)mark_stats.calls_skipped_same_rt[0].load());
+    out += b;
+    return out;
+}
+/// (the kept answer 'a dispatch's program writes no image', checked against the lookup in the compare mode; its own log line)
+std::string drawcap_markskip_report() {
+    char b[1200];
+    snprintf(b, sizeof b, "dispatch lookups in the dry pass by what they found (ready without an image / ready with one / not ready): calls %lld %lld %lld, us each %.1f %.1f %.1f, "
+             "asked again at once %.1f %.1f %.1f; a cache of every ready program by its bound object: %lld checked, %lld WRONG; the kept answer 'a dispatch's program writes no image': %lld dispatches, %lld answered by it, %lld of those checked against the lookup, %lld WRONG; "
+             "draws' kept program answers: %lld hits (%lld without the lock), %lld checked against program_for, %lld WRONG",
+             (long long)st_pc_n[0].load(), (long long)st_pc_n[1].load(), (long long)st_pc_n[2].load(),
+             st_pc_ns[0].load() / 1e3 / std::max<int64_t>(1, st_pc_n[0].load()), st_pc_ns[1].load() / 1e3 / std::max<int64_t>(1, st_pc_n[1].load()),
+             st_pc_ns[2].load() / 1e3 / std::max<int64_t>(1, st_pc_n[2].load()),
+             st_pc_ns2[0].load() / 1e3 / std::max<int64_t>(1, st_pc_n2[0].load()), st_pc_ns2[1].load() / 1e3 / std::max<int64_t>(1, st_pc_n2[1].load()),
+             st_pc_ns2[2].load() / 1e3 / std::max<int64_t>(1, st_pc_n2[2].load()), (long long)st_pc_checked.load(), (long long)st_pc_wrong.load(),
+             (long long)mark_stats.sets[1].load(), (long long)st_skip_hits.load(), (long long)st_skip_check.load(), (long long)st_skip_wrong.load(),
+             (long long)st_front_hits.load(), (long long)st_front_lockfree.load(), (long long)st_front_checked.load(), (long long)st_front_wrong.load());
+    snprintf(b + strlen(b), sizeof b - strlen(b), "; dry-pass program cache (RX_VK_DRY_PROGRAM_CACHE): %lld lookups skipped", (long long)st_pc_hits.load());
+    return b;
+}
+/// dry_mark_written below, with the marked state of each texture taken, and the sets' repeats counted (every call and every mark as before)
+void dry_mark_written_cmp(NvnState& s, bool compute, bool first) {
+    static thread_local MarkSeen seen;
+    if (seen.epoch != drawcap_dry_epoch) seen.epoch = drawcap_dry_epoch, seen.keys.clear();
+    (void)first;
+    auto was_seen = [&](uint64_t key) {
+        for (uint64_t k : seen.keys)
+            if (k == key) return true;
+        seen.keys.push_back(key);
+        return false;
+    };
+    if (!compute) {
+        static thread_local decltype(s.rt) last;
+        static thread_local uint64_t last_epoch = 0;
+        if (last_epoch == drawcap_dry_epoch && !std::memcmp(&last, &s.rt, sizeof last)) {
+            mark_stats.calls_skipped_same_rt[0]++;
+            return;
+        }
+        last_epoch = drawcap_dry_epoch;
+        std::memcpy((void*)&last, (const void*)&s.rt, sizeof last);
+        const auto t0 = mark_clock::now();
+        const Targets at = targets(s);
+        ParLock lk;
+        const bool repeat = was_seen(drawcap::hash_bytes(&s.rt, sizeof s.rt));
+        mark_stats.sets[0]++, mark_stats.repeat_sets[0] += repeat;
+        for (int i = 0; i < at.n; i++)
+            if (at.color[i]) mark_one(at.color[i], 0, 0, repeat);
+        if (at.depth) mark_one(at.depth, 1, 0, repeat);
+        const int64_t ns = mark_ns(t0, mark_clock::now());
+        mark_stats.ns_total[0] += ns;
+        if (repeat) mark_stats.ns_repeat[0] += ns;
+        return;
+    }
+    const auto t0 = mark_clock::now();
+    const uint8_t types[8]{};
+    const uint64_t pkey = dry_prog_key(s.prog);
+    const auto pred = dry_no_images().find(pkey);   // (what the kept answer would say: checked against the lookup, which is made as before)
+    const Program* p = program_for(s, ProgramKind::Compute, types);
+    const auto t1 = mark_clock::now();
+    mark_stats.ns_prog += mark_ns(t0, t1);
+    {
+        const bool ready = p && p->ready.load(std::memory_order_acquire) && !p->failed;
+        const int cat = !ready ? 2 : prog_writes_images(*p) ? 1 : 0;
+        st_pc_n[cat]++, st_pc_ns[cat] += mark_ns(t0, t1);
+        static thread_local uint32_t every = 0;
+        if ((++every & 3) == 0) {   // (the same state asked again at once: what a second lookup costs)
+            const auto a = mark_clock::now();
+            (void)program_for(s, ProgramKind::Compute, types);
+            st_pc_n2[cat]++, st_pc_ns2[cat] += mark_ns(a, mark_clock::now());
+        }
+        if (ready) {
+            auto& cache = dry_prog_cache();
+            const auto it = cache.find(pkey);
+            if (it != cache.end()) {
+                st_pc_checked++;
+                if (it->second != p) st_pc_wrong++, it->second = p;
+            } else {
+                if (cache.size() > 4096) cache.clear();
+                cache[pkey] = p;
+            }
+        }
+    }
+    if (!p || !p->ready.load(std::memory_order_acquire) || p->failed) return;
+    {
+        const bool writes = prog_writes_images(*p);
+        if (pred != dry_no_images().end()) {
+            st_skip_hits++, st_skip_check++;
+            if (writes) st_skip_wrong++;   // (the kept answer said no image and the program has one)
+        }
+        if (!writes) {
+            if (dry_no_images().size() > 4096) dry_no_images().clear();
+            dry_no_images()[pkey] = true;
+        }
+    }
+    uint64_t key = drawcap::mix(1469598103934665603ull, p->key);   // (the program and the handles its written images read: what the set is)
+    for (const Stage& st : p->stages)
+        for (const auto& d : st.info.image_descriptors) {
+            if (!d.is_written) continue;
+            for (uint32_t k = 0; k < d.count; k++) key = drawcap::mix(key, handle_of(s, st, d, k));
+        }
+    const bool repeat = was_seen(key);
+    mark_stats.sets[1]++, mark_stats.repeat_sets[1] += repeat;
+    const auto t2 = mark_clock::now();
+    for (const Stage& st : p->stages)   // (as dry_mark_written does: each image resolved and marked in turn)
+        for (const auto& d : st.info.image_descriptors) {
+            if (!d.is_written) continue;
+            const VkImageViewType vt = view_type(d.type);
+            for (uint32_t k = 0; k < d.count; k++) {
+                const uint32_t handle = handle_of(s, st, d, k);
+                Texture* tex = nullptr;
+                uint32_t level = 0;
+                const auto v0 = mark_clock::now();
+                const bool got = handle && texture_view_of(handle, vt, ViewUse::Storage, image_format(d.format), &tex, &level) && tex;
+                const auto v1 = mark_clock::now();
+                mark_stats.ns_resolve += mark_ns(v0, v1);
+                if (got) {
+                    ParLock lk;
+                    mark_one(tex, 2, 1, repeat);
+                    mark_stats.ns_mark += mark_ns(v1, mark_clock::now());
+                }
+            }
+        }
+    const auto t3 = mark_clock::now();
+    const int64_t ns = mark_ns(t0, t3);
+    mark_stats.ns_total[1] += ns;
+    if (repeat) mark_stats.ns_repeat[1] += ns;
+}
 void dry_mark_written(NvnState& s, bool compute, bool first) {
     static const bool off = getenv("RX_VK_NO_DRY_MARKS") != nullptr;
     if (off) return;
+    if (drawcap_markset_on()) return dry_mark_written_cmp(s, compute, first);
     if (!compute) {
         static thread_local decltype(s.rt) last;
         if (!first && !std::memcmp(&last, &s.rt, sizeof last)) return;
@@ -12628,8 +13285,37 @@ void dry_mark_written(NvnState& s, bool compute, bool first) {
         return;
     }
     const uint8_t types[8]{};
-    const Program* p = program_for(s, ProgramKind::Compute, types);
+    // (WP3 step 7, RX_VK_DRY_MARK_SKIP=1, off by default) a program found ready that writes no image: a dispatch of it marks nothing, and
+    // the same bound program object (its serial and code) is not looked up again here; every other dispatch is looked up and marked as before
+    static const bool skip_on = drawcap_markskip_on();
+    // (WP3 step 10, RX_VK_DRY_PROGRAM_CACHE=1, off by default) the program found for a bound program object stays the program for it (compare mode: 0 wrong):
+    // a dispatch of one found ready is not looked up again here (the lookup is 27 to 40 us the first time after the state moved, 0.1 us the second)
+    static const bool pc_on = drawcap_progcache_on();
+    uint64_t pkey = 0;
+    if (skip_on || pc_on) pkey = dry_prog_key(s.prog);
+    if (skip_on) {
+        if (dry_no_images().count(pkey)) {
+            st_skip_hits++;
+            return;
+        }
+    }
+    const Program* p = nullptr;
+    if (pc_on) {
+        const auto it = dry_prog_cache().find(pkey);
+        if (it != dry_prog_cache().end()) p = it->second, st_pc_hits++;
+    }
+    if (!p) {
+        p = program_for(s, ProgramKind::Compute, types);
+        if (pc_on && p && p->ready.load(std::memory_order_acquire) && !p->failed) {
+            if (dry_prog_cache().size() > 4096) dry_prog_cache().clear();
+            dry_prog_cache()[pkey] = p;
+        }
+    }
     if (!p || !p->ready.load(std::memory_order_acquire) || p->failed) return;
+    if (skip_on && !prog_writes_images(*p)) {
+        if (dry_no_images().size() > 4096) dry_no_images().clear();
+        dry_no_images()[pkey] = true;
+    }
     for (const Stage& st : p->stages)
         for (const auto& d : st.info.image_descriptors) {
             if (!d.is_written) continue;
@@ -12749,6 +13435,9 @@ void draw_records_log(uint64_t lo, uint64_t hi) {
         logf("vk: draws of frame %llu (%zu):", (unsigned long long)f, it->second.size());
         for (const std::string& l : it->second) logf("vk:   %s", l.c_str());
     }
+}
+int64_t draw_desc_partial() {
+    return st_desc_partial;
 }
 int64_t draw_desc_reused() {
     return st_desc_reused;

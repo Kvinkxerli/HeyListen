@@ -104,7 +104,15 @@ static int answer_on(Answer *a) {
 /* (the runtime's lookup, once an address: a64_rt.c) */
 A64Fn a64_lookup_replaced(uint64_t addr) {
     for (int i = 0; i < nanswers; i++)
-        if (answers[i].guest == addr) return answer_on(&answers[i]) ? answers[i].fn : NULL;
+        if (answers[i].guest == addr) {
+            const int on = answer_on(&answers[i]);
+            if (addr == 0x81ce6500ULL) hos_log("hl: the runtime asked for 0x81ce6500 (the mesh bone deform): %s", on ? "answered" : "left to the translation");
+            return on ? answers[i].fn : NULL;
+        }
+    if (addr == 0x81ce6500ULL) {   /* (a diagnostic of PHYS8: is the mesh bone deform's address ever asked, and with no answer registered?) */
+        static volatile LONG told;
+        if (!InterlockedExchange(&told, 1)) hos_log("hl: the runtime asked for 0x81ce6500: %d answers registered, none for it", nanswers);
+    }
     return NULL;
 }
 

@@ -380,7 +380,9 @@ static LONG CALLBACK trap_handler(EXCEPTION_POINTERS *info) {
 
 /* the pages of [addr, addr + size) given their access back before the kernel or the driver uses them (hos_commit, the back
    end's imports); counted as the kernel's, by who asked */
+void hos_cold_release(uint64_t addr, uint64_t size);   /* (HOS_COLD_WATCH, hos_coldwatch.c) */
 __declspec(dllexport) void hos_pool_trap_release(uint64_t addr, uint64_t size, const char *who) {
+    if (who && strcmp(who, "hos_commit")) hos_cold_release(addr, size);   /* (the back end's imports: the driver must not meet a read-only page; hos_commit opened its own) */
     if (!trap_mode || !size || addr >= HOS_GUEST_SPACE) return;
     const uint64_t end = size > HOS_GUEST_SPACE - addr ? HOS_GUEST_SPACE : addr + size;
     const uintptr_t frame[4] = {(uintptr_t)who, 0, 0, 0};

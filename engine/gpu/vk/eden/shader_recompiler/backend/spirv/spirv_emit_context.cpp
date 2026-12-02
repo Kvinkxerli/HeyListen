@@ -595,6 +595,12 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineWriteStorageCasLoopFunction(program.info);
     for (const IR::Block* const block : program.blocks) {
         ir_instruction_count += static_cast<u32>(block->size());
+        if (stage == Stage::Compute) {   // (RENDER1, RX_VK_MESH_CS_HOIST_MIN) the compute program's global accesses
+            for (const IR::Inst& inst : *block) {
+                const std::string_view name{IR::NameOf(inst.GetOpcode())};
+                if (name.rfind("LoadGlobal", 0) == 0 || name.rfind("WriteGlobal", 0) == 0) ++global_access_count;
+            }
+        }
     }
     DefineGlobalMemoryFunctions(program.info);
     DefineRescalingInput(program.info);
@@ -1240,7 +1246,12 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
         LOG_WARNING(Shader_SPIRV, "mesh stage of {} IR instructions: helpers {} (RX_VK_MESH_NOINLINE_ABOVE {})", ir_instruction_count,
                     big_mesh ? "out of line" : "as before", noinline_above);
     }
-    const bool hoist{g3_hoist && !big_mesh && (stage == Stage::Task || stage == Stage::Mesh) && Sirit::ValidId(storage_types.U32.array)};
+    // (RENDER1, RX_VK_MESH_CS_HOIST_MIN=<n>, off unless set: the same hoist for a compute program with at least n global loads and stores. G5
+    // found the hoist in every compute program +2.4 ms on the 3050 (the prologue runs in every invocation of a one-group program that reaches one
+    // access); a program with a hundred accesses, as the volumetric fog's, pays the prologue once and the search a hundred times)
+    static const u32 cs_hoist_min{[] { const char* t{getenv("RX_VK_MESH_CS_HOIST_MIN")}; return t ? static_cast<u32>(atoi(t)) : 0U; }()};
+    const bool cs_hoist{stage == Stage::Compute && cs_hoist_min != 0 && global_access_count >= cs_hoist_min};
+    const bool hoist{((g3_hoist && !big_mesh && (stage == Stage::Task || stage == Stage::Mesh)) || cs_hoist) && Sirit::ValidId(storage_types.U32.array)};
     struct Range { Id lo, len; };
     std::map<std::pair<size_t, u32>, Range> ranges;   // (a plain buffer: (index, 0); a table's entry: (table + 100000, k))
     const u64 align_mask_all{~(profile.min_ssbo_alignment - 1U)};

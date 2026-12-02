@@ -245,6 +245,11 @@ BufferRef gpu_buffer(uint64_t gpu, uint64_t size, int use = kGpuBufferRead);   /
 /// A range as a binding of the replay sees it: the pool's VRAM mirror when it has one (vk_memory.cpp), else the
 /// imported pool. written: the GPU may write it (copied back to guest memory at the submission's end).
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written);
+// (CHAIN1, RX_VK_BIND_PROBE=<program key prefix>, log only) what the buffers one program's dispatch binds are: bind_probe_begin before
+// its descriptors are built (true when the program is the probed one), bind_probe_end after
+bool bind_probe_begin(uint64_t program_key);
+void bind_probe_end();
+uint32_t vma_alloc_flags(VmaAllocation a);   // (the memory property flags of an allocation's memory type)
 /// (CRASH3) a written binding whose range is a guess (a bare storage entry's head, vk_draw.cpp): its write-back staged and
 /// checked, never over a CPU write (vk_memory.cpp wb_guess_checked_on, RX_VK_WB_GUESS_CHECKED)
 BufferRef gpu_buffer_bind_guess(uint64_t gpu, uint64_t size);

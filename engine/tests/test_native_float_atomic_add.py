@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Sacrappy
 
 """A float add to a storage buffer is one OpAtomicFAddEXT where the GPU has it and it is wanted (by default with Intel's
-Windows driver on the Arc B-series, Battlemage; on any GPU with RX_VK_NATIVE_FADD=1), and the compare-exchange loop elsewhere.
+Windows driver on the Arc B-series, Battlemage, and NVIDIA's driver; on any GPU with RX_VK_NATIVE_FADD=1), and the compare-exchange loop elsewhere.
 
 The game's RED/ATOM.ADD.F32 were always a compare-exchange loop (f32_add_cas), and every such loop gives up after
 CAS_LOOP_MAX_TRIES attempts (issue 17's ceiling): when more invocations add to one word than that, the ones that give
@@ -14,8 +14,8 @@ it, and without descriptor aliasing (no f32 view to add through). Each must pass
 OpAtomicFAddEXT and no compare-exchange, the others the loop and no float-add capability. The device's half (the
 extension asked for only when wanted, only that feature on, the profile and the program cache's stamp) and the
 global-address fallback are checked in the source. Whether it is wanted (native_fadd_wanted, vk_main.cpp) is compiled
-alone against a table: unset, Intel's Windows driver on Battlemage (Arc B-series, PCI device 0xE2xx) from driver 101.9154
-on, the family and driver it was run on (not NVIDIA's driver, which keeps the loop here, nor Intel's other GPUs, older
+alone against a table: unset, NVIDIA's driver whatever the card, Intel's Windows driver on Battlemage (Arc B-series, PCI device
+0xE2xx) from driver 101.9154 on, the family and driver it was run on (not Intel's other GPUs, older
 drivers, RADV, AMD's, Mesa's Intel driver or NVK); set, RX_VK_NATIVE_FADD on any driver, so =on is on and =off, =false,
 =no and empty are off. Nothing runs on a GPU.
 
@@ -216,14 +216,15 @@ def check_source():
 
 # RX_VK_NATIVE_FADD's value (None: unset), the driver (VkDriverId: the Vulkan specification's numbers), the GPU (PCI
 # device), its driver's version (Intel's Windows encoding: 101.9154 is 101 << 14 | 9154), and whether the float add is then
-# asked to be the GPU's own: unset, Intel's Windows driver on 0xE2xx (Battlemage) from 101.9154, nothing else (NVIDIA's driver
-# keeps the loop here); set, the switch's rule whatever the driver
+# asked to be the GPU's own: unset, NVIDIA's driver, Intel's Windows driver on 0xE2xx (Battlemage) from 101.9154 and the
+# other families listed, nothing else (RENDER3: NVIDIA's driver is native by default); set, the switch's rule whatever the driver
 DRIVERS = {"AMD_PROPRIETARY": 1, "MESA_RADV": 3, "NVIDIA_PROPRIETARY": 4, "INTEL_PROPRIETARY_WINDOWS": 5,
            "INTEL_OPEN_SOURCE_MESA": 6, "MESA_NVK": 24}
 BMG_MEASURED = 101 << 14 | 9154   # (Battlemage: the driver a B580 was run on)
 MTL, ARL, LNL, IRIS_XE, ARC_A770, BMG, BMG_B570 = 0x7D55, 0x7D51, 0x64A0, 0x9A49, 0x56A0, 0xE20B, 0xE20C
 INTEL_WIN = "INTEL_PROPRIETARY_WINDOWS"
-SWITCH_CASES = ([(None, "NVIDIA_PROPRIETARY", 0x2684, 0, 0), (None, "NVIDIA_PROPRIETARY", 0x2D04, BMG_MEASURED, 0)] +
+SWITCH_CASES = ([(None, "NVIDIA_PROPRIETARY", 0x2684, 0, 1), (None, "NVIDIA_PROPRIETARY", 0x2D04, BMG_MEASURED, 1),
+                 (None, "NVIDIA_PROPRIETARY", 0x2504, 0, 1)] +
                 [(None, INTEL_WIN, BMG, BMG_MEASURED, 1), (None, INTEL_WIN, BMG_B570, BMG_MEASURED + 100, 1),
                  (None, INTEL_WIN, BMG, 101 << 14 | 9153, 0), (None, INTEL_WIN, BMG, 101 << 14 | 6000, 0)] +
                 [(None, INTEL_WIN, g, BMG_MEASURED + 100, 0) for g in (IRIS_XE, ARC_A770)] +
@@ -232,7 +233,7 @@ SWITCH_CASES = ([(None, "NVIDIA_PROPRIETARY", 0x2684, 0, 0), (None, "NVIDIA_PROP
                 [(None, INTEL_WIN, 0x64A0, 101 << 14 | 9028, 1), (None, INTEL_WIN, 0x64A0, 101 << 14 | 9027, 0),
                  (None, INTEL_WIN, 0xB080, 101 << 14 | 9150, 1), (None, INTEL_WIN, 0xB0A0, 101 << 14 | 9175, 1),
                  (None, INTEL_WIN, 0xB080, 101 << 14 | 9149, 0), ("0", INTEL_WIN, 0xB080, 101 << 14 | 9150, 0)] +
-                [(None, d, BMG, BMG_MEASURED, 0) for d in DRIVERS if d != INTEL_WIN] +
+                [(None, d, BMG, BMG_MEASURED, 0) for d in DRIVERS if d not in (INTEL_WIN, "NVIDIA_PROPRIETARY")] +
                 [(v, d, 0, 0, 1) for v in ("1", "on", "yes", "true", "2") for d in ("MESA_RADV", "NVIDIA_PROPRIETARY")] +
                 [(v, "AMD_PROPRIETARY", 0, 0, 1) for v in ("1", "on")] + [("1", "INTEL_OPEN_SOURCE_MESA", MTL, 0, 1)] +
                 [("1", INTEL_WIN, IRIS_XE, 0, 1)] +
@@ -281,9 +282,9 @@ def check_switch(cxx, tmp):
     r = subprocess.run([str(exe), *argv], capture_output=True, text=True, timeout=30)
     if r.returncode:
         print(r.stdout + r.stderr)
-        raise SystemExit("FAIL: the native float add is not wanted as it should be (Intel's Windows "
+        raise SystemExit("FAIL: the native float add is not wanted as it should be (NVIDIA's driver and Intel's Windows "
                          "driver on Battlemage from 101.9154 by default, RX_VK_NATIVE_FADD by its rule)")
-    print("switch: %d cases: unset, Intel's Windows driver on Battlemage from 101.9154; RX_VK_NATIVE_FADD on any driver"
+    print("switch: %d cases: unset, NVIDIA's driver, Intel's Windows driver on Battlemage from 101.9154; RX_VK_NATIVE_FADD on any driver"
           % len(SWITCH_CASES))
 
 

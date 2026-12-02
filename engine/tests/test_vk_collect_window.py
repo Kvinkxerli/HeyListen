@@ -130,6 +130,7 @@ struct Host {
 const Host host_fns{host_gpu_ptr, host_collect_written, host_free_pages, host_mark_written, host_collect_written_in};
 const Host* host = &host_fns;
 // (stand-ins for the rest of vk_memory.cpp the two functions use)
+bool collect_by_gaps(uint32_t**, int64_t*) { return false; }   // (RX_VK_COLLECT_GAPS: off here, the whole collection)
 uint32_t gen_now = 1;
 uint32_t gen_cpu_last = 0;   // (DECOUPLE: the collection notes its generation, end_submission_impl)
 uint64_t pages_collected = 0;

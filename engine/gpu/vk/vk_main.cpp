@@ -405,6 +405,10 @@ static bool env_off(const char* v) {
 }
 static bool native_fadd_wanted(const char* env, VkDriverId driver, uint32_t device, uint32_t version) {
     if (env) return !env_off(env);
+    // (RENDER3) NVIDIA's own driver: the game's float adds are a compare-exchange loop otherwise, and the single-group programs that
+    // add one float per invocation into one word queue on that address (an RTX 3050: 0.78 ms a frame in the Market; Longshot has
+    // the native add by default on NVIDIA). Where the device lacks the extension nothing changes (the loop stays, vk_main.cpp's check)
+    if (driver == VK_DRIVER_ID_NVIDIA_PROPRIETARY) return true;
     if (driver != VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS) return false;
     // (longshot #191, #816) also Meteor Lake and Arrow Lake iGPUs (0x7Dxx, 101.9175 on: the loop lost the device in Kokiri Forest,
     // Kakariko and on Death Mountain Trail) and Panther Lake's Xe3 iGPUs (0xB0xx, 101.9150 on: on an Arc B390 the loop lost adds of
@@ -529,7 +533,7 @@ bool create_device() {
     optional(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, dev.coop_matrix);
     // (longshot #2306) the GPU's own float add on storage buffers: the game's RED/ATOM.ADD.F32 become one OpAtomicFAddEXT instead
     // of a compare-exchange loop, which gives up after CAS_LOOP_MAX_TRIES attempts and loses that add (eden
-    // spirv_emit_context.cpp DefineStorageBuffers). By default on Battlemage only (native_fadd_wanted); RX_VK_NATIVE_FADD=1
+    // spirv_emit_context.cpp DefineStorageBuffers). By default on NVIDIA's driver, Battlemage and the newer Intel iGPUs (native_fadd_wanted); RX_VK_NATIVE_FADD=1
     // asks for it on any GPU, =0 keeps the loop on every one, the extension not even enabled
     const char* const fadd_env = getenv("RX_VK_NATIVE_FADD");
     VkPhysicalDeviceDriverProperties fadd_driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
@@ -723,8 +727,8 @@ bool create_device() {
                                                      : "compare-exchange loop (no VK_EXT_shader_atomic_float)";
         if (fadd_env) logf("vk: float atomic add on storage buffers: %s, RX_VK_NATIVE_FADD=%s", how, fadd_env);
         else logf("vk: float atomic add on storage buffers: %s, %s", how,
-                  fadd_wanted ? "Intel's Windows driver, Battlemage"
-                              : "by default only with Intel's Windows driver on Battlemage (RX_VK_NATIVE_FADD=1: native where the GPU has it)");
+                  fadd_wanted ? "NVIDIA's driver, or Intel's Windows driver on Battlemage and newer"
+                              : "by default only with NVIDIA's driver and Intel's Windows driver on Battlemage and newer (RX_VK_NATIVE_FADD=1: native where the GPU has it)");
     }
     // (bounds-checked buffer access: an out-of-range access dropped instead of faulting the device. On by default: the GPU
     // culling pass 53caac5f faulted the device while a save loaded, about one start in three, and the scene's lighting read garbage

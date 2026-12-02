@@ -10,7 +10,8 @@ only.
 Status of this document: **sections 1, 2 (solver and narrow phase) and 4 are written; in section 6, U1 and U2 are
 specified completely, and U3 too (second session); the cloth loops, the ranked list of every unit and the scheduling
 study are partly written. What is left is listed in section 7. Section 8 says what is native now (U1, U2 and two
-kernels of the actor stage, checked bit for bit in the game).**
+kernels of the actor stage, checked bit for bit in the game); sections 9.6 and 14 add subIntegrateLastStep whole and
+two Havok Cloth loops (stream PHYS1).**
 
 Conventions, as in `critical-jobs.md`: **read** (established from the lifted code or the data), **likely** (shape plus
 strong context), **guess**. "J" is the sampled job-group chain in ms a frame (mean of three runs, 5.80 ms in all),
@@ -543,17 +544,17 @@ about 100 s in):
 
 | scene | u2 compared | affine compared (declined) | u1 compared | sphere compared (declined) | mismatches |
 |---|---:|---:|---:|---:|---:|
-| castle-move | 295,625 | 8,713,228 (263,681) | 708,345 | 622,563 (24,931) | 0 |
-| kokiri-idle | 318,018 | 8,740,444 (293,034) | 639,105 | 595,751 (23,317) | 0 |
-| hyrule-walk | 338,678 | 9,549,889 (314,698) | 702,411 | 645,939 (25,238) | 0 |
+| castle-move (Kokiri entrance) | 295,625 | 8,713,228 (263,681) | 708,345 | 622,563 (24,931) | 0 |
+| kokiri-idle (Kokiri entrance) | 318,018 | 8,740,444 (293,034) | 639,105 | 595,751 (23,317) | 0 |
+| hyrule-walk (Kokiri entrance) | 338,678 | 9,549,889 (314,698) | 702,411 | 645,939 (25,238) | 0 |
 
 The same check on the main PC (build of `324e7ce`, with every unit native by default otherwise), full runs:
 
 | scene | u2 compared | affine compared (declined) | u1 compared | sphere compared (declined) | mismatches |
 |---|---:|---:|---:|---:|---:|
-| kokiri-idle | 744,408 | 24,046,249 (788,081) | 1,779,489 | 1,644,222 (62,858) | 0 |
-| castle-move | 723,673 | 21,360,215 (668,154) | 1,696,723 | 1,522,972 (60,819) | 0 |
-| hyrule-walk | 711,221 | 21,395,643 (666,650) | 1,681,693 | 1,513,747 (58,136) | 0 |
+| kokiri-idle (Kokiri entrance) | 744,408 | 24,046,249 (788,081) | 1,779,489 | 1,644,222 (62,858) | 0 |
+| castle-move (Kokiri entrance) | 723,673 | 21,360,215 (668,154) | 1,696,723 | 1,522,972 (60,819) | 0 |
+| hyrule-walk (Kokiri entrance) | 711,221 | 21,395,643 (666,650) | 1,681,693 | 1,513,747 (58,136) | 0 |
 
 No call was declined for its FPCR. u1 and u2 decline nothing (u1: 348 calls in one native run); about 3% of affine and 4% of sphere calls are declined by
 the value rules (which value was not looked into: they run translated, as before). FPSR: in about 19 u1 calls a run the
@@ -601,17 +602,17 @@ Check, main PC, build of `2f924ae` (`HL_MATH_CHECK=1`, every unit checked), full
 
 | scene | u3 compared (declined) | u2 | affine (declined) | u1 | sphere (declined) | mismatches |
 |---|---:|---:|---:|---:|---:|---:|
-| castle-move | 246,611 (9,994) | 401,414 | 12,484,265 (0) | 976,964 | 912,770 (13) | 0 |
-| kokiri-idle | 404,355 (33,863) | 761,782 | 23,947,254 (2) | 1,634,748 | 1,647,810 (25) | 0 |
-| hyrule-walk | 360,135 (15,742) | 648,559 | 21,404,529 (0) | 1,525,367 | 1,524,230 (13) | 0 |
+| castle-move (Kokiri entrance) | 246,611 (9,994) | 401,414 | 12,484,265 (0) | 976,964 | 912,770 (13) | 0 |
+| kokiri-idle (Kokiri entrance) | 404,355 (33,863) | 761,782 | 23,947,254 (2) | 1,634,748 | 1,647,810 (25) | 0 |
+| hyrule-walk (Kokiri entrance) | 360,135 (15,742) | 648,559 | 21,404,529 (0) | 1,525,367 | 1,524,230 (13) | 0 |
 
 The same check on the PC 3050 (build of `8b2bf47`, u3 native by default otherwise), full runs:
 
 | scene | u3 compared (declined) | u2 | affine (declined) | u1 | sphere (declined) | mismatches |
 |---|---:|---:|---:|---:|---:|---:|
-| castle-move | 147,621 (8,035) | 215,680 | 7,297,090 (0) | 507,015 | 513,282 (13) | 0 |
-| kokiri-idle | 138,276 (6,121) | 219,947 | 7,958,830 (0) | 530,411 | 545,122 (13) | 0 |
-| hyrule-walk | 167,551 (15,558) | 279,215 | 9,036,233 (0) | 606,182 | 619,576 (13) | 0 |
+| castle-move (Kokiri entrance) | 147,621 (8,035) | 215,680 | 7,297,090 (0) | 507,015 | 513,282 (13) | 0 |
+| kokiri-idle (Kokiri entrance) | 138,276 (6,121) | 219,947 | 7,958,830 (0) | 530,411 | 545,122 (13) | 0 |
+| hyrule-walk (Kokiri entrance) | 167,551 (15,558) | 279,215 | 9,036,233 (0) | 606,182 | 619,576 (13) | 0 |
 
 u3's declines by reason on the main PC (castle-move / kokiri-idle / hyrule-walk): shape 8,673 / 32,957 / 14,728, cast 338 / 250 /
 317, values 983 / 656 / 697; none for FPCR (every u3 call ran with FZ set and nothing else). An earlier check build
@@ -726,12 +727,14 @@ bits are `h << 16`, `rs(x)` the integer step `0x5f375a86 - (bits(x) >> 1)` taken
    a.z q.x, a.y q.x - a.x q.y) (each the difference of two products). `N = (q'x² + q'y²) + (q'z² + w'²)`, `q'' = q' /
    sqrt(N)` (4 lanes). Centre of mass: `com_k += (double)x_k` (binary64 add of the widened float), stored +16, +24, +32;
    then the orientation +0.
-10. **Deactivation** (when the context's +8 object +0xdb8 is set: the bit field at `*(T +0x4b8)`): when A +24 is zero and
-    the motion moves, and the previous W (M +56, +60, +52, read before step 8) and dW (after step 3) are all zero, the byte
-    +11 of the motion's 16-byte deactivation
-    record (`(*(I +0x88))[id >> 6] + (id & 63) · 16`) is cleared; otherwise `0x81830268(record, motion, properties (T +0x30
-    -> + M123 · 68), &previous W, a stack temporary)` (a leaf of 850 lifted lines: reads the motion, writes the record) and,
-    when it returns non-zero, bit `first + i` of the bit field is set (plain read, or, write).
+10. **Deactivation** (when the context's +8 object +0xdb8 is set: the bit field at `*(*(T +0x4b8))`): when A +24 is zero
+    and the motion moves, the byte +11 of the motion's 16-byte deactivation record (`(*(I +0x88))[id >> 6] + (id & 63) ·
+    16`) is cleared if the motion's previous V and W (M +40, +44, +48 and +56, +60, +52, read before step 8; the
+    compares flush subnormals under FZ) are all zero, and nothing happens otherwise; in every other case (A +24 set, or
+    the motion still) `0x81830268(record, motion, properties (T +0x30 -> + M123 · 68), &previous W (x, y, z, z on the
+    frame), the squared step pair (fp - 0x58))` runs (a leaf of 850 lifted lines: reads the motion, writes the record)
+    and, when it returns non-zero, bit `first + i` of the bit field is set (plain read, or, write). (Read again in the
+    third stream: the first reading had the zero test on dW and the call in the other branch.)
 11. **Cell.** `P = ((float)com.x, (float)com.y, (float)com.z, 0)`; `cell = (I +0x18)->vtable[+0x28](obj, &P, cache)` (9.5,
     #5; the cache is a 0x130-byte block on the frame, set up on the first motion by vtable[+0x20](obj, substep, count,
     cache) when its first word is 0xff). If M92 != 0xff and differs from `cell`: a **cell record** (9.4). If `*(T +0x4d8)`
@@ -780,64 +783,68 @@ With x7 not zero (not `0x8182f860`'s calls) the function also closes and reopens
 chunk to the x7 array. No lock is taken by the function itself (the listener bits are atomic ORs; "locks" in 2.1's
 summary were these and the dealer's atomic add).
 
-### 9.6 The check of the motions' step, and the paths' histogram (unit `sil`)
+### 9.6 Native: the whole function (unit `sil`, stream PHYS1)
 
-The native step of one motion (9.3, steps 1 to 9 and the cell position of step 11) is `hl::math::motion_step`
-(`hl/math/MotionStep.h`, `src/math/MotionStep.cpp`; the layouts in `hl/bridge/MathBridge.h`: the solver step data, the
-velocity entries, the globals' new fields; the C surface `hl_math_motion_step`). It declines on values outside the
-exactness rules and on the modifier's path. Its bridge in `engine/host/hl_math.c` (`run_sil`, gate `0x8182dc20`) is a
-check only: with `HL_MATH_CHECK=1` (unit `sil`) every call from `0x8182f860` (return address `0x8182f958`, x7 = 0) copies
-the motions of slots `first .. first + count - 1` at entry, runs the translated function for real, then compares each
-motion's 128 bytes with the native step's and walks the records the call appended to the writer at T +0x520 (two clamp
-records and a cell record per motion at most, in that order; a cell record's new cell, from the lookup the native side
-does not answer, is taken as written). Motions with a callback (their M124 | 2 meets a list's mask) or a declined step
-are counted and not compared, and the records after them are not walked. Nothing is native: the unit has no native mode
-yet (9.7).
+`subIntegrateLastStep` is native for the solver task's calls (`0x8182f860`'s: return address `0x8182f958`, x7 = 0):
+`run_sil` / `sil_native` in `engine/host/hl_math.c`, the motion's arithmetic in `hl/math/MotionStep.h` (now two stages,
+below). Nothing is left to the translation inside such a call: the driver follows the function's order and calls every
+callee as the guest does, from a frame laid out as the guest's (0x530 bytes below the caller's stack pointer: the cell
+cache at +0x1c0 with its two inline arrays, the work-range chunk at +0x1a0, the modifier's three vectors at +0x130 /
++0x180 / +0x190, the previous W at +0x170, the squared step pair at fp - 0x58), with the guest's return addresses:
 
-The first run found two mistakes of the first reading, both corrected in 9.3 and the code: steps 2 to 4 run only with A
-+24 set, and the maxima's squares overflow. Results after them, PC 3050, build of `a0981ea`, `HL_MATH_CHECK=1
-HL_MATH_UNITS=sil`, full 110 s runs (the last report of each run):
+1. entry: the phive timer `0x800430a0` when P is not zero; the deactivation bit field; the step pair squared (stored
+   for the deactivation check); the cache and chunk set up as the guest's;
+2. for each chunk the dealer `0x8170901c` gives, for each motion: the cell set-up (cache word still 0xff), stage one
+   of the step (`motion_first`: steps 1 to 5), the clamp records (the allocator `0x816ef7bc` while the block is full),
+   the integration modifier (its three vectors on the frame, read back), stage two (`motion_second`: steps 6 to 9 and
+   the cell position, from the motion as read after the modifier but the damping halves from before it, as the guest
+   loads them), the motion's stores (+40 .. +87 and +94 always, +0 .. +39 when it moves), the deactivation (9.3 step
+   10), the cell lookup, the cell record, the accumulators (from the position read back from the frame), then each body
+   of the ring: listener bits (atomic ORs), the body's flags at +0x5c, u3 (`0x817d9d80` through its gate: native
+   itself), the body's cache entry;
+3. exit: the cell cache's arrays freed to `*0x84cb8168` when the set-up or lookup allocated them, the timer's exit
+   `0x800431c8`. Registers: x29, x30, sp as on entry; the callee-saved ones are never touched (the callees keep them).
 
-| scene | calls | x7 path (another caller, left) | motions | compared | declined: modifier | declined: values | mismatches (motions / records) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| castle-move | 3,673 | 608 | 173,771 | 159,823 | 13,661 | 287 | 0 / 0 |
-| kokiri-idle | 3,787 | 492 | 180,769 | 168,827 | 11,574 | 368 | 0 / 0 |
-| hyrule-walk | 2,308 | 505 | 93,740 | 84,454 | 8,712 | 574 | 0 / 0 |
+**Exactness without declines.** Each stage computes with the Guard first; when a value falls outside its rules the
+stage is computed again with the translation's own operations: the runtime's soft-float bodies (`recomp_fpe_add32`,
+`_sub32`, `_fma32` with a signed-zero addend for FMUL, `_div32`, `_sqrt32`, `_add64`, on the calling thread's FPCR and
+FPSR), and, for what the native side does itself, Arm's flush-to-zero rules (FMIN / FMAX, compares and the widening
+flush subnormal inputs under FZ; a narrowing below 2^-126 before rounding gives a signed zero; FCVTZS of NaN is 0).
+Every operand order is the guest's, so NaN payloads propagate as Arm's. A call therefore never gives up after it
+started writing; it is declined (the translation runs) only before anything is written: the other callers and the
+stream-range path (x7), an FPCR with a bit other than FZ, Havok's profiler switched on (`*(*0x84cb83b0)`), a motion
+callback list with a non-zero mask (none in the scenes), a count outside 1 .. 4096.
 
-(hyrule-walk's last report is from earlier in its run than the others'.) The same check on the main PC (build of
-`48749bd`), full runs:
+**Corrections to 9.3 found on the way**: the deactivation's zero case (step 10, rewritten); the n path is taken in the
+game (with A +24 set: every motion with the modifier also has n bits); lane 3 of the V-shaped vectors (the float at +12)
+reaches the modifier and is computed for it.
 
-| scene | calls | x7 path | motions | compared | declined: modifier | declined: values | mismatches (motions / records) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| castle-move | 6,961 | 589 | 341,061 | 313,480 | 27,160 | 421 | 0 / 0 |
-| kokiri-idle | 9,443 | 649 | 431,093 | 393,503 | 35,685 | 1,905 | 0 / 0 |
-| hyrule-walk | 9,071 | 668 | 412,052 | 376,295 | 32,338 | 3,419 | 0 / 0 |
+### 9.7 The check and its results
 
-**The paths' histogram** (the same in the three
-scenes): every call has a profiler holder P (so `0x800430a0` / `0x800431c8` run on every call), about one call in six
-comes with x7 (the stream-range path, from the other caller); deactivation and the cell accumulators are on in every
-call; no motion meets a callback list (the masks are 0); A +24 is set on 7-8% of the motions and each of them has the
-integration modifier (`0x818f2b2c`), so **the clamps and the n path were never taken**; 55-72% of the motions move,
-the deactivation's zero case is 40-55%; cell records are rare (about 300 a run, at the start), the writer's block never
-filled. Values declined (0.1-0.8%): squares of velocities near 1e-23 that underflow (Arm flushes them under FZ). FPCR was
-FZ only in every call. The indirect targets seen: cell set-up `0x8190ac00`, lookup `0x8190ad60`, modifier `0x818f2b2c`.
+`HL_MATH_CHECK=1 HL_MATH_UNITS=sil` replays each call: the bytes it may write are copied (the range's motions, each
+motion's deactivation record, every body of every ring and its cache entry, the deactivation bit words of the range,
+the thread's three stream blocks, the writer's fields, the caller's work-range object); the native driver runs (the
+timer hooks left out); its results are kept and the entry state put back; the translation runs for real on it; both
+results are compared byte for byte, and the translation's stay. The accumulators are compared per cell the native run
+added to (logged, and the additions taken off before the translation runs): the table of one thread sits beside the
+other threads' (1 KB apart), so copying and putting back a fixed span raced with them (the first check build's only
+mismatches, 31 of 1,983 calls, were that). The listener bits are atomic ORs of the same bits on both sides and are not
+put back. A call that takes a new stream block is not compared (counted: none in the runs).
 
-### 9.7 What a native `subIntegrateLastStep` needs (not built)
+Results, main PC, build `ph1c` (`HL_MATH_CHECK=1 HL_MATH_UNITS=sil,bend`), full 100 s runs, the last report of each run
+(calls and comparisons from the unit's counters, the motions' classes from the histogram line of about the same moment):
 
-The check covers each motion's step and the clamp and cell records, byte for byte. A native answer of the whole
-function also writes what the check does not compare yet: the bodies' flags (+0x5c), their cache entries, the listener
-bits, the deactivation bits and records (through `0x81830268`), the cell accumulators, U3's results, and it must call,
-in the guest's order, the profiler hooks (every call has P), the cell set-up and lookup (`0x8190ac00`, `0x8190ad60`,
-every motion), the deactivation check, the modifier for the 8% of motions with one (or decline those calls), the block
-allocator and the frees of the cell cache. Its check therefore has to replay: run the translation for real while gates
-on those callees record their arguments and results, then run the native driver on the entry copies against the
-recording and compare every write. That driver and its check are the next step; until they exist the unit stays a
-check (`validated` 0), nothing of it is native.
+| scene | calls | x7 path (left to the translation) | calls compared | motions | exact path (stage one / two) | with the modifier | cell records | mismatches |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| castle-move (Kokiri entrance) | 13,173 | 144 | 13,029 | 116,641 | 26 / 712 | 30,902 | 169 | 0 |
+| kokiri-idle (Kokiri entrance) | 14,504 | 144 | 14,360 | 106,970 | 5 / 0 | 50,249 | 157 | 0 |
+| hyrule-walk (Kokiri entrance) | 14,085 | 144 | 13,941 | 211,867 | 16 / 7 | 58,083 | 171 | 0 |
+| Market (market-spin, save market-mid) | 14,927 | 2,543 | 12,384 | 699,087 | 83 / 613 | 65,148 | 601 | 0 |
 
-The build with the gate (`5fe0855`, defaults: the five validated units native, `sil` off) passed the validation runs on
-the main PC (`build/s5/valid.sh`, tag `s7cv`): the three scenes ran to the end (112 s), no crash, game speed ratio 59.73
-(kokiri-idle), 60.06 (castle-move), 60.06 (hyrule-walk); the last shots of each scene look right. Memory: game RAM 2.6 /
-3.1 / 3.0 GB, process RAM 6.0 / 7.0 / 6.7 GB (kokiri-idle / castle-move / hyrule-walk).
+An earlier castle-move run of the same check (build `ph1b`) compared 15,315 calls with no mismatch. No call was declined
+for its FPCR (FZ alone in every call), the profiler or a callback mask; no call took a new stream block. The clamps were
+never taken (the maxima are large); the n path runs on every motion with the modifier. `sil` is validated: native by
+default (`HL_MATH=1`), with u3 inside it native too.
 
 ## 10. The contact solver's `solveJacobians` `0x8177b2a0` (stream 7, third session: partial)
 
@@ -1030,3 +1037,1254 @@ unit: 6 to 8 days with its check (a plan-then-apply form like U3's: the native s
 record and the list entries it appends; the OS layer writes or compares them; declined whenever the modifier list matches).
 The wrapper `0x8177b020` could be taken whole instead (153 instructions, one allocator call), which avoids reproducing its
 size rule twice.
+
+## 14. Havok Cloth (stream PHYS1)
+
+**The scenes, corrected (stream PHYS2, 1 Dec).** A scene name is only an input script: run without a save it starts
+from the slot's own save, the Kokiri Forest entrance. Every check and measure of sections 9.7, 14 and 15 before this
+note that names castle-move, hyrule-walk or kokiri-idle without a save ran there (the game log's "map:" line says
+KokiriForest_Child), the scripted moves walking Link into a wall: those runs are "Kokiri three times plus the Market",
+valid as checks but less varied than their tables said, and their rows are labelled "(Kokiri entrance)". From here on
+the four scenes are `castle-move:kakariko-village`, `kokiri-idle:kokiri-village`, `hyrule-walk:hyrule-field` and
+`market-spin:market-mid`, each run's "map:" line confirmed (Kakariko, KokiriForest, HyruleField, Market); the units
+native before the correction were checked again on them (14.9).
+
+The pilot's sample of the Market (build rf1f, 20 s, all threads) puts cloth at 65 % of the physics time, so the cloth
+leaves come before the contact solver: `0x81c7f880` 8.9 % of physics, `0x81c86720` 7.5 %, `0x81b5a3c0` 7.3 %,
+`0x81b38800` 6.3 %, `0x81b8c000` 4.4 %, `0x81c7d2e0` 4.2 %, `0x81c7bd00` 2.7 %. Their arithmetic is plain binary32 with
+Arm's reciprocal square-root estimate and step (`Guard::rsqrte`, `Guard::rsqrts` in `hl/math/Exact.h`): FRSQRTE of a
+positive normal is read from the significand's top bits (a 1,024-entry table built at first use by the architecture's
+search for the largest b with a b^2 < 2^28, and the exponent halved toward minus infinity), as the runtime's
+`recomp_fp_estimate`; FRSQRTS is the fused 3 - a b halved, through the Guard's fused rule (exact but on a binary32
+midpoint of an inexact binary64 sum).
+
+### 14.1 Bend constraints `0x81c7f880` (unit `bend`)
+
+A leaf of 167 instructions, called directly (`0x81c7ecc0`): one pass over a cloth's bend constraints, each moving four
+particles in place, in order (the next constraint reads them moved). w0 = the count, x1 = the particles (float4), x2 =
+16 bytes a particle (the float at +4 its weight), x3 = the constraints (32 bytes: six floats r0 .. r5, then the 16-bit
+indices a, b, c, d), x4 = a threshold pair, x5 = the stiffness k; G +0x60 and +0x50 two pairs C and g50.
+
+Per constraint, from the four particles (each operation separately rounded; vectors lane by lane):
+`e1 = a - c`, `e2 = d - c`, `e3 = b - c`; two triangle normals as lane-rotated cross products, `n_l = e2_l e1_r(l) - e1_l
+e2_r(l)` and `m_l = e3_l e2_r(l) - e2_l e3_r(l)` with r = (1, 2, 0); their square lengths `(n1² + n2²) + n0²` and `m0² + (m1²
++ m2²)` and inverse lengths (`r · step(L, r²)` with r = FRSQRTE(L), 0 when L is not above the largest subnormal); the
+normals scaled and summed lane-rotated (`s_l = n_r(l) i1 + m_r(l) i2`), made unit by the same inverse length; the shared
+edge's square length `e2z² + (e2x² + e2y²)`; per pair lane j: `q2_j = (len1 len2) (C_j / Le)` (0 when Le's exponent field
+is 0), `t = q2_j r5`, the gain `sel_j = t² > thr_j ? g50_j : r4 k`; the bend vector `D = ((nh q2) r5) + (((a r0 + b r1) +
+c r2) + d r3)` (q2 and the gains by pair lanes (0, 1, 0, 1)); then `a += ((r0 sel) w_a) D`, `b += D ((sel r1) w_b)`, `c
++= D ((sel r2) w_c)`, `d = D ((sel r3) w_d) + d`, each particle read again before its move (indices may repeat).
+
+Native: `hl::math::bend_apply` (`hl/math/Cloth.h`), in place, with an undo log: when a value falls outside the Guard's
+rules every particle written is put back and the pass is made again with the translation's exact operations
+(`hl/math/Ops.h`, as `sil`'s stages; FRSQRTE and FRSQRTS through the runtime's `recomp_fp_estimate` and
+`recomp_fpe_rsqrts32`). The game's cloths hold a quiet NaN (0x7fc00000) in some particles' fourth lane: the first check
+build, Guard only, declined 10 to 20 % of the passes for it (`input-nan-inf`). Taking those passes on the exact path
+(build `ph1e`) made bend native eight times dearer than its translation (section 15); since `ph1g` the fast path carries
+NaN operands as Arm does (`FastNaN` in `hl/math/Ops.h`: an operation with a NaN operand gives the first signalling NaN
+quieted, else the first quiet NaN, decided in code rather than left to x86's operand order), and the exact path is left
+for the Guard's other refusals. Check (`HL_MATH_CHECK=1`, unit `bend`): the native pass runs,
+its results for the touched particles are kept, the particles put back, the translation runs for real, and each touched
+particle's 16 bytes are compared.
+
+
+### 14.2 Link constraints `0x81c86720` (unit `link`)
+
+401 instructions, reached through the constraint set's virtual "apply" only (answered: `HL_ANSWER`). s0 = the stiffness k
+(nothing is done unless k is above zero, NaN included in "above"); x0 = the constraint set (+0x28 the constraints, 12
+bytes each: the particles' 16-bit indices a, b, the rest length at +4, a weight at +8; +0x30 their count); x1 = the
+simulation data (+0x20 the particles, +0x18 -> +0x40 the particles' data, the weight at +4 as for bend). Around the loop
+the function takes the thread's Havok context (`tpidr +0x20`, made by `0x816e1700` on first use), times itself with its
+phive timer (context +0x3e0: `0x800430a0` at entry, `0x800431c8` by a tail call at exit) and, with Havok's profiler on,
+writes monitor records.
+
+Per constraint, in order: `d = b - a` (four lanes), `L = (dx² + dy²) + dz²`, `i = r · step(L, r²)` with r = FRSQRTE(L) (0
+when L is not above the largest subnormal), `len = L i`, `t = ((len - rest) w) k`, `n = (d i) t`, then `a += n w_a` and
+`b = b - n w_b` (b read again after a's move).
+
+Native: `hl::math::link_apply`, in place with the undo log and the exact fallback as bend; the OS layer (`run_link`)
+runs the loop first and then the timer's two calls with the guest's arguments and return addresses (so the phive timer
+measures an empty interval: it is profiling data, nothing the game's state depends on); declined before anything: no
+Havok context on the thread yet, the profiler on, an FPCR with a bit other than FZ. Check: as bend (the touched
+particles compared after the translation ran whole).
+
+Results (main PC, build `ph1d`, `HL_MATH_CHECK=1 HL_MATH_UNITS=bend,link`, full 100 s runs, the last report of each run):
+
+| scene | bend calls compared | link calls (compared) | mismatches |
+|---|---:|---:|---:|
+| castle-move (Kokiri entrance) | 58,397 | 128,923 (128,921) | 0 |
+| kokiri-idle (Kokiri entrance) | 90,470 | 202,305 (202,303) | 0 |
+| hyrule-walk (Kokiri entrance) | 125,057 | 268,795 (268,794) | 0 |
+| Market (market-spin, save market-mid) | 157,322 | 346,031 (346,029) | 0 |
+
+(The link calls not compared are those whose stiffness is not above zero: the function returns at once and the
+translation is left to do so.) No call was declined, for its FPCR (FZ alone in every call) or anything else. An earlier
+build (`ph1c`, the Guard alone) compared 87,598 / 89,228 / 109,478 / 158,132 bend calls in the four scenes with no
+mismatch. Two castle-move runs of the `ph1d` check never reached play (one held at the title, one stopped by the
+harness's watchdog with an empty log); the castle-move runs before and after them, checked and native, played normally;
+it is noted here, not explained. Both units are validated: native by default.
+
+Validation with every validated unit native (main PC, build `ph1d`, `HL_MATH_UNITS=u2,affine,u1,sphere,u3,sil,support,
+relxf,bend,link`, tag `ph-v2`): the three scenes ran to the end (101 s), no crash, game speed ratio 60.1 / 60.0 / 59.8 in
+their last seconds; in castle-move sil answered 12,426 calls natively (the x7 ones left), bend 92,895 and link 204,111
+(all); the last shots look right (Link's cloth, the forest, the HUD; nothing black, missing or torn). The same with
+`sil` alone among the new units (tag `ph-v1`, defaults of `ph1d`) in the three scenes and the Market: no crash, the
+Market's last shot right.
+
+### 14.3 Particle boxes `0x81b38800` (unit `clothbox`)
+
+385 instructions, called directly. x0 = the cloth object: +0x18 the simulation data (+0x40 the particles' data, the
+weight at +4; +0xe8 a 32-bit word a particle; +0x194 a default radius record), +0x20 the particles, +0x28 their count,
++0x30 their previous positions, +0x2d8 a radius record (zero: the default), the radius at the record's +0x14; the global
+object's +0x250 is the starting bound. Around its loop the same Havok context, phive timer and monitor records as link.
+
+Three boxes, each started at (bound, -bound) by lanes: A over every particle's position p; for a particle whose word is
+not zero or whose weight is not zero, with q its previous position, the points `h = q + (p - q) 0.5` and `t = q + (p - q)
+1.5` go into box B (`min(min(B, h), t)`, the same for the maximum) and, when the word's sign bit is set, into box C too; A
+takes p after them. Then B and C are grown by the radius (maximum + r, minimum - r) and the six vectors are stored at +0x60
+(A min), +0x70, +0x80 (B min), +0x90, +0xb0 (C min), +0xc0. FMIN / FMAX are Arm's (a quiet NaN lane stays NaN).
+
+Native: `hl::math::cloth_box` with `FastNaN`, then the exact operations; nothing is written before the boxes are known, so
+the OS layer (`run_clothbox`) calls the timer's entry, stores the boxes, calls the timer's exit, in the guest's order.
+Check: the boxes computed natively, the translation run for real, the 96 bytes compared.
+
+Results (main PC, build `ph1g`, `HL_MATH_CHECK=1 HL_MATH_UNITS=bend,link,clothbox`, full runs, the last report):
+
+| scene | clothbox compared | bend compared | link calls (compared) | mismatches |
+|---|---:|---:|---:|---:|
+| castle-move (Kokiri entrance) | 121,250 | 72,329 | 159,621 (159,618) | 0 |
+| kokiri-idle (Kokiri entrance) | 139,963 | 83,910 | 187,530 (187,527) | 0 |
+| hyrule-walk (Kokiri entrance) | 217,850 | 130,609 | 280,609 (280,607) | 0 |
+| Market | 350,144 | 187,188 | 411,182 (411,181) | 0 |
+
+(bend and link checked again with the NaN-carrying fast path: no mismatch, no decline.) Validation with clothbox native beside every validated unit (build `ph1g`, tag `ph-v4`): the
+three scenes ran to the end, no crash, game speed ratio 60.2 / 60.0 / 59.9 in their last seconds, every clothbox call
+answered natively (189,472 / 136,207 / 216,231); the last shots look right. Native by default.
+
+### 14.4 Collide and solve `0x81b5a3c0`: its structure (mode 0 native since PHYS3: 16.4)
+
+4,803 instructions, one function: Havok Cloth's collision of a cloth's particles with its collidables
+("_iterateCollidables" and its callers' strings), called directly and only by `0x81b57a80`. Arguments: w0 an index (the collidable set: a
+176-byte record of the simulation's array at x2 +0x200), w1 / w3 / w4 flags (bit 0 of each chooses paths), x2 the cloth
+simulation object, w5 a mode (compared with 2: the second family of loops), s0 a factor. What it is made of:
+
+- **set-up** (0x81b5a3c0 .. 0x81b5adc0): `0x81b507e0` (a frame record from the set's +0x98), `0x81b37f00` (a key, looked
+  up in the simulation's list at +0x1b8 / +0x1c0, then `0x816d8540`: a map's byte), the thread's Havok context (made by
+  `0x816e1700` on first use), scratch arrays of two entries a particle (the count at the simulation's +0x48) from the
+  context's stack allocator (`0x80ab8e00`, a heap's virtual allocation when it is full; freed by `0x816ae208` /
+  `0x816ae060` at the end), and 21 indirect calls (BLR) in the image's instructions (the lifted text holds 25 indirect call sites; allocators and the collidables' own queries);
+- **two families of per-shape loops**, about sixteen loops of 150 to 250 instructions each (0x81b5ade0 .. 0x81b5c944 and
+  0x81b5cfec .. 0x81b5ed04: one template written out per collidable kind, by the mode and the flags): for each particle of
+  an index list, for each collidable entry of its cell, for each segment or triangle of the entry, a push: edge vectors,
+  cross products, square lengths, an inverse length by **FRSQRTE then two FRSQRTS steps** (108 estimate and step
+  instructions in the function), a projection clamped by compares and selects, and the particle moved in place;
+- **two calls of `0x81b8c000`** (17,427 instructions: the next unit) and two of `0x81b50724`, between the families.
+
+What can be native end to end: the per-shape loops are leaves of plain binary32 arithmetic on the particles and the
+collidables' arrays, the same operations the block kernels of `hl/math/Vec.h` cover (four-lane SSE, Arm's estimate and
+step, FMIN / FMAX and compare-selects, NaN lanes carried). But they are not functions: a gate exists only at a function's
+entry, so the loops can be native only inside a native driver of the whole of `0x81b5a3c0` that calls the rest as the
+guest calls it (set-up, allocations, virtual calls, `0x81b8c000`, `0x81b50724`, frees), from a frame laid out as the
+guest's, as `sil` does. A loop cannot be left to the translation inside a native call
+(there is no entry into the middle of a lifted function), so the order of work is: (1) count, in the game, the calls by
+mode and flags and the loops each takes, to pick the family that carries most of the time; (2) the native driver with
+that family only, declining before anything is written every call whose mode or flags select another family; (3) the
+check by replay as `sil` (the particles, the scratch arrays and everything the callees write, compared); (4) the other
+families one at a time.
+
+Step (1), measured (build `ph1j`, `HL_MATH_PROBE_CLOTH=1`: gates on `0x81b5a3c0` and `0x81b8c000` that only count): only
+two combinations of mode and flags occur, every flag clear, mode 0 for 81 to 86 % of the calls and mode 1 for the rest
+(Market 553,352 / 87,990; hyrule-walk 296,233 / 58,884; castle-move 280,224 / 65,079); the w5 == 2 family is never
+taken. Calls a second: 21,400 in the Market (about 356 a 60 Hz step), 11,800 in hyrule-walk, 6,900 in castle-move;
+`0x81b8c000` 13,000 / 8,300 / 4,700. The particle count the candidate scan runs up to: 41.6 a call in the Market (at
+most 216), 36.5 and 33.8 in the two others. So the first native driver needs the mode 0 and mode 1 paths with every flag
+clear, and is called a few hundred times a step on short particle lists: the per-call overhead of a driver (the guest
+calls, the frame) matters as much as the loops. `0x81b8c000`, `0x81c7d2e0`, `0x81c7bd00` follow; the contact solver (section 10) after them.
+
+Step (a), the loops each call runs (stream PHYS2, build `ph2f`, `HL_MATH_PROBE_CLOTH=1`, the four corrected scenes, full
+runs). A new lift hook kind (`HL_PROBE_HOOK` in `nx2/hl_gates.py`: a call after the head of each listed loop label,
+hash-checked as every lift hook) puts `hl_math_probe_hit` after the 40 loop heads of the function (the outermost
+back-edge target of each run of loops in the image's instructions); the probe counts, per mode, the calls that entered
+each head and its iterations. Every flag was clear in every call. The last report of each run:
+
+| scene | calls (mode 0 / 1) | `0x81b8c000` calls | mode 0: heads entered | mode 1: heads entered (calls / iterations) |
+|---|---:|---:|---|---|
+| Kakariko | 530,525 / 151,404 | 412,366 | `a508` (all), `caa8`, `cc54` (412,367 each, once a call) | `a508`, `ac38` (all, once); `ace4` 6,316,839 it.; `b5c0` 151,404 / 6,316,812; `c380` 83,759 / 1,005,108; `c99c` 151,403 |
+| Kokiri village | 523,449 / 162,561 | 425,487 | the same three (`caa8`, `cc54`: 425,490) | `ace4` 6,254,728; `b5c0` 162,561 / 6,254,728; `c380` 100,633 / 1,207,596 |
+| Hyrule Field | 610,591 / 163,302 | 475,048 | the same (475,048) | `ace4` 6,257,392; `b5c0` 163,302 / 6,257,392; `c380` 100,438 / 1,205,256 |
+| Market | 1,438,165 / 231,721 | 1,025,446 | the same (1,025,453) | `ace4` 8,382,656; `b5c0` 231,721 / 8,382,656; `c380` 88,231 / 1,058,772 |
+
+(Heads by their address's low 16 bits, 0x81b5....) What it says:
+- **Mode 0 (75 to 86 % of the calls) runs none of the per-shape families.** It runs the set-up, the candidate scan
+  (`0x81b5a508`, entered once a call: its inner loops have their own heads inside the run) and, in about 70 % of its
+  calls, the two short loops at `0x81b5caa8` and `0x81b5cc54` once each, around its call of `0x81b8c000` (every call of
+  `0x81b8c000` in the game is from a mode 0 call: their counts match). A mode 0 driver is therefore the set-up, the scan,
+  the allocations and frees, and `0x81b8c000` called as the guest calls it: no collision arithmetic at all.
+- **Mode 1 runs one family of the first half and one of the second**: `0x81b5b5c0` (the fourth of the first twelve;
+  one iteration a particle: 37 to 42 a call) in every mode 1 call, after `0x81b5ac38` / `0x81b5ace4` (one iteration a
+  particle as well: a per-particle set-up), and `0x81b5c380` (the tenth; 12 iterations a call when entered) in 50 to
+  62 % of them, then `0x81b5c99c` once. The other 22 family loops and the w5 == 2 family never ran.
+So step (b) is: the driver with mode 0 whole (it has no family) and mode 1 with the families `b5c0` and `c380`, every
+other path declined before the first write; the arithmetic to make native is in those two loops and `ace4`.
+
+### 14.5 Bend link constraints `0x81c7d2e0` (unit `bendlink`, stream PHYS2)
+
+About 220 instructions of loop and set-up (the rest is Havok's monitor records, taken only with its profiler on), reached
+through the constraint set's virtual "apply" only (no direct call in the lifted code: `HL_ANSWER`). The phive timer's
+name is "Bend Link Constraints". The same frame of work as link (14.2): s0 the stiffness k (nothing done unless above
+zero, NaN counted as above), x0 the constraint set (+0x28 the constraints, +0x30 their count), x1 the simulation data
+(+0x20 the particles, +0x18 -> +0x40 the particles' data, the weight at +4), the thread's Havok context and its phive
+timer around the loop (entry from the function's frame, 0x60 below the caller's stack pointer, the exit by a tail call).
+
+A constraint is 20 bytes: the particles' 16-bit indices a, b, the shortest length lo at +4 and the longest hi at +8, their
+weights wlo at +12 and whi at +16. Per constraint, in order: `d = b - a` (four lanes), `L = (dx² + dy²) + dz²`, `i` the
+inverse length as link's (FRSQRTE and one FRSQRTS step, 0 when L is not above the largest subnormal), `len = L i`; by
+pair lane j (the globals' pair g50 at +0x50): `under_j = FMAX(g50_j, lo - len)`, `over_j = FMAX(g50_j, len - hi)`, `t_j =
+((over_j whi) - (under_j wlo)) k`; `n = (d i) t` (t by pair lanes 0, 1, 0, 1); `a += n w_a`, then `b = b - n w_b` (b read
+again after a's move).
+
+Native: `hl::math::bendlink_apply` (`hl/math/Cloth.h`): link's blocks, undo log and exact fallback; the OS layer shares
+link's driver (`run_linkset` in `engine/host/hl_math.c`: a table of what differs, the constraint's size, the timer's name,
+the frame and the return address), with its declines (no Havok context yet, the profiler on, an FPCR with a bit but FZ)
+and its check (the touched particles compared after the translation ran whole).
+
+Results (main PC, build `ph2a`, `HL_MATH_CHECK=1 HL_MATH_UNITS=bendlink`, full runs, the last report of each run). From
+this stream on the Kokiri scene runs with the village-centre save (`kokiri-idle:kokiri-village`): without it the scene
+starts at the forest entrance and ends facing a wall, with few cloths on screen; the first Kokiri run below is that
+older form, kept for the record, and the unit counts with the save:
+
+| scene | bendlink calls (compared) | mismatches |
+|---|---:|---:|
+| castle-move (Kokiri entrance) | 152,100 (152,099) | 0 |
+| kokiri-idle (forest entrance, not counted) | 129,828 (129,827) | 0 |
+| kokiri-idle, save kokiri-village | 86,686 (86,685) | 0 |
+| hyrule-walk (Kokiri entrance) | 214,835 (214,834) | 0 |
+| Market (market-spin, save market-mid) | 353,835 (353,833) | 0 |
+
+(The calls not compared are those whose stiffness is not above zero, left to the translation as link's.) No call was
+declined. Cost (`HL_MATH_TIME=1`, the Market, one run a side, build `ph2a`): native 10,499 ticks a call (330,001 calls),
+translated 18,216 (335,616 calls): **0.58**. Validation with bendlink native beside every validated unit (tag `p2an`, and
+`p2av` for Kokiri with the save): the scenes ran to the end, no crash, game speed ratio 60.2 / 60.0 / 59.7 (castle-move and
+hyrule-walk at the Kokiri entrance, the Market), 59.6 in Kokiri. Native by default.
+
+### 14.6 Local range constraints `0x81c7bd00` (unit `range`, stream PHYS2)
+
+253 instructions, a leaf (no call, no timer), called directly by `0x81c67fa0` (`HL_GATE`). The map's "eight loops" are
+four (each loop has two heads in the lifted text): one per kind of constraint. x0 the constraint set (+0x6c its
+stiffness; +0x28 the 16-byte constraints and +0x30 their count; +0x38 the 20-byte weighted ones and +0x40 their count:
+the second array is walked only when the first count is 0), x1 the particles, x3 the anchors' object (+0x18 the
+anchors, +0x24 a byte, the bytes an anchor takes; +0x90 .. +0xcf a transform's four columns M0 .. M3), x4 a pointer to
+the caller's factor f, x5 a scale object or 0. The radius is scaled when x5 is not 0 and its three floats at +0x18,
++0x1c, +0x20 are not all 1.0 (by the first, s, taken as +0 when below zero).
+
+`k = stiffness f`. Per constraint, in order (16 bytes: the particle's index i, the anchor's index j, the radius r at +4;
+the weighted kind adds a weight at +16): the anchor A at `anchors + stride j`, `w = ((M3 + M0 A.x) + M1 A.y) + M2 A.z`
+(four lanes), `d = bias + (p_i - w)` (bias: the globals' float4 at +0x270), `L = (dx² + dy²) + dz²`, `i` the inverse
+length (FRSQRTE and one step, 0 when L is not above the largest subnormal), `len = L i`; `r' = s' r` when scaled;
+`K = k` or, weighted, `k · weight`; by pair lane `t_j = FMIN((r' - len) K, g50_j)` (a pull, never a push); then `p_i =
+p_i + (d i) t` (pair lanes 0, 1, 0, 1). The particle's fourth lane is carried (a NaN stays a NaN).
+
+Native: `hl::math::range_apply` (`hl/math/Cloth.h`), the cloth's blocks, undo log and exact fallback; `run_range` in
+`engine/host/hl_math.c`: declined before anything for an FPCR with a bit but FZ or a negative count; the check is
+bend's (the touched particles compared after the translation ran whole).
+
+Results (main PC, build `ph2c`, `HL_MATH_CHECK=1 HL_MATH_UNITS=range`, full runs, the last report; Kokiri with the
+village-centre save):
+
+| scene | range calls (compared) | mismatches |
+|---|---:|---:|
+| castle-move (Kokiri entrance) | 171,280 (171,279) | 0 |
+| kokiri-idle, save kokiri-village | 156,421 (156,420) | 0 |
+| hyrule-walk (Kokiri entrance) | 229,717 (229,716) | 0 |
+| Market (market-spin, save market-mid) | 241,867 (241,864) | 0 |
+
+(The calls not compared have no constraint in either array: the translation returns at once.) No call was declined.
+Cost (`HL_MATH_TIME=1`, the Market, one run a side): native 8,112 ticks a call (257,536 calls), translated 19,678
+(283,197 calls): **0.41**. Validation with range native beside every validated unit and bendlink (tag `p2cn`,
+castle-move and hyrule-walk at the Kokiri entrance, Kokiri and the Market with their saves): no crash, game speed ratio 60.1 / 60.1 / 60.2 / 60.0. Native by default.
+
+A note on the gate: the lifted text of `f_81c7bd00` in this build's lift hashes `f1d6033f419bd56d`, not what the frozen
+copy `gamemap/gen-snapshot` gives (`5f3942528236acda`); the first build (`ph2b`) was left ungated by
+`hl_gates.py` and the gate went in with the hash of the build's own lift (`ph2c`).
+
+### 14.7 Stretch link constraints `0x81c88940` (unit `stretch`, stream PHYS2)
+
+Link's frame of work again (14.2: the same arguments, stiffness test, Havok context, phive timer named "Stretch Link
+Constraints", entry from the function's frame 0x60 below the caller's stack pointer with x29 0x40 below it, the exit by a
+tail call), reached through a pointer only (`HL_ANSWER`). It does not read the particles' data (x1 +0x18).
+
+A constraint is 12 bytes: the particles' 16-bit indices a, b, the rest length at +4, a weight w at +8. Per constraint, in
+order: `d = b - a`, `L = (dx² + dy²) + dz²`, `i` the inverse length as link's, `len = L i`, `t = (w FMIN(rest - len, +0))
+k`, then `b = b + (d i) t` (b as read at the constraint's start). Only b moves, toward a, and only while the link is
+longer than its rest length (a constraint that never pushes).
+
+Native: `hl::math::stretch_apply`, link's blocks, undo log and exact fallback; the OS layer is link's driver
+(`run_linkset`, its table entry `stretch_kind`) with its declines and its check.
+
+Results (main PC, build `ph2d`, `HL_MATH_CHECK=1 HL_MATH_UNITS=stretch`, the four corrected scenes, full runs, the last
+report, each run's map confirmed):
+
+| scene | stretch calls (compared) | mismatches |
+|---|---:|---:|
+| castle-move, save kakariko-village (KakarikoVillage) | 173,619 (173,618) | 0 |
+| kokiri-idle, save kokiri-village (KokiriForest) | 150,819 (150,818) | 0 |
+| hyrule-walk, save hyrule-field (HyruleField) | 160,321 (160,320) | 0 |
+| Market (market-spin, save market-mid) | 338,208 (338,207) | 0 |
+
+No call was declined. Cost (`HL_MATH_TIME=1`, the Market, one run a side): native 5,565 ticks a call, translated 9,104:
+**0.61**. Validation with stretch native beside every validated unit, bendlink and range (tag `p2dn`, the four scenes):
+no crash, game speed ratio 60.2 / 60.2 / 60.2 / 59.6. Native by default.
+
+### 14.8 Mesh bone deform `0x81ce6500` (unit `bonedeform`, stream PHYS2)
+
+About 230 instructions of loop and set-up (the rest Havok's monitor records), reached through a pointer only
+(`HL_ANSWER`); the phive timer's name is "Mesh Bone Deform" (entry from the function's frame, 0x50 below the caller's
+stack pointer with x29 0x40 below it; the exit by a tail call). Unlike the link family it tests Havok's profiler switch
+first and has no stiffness. x0 the deformer (+0x50 its 32-bit entries, +0x58 their count, +0x60 a 64-byte record an
+entry), x1 the mesh (+0x18 the particles, +0x30 the triangles' index bytes, +0x38 a word), x2 the output (+0x18 the
+frames). When the mesh's word is 0 the function returns right after the timer's entry, without its exit (kept as is).
+
+Per entry e, in order: the triangle's three 16-bit particle indices at the index bytes + (e >> 16), particles p0, p1, p2;
+`c = ((p0 + p1) + p2) third` (the globals' float4 at +0x160), `a = p0 - c`, `b = p1 - c`, `n = a × b`, each cross product
+as the guest takes it (`raw_l = x_l y_(l+1) - y_l x_(l+1)` by lane, lanes rotated so that lane l holds raw_(l+1), the
+fourth lane 0); with a, b, n given a fourth lane 0 and c the globals' float at +0x60 ("one"): for a record column R,
+`R(a, b, n, c) = c R.w + ((a R.x + b R.y) + n R.z)`; `U` from the record's column 0, `V` from column 2, `X = V × U`, `Y =
+X × V` (its first products taken `V_(l+1) X_l`), the inverse lengths of V (`(x² + y²) + z²`), X and Y (`z² + (x² + y²)`) by
+FRSQRTE and one step (0 when not above the largest subnormal); the frame stored at the output + (e & 0xffff): `Y iY`,
+`X iX`, `V iV` each with fourth lane +0, then column 3 applied, fourth lane "one".
+
+Native: `hl::math::bone_deform` (`hl/math/Cloth.h`): four-lane blocks (lanes 0 to 2 tested; the fourth lanes are
+constants), frames written in order with an undo log, the exact pass when a block gives up; `run_bone` in
+`engine/host/hl_math.c` calls the timer as the guest does; declined before anything: the profiler on, no Havok context
+on the thread yet, an FPCR with a bit but FZ. The check computes the frames natively, puts the outputs back, runs the
+translation for real and compares each frame's 64 bytes.
+
+**Not reached in the four scenes.** Build `ph2e`, `HL_MATH_CHECK=1 HL_MATH_UNITS=bonedeform` (tag `p2ec`) and the cost
+run with it native (`HL_MATH_TIME=1`, tag `p2en`), Kakariko, Kokiri village, Hyrule Field and the Market (maps
+confirmed): **no call at all** (the unit's counters never appeared; every other unit's did). The image holds no literal
+pointer to 0x81ce6500 (bend link's and stretch's sit in a table at 0x848f8538 and 0x848f8858), and an all-thread sample
+of the Market on build rf1f shows no sample in it either; the 1.1 % quoted for it in the brief is not borne out by these
+runs. So the unit is written and unit-tested (`math_test` `cloth_bone`: the frames against the same arithmetic written
+out plainly, and a decline that puts the frames back) but **not checked in the game and off by default** (`validated =
+0`; `HL_MATH_UNITS=bonedeform` switches it on). The next step for it is a scene that reaches it (a mesh-deformed cloth:
+to find), then the check.
+
+### 14.9 The native units checked again on the corrected scenes (stream PHYS2)
+
+One check run of every native unit of this document's sections 9, 14 at once (build `ph2d`, `HL_MATH_CHECK=1
+HL_MATH_UNITS=sil,bend,link,clothbox,bendlink,range,stretch`, tag `p2r`), on the four corrected scenes, full runs, each
+run's map confirmed; calls (compared), the last report of each run:
+
+| unit | Kakariko (castle-move) | Kokiri village (kokiri-idle) | Hyrule Field (hyrule-walk) | Market (market-spin) | mismatches |
+|---|---:|---:|---:|---:|---:|
+| sil | 4,504 (4,376) | 9,706 (9,554) | 13,365 (13,222) | 9,707 (8,331) | 0 |
+| bend | 29,822 (29,822) | 58,824 (58,824) | 91,740 (91,740) | 129,859 (129,859) | 0 |
+| link | 80,840 (80,840) | 132,360 (132,359) | 190,545 (190,545) | 282,612 (282,612) | 0 |
+| clothbox | 63,344 (63,344) | 97,401 (97,401) | 144,605 (144,605) | 240,983 (240,983) | 0 |
+| bendlink | 53,716 (53,716) | 87,470 (87,470) | 131,262 (131,262) | 238,712 (238,712) | 0 |
+| range | 63,161 (63,160) | 97,022 (97,020) | 144,437 (144,436) | 234,283 (234,282) | 0 |
+| stretch | 63,160 (63,160) | 97,016 (97,016) | 144,436 (144,436) | 240,592 (240,591) | 0 |
+
+(sil's calls not compared are the stream-range calls, x7 not zero, left to the translation as in 9.6; the cloth units'
+are calls with nothing to do.) No mismatch, no decline, no crash. u3 runs inside sil (native in both of sil's runs) and
+was not listed separately.
+
+## 15. What the native units save (measure, stream PHYS1)
+
+Two measures of the Market (save market-mid, scene market-spin, main PC), each one run a side; no fps table.
+
+**All-thread samples** (`samp.sh`: 20 s in play, every thread; read with `physroots.py` and a per-unit count of the
+samples whose stack holds the unit's guest function or its native code). The two sides' captures differ in length (the
+main thread's samples: 1,400 against 514), so compare shares, not counts:
+
+| build, units | physics, share of the game threads' running samples | under `0x8182dc20` (sil) | under `0x81c7f880` (bend) | under `0x81c86720` (link; native: `run_link`) |
+|---|---:|---:|---:|---:|
+| `ph1e`, sil, bend, link translated (`HL_MATH_UNITS` without them; clothbox translated) | 17.6 % (1,353 of 7,698) | 19 (0.25 % of running) | 244 (3.2 %) | 120 (1.6 %) |
+| `ph1e`, the three native (bend's NaN passes on the exact path) | 25.7 % (4,663 of 18,110) | 70 (0.39 %) | 1,982 (10.9 %) | 880 (4.9 %) |
+| `ph1g`, the three and clothbox native (NaN carried on the fast path) | 14.1 % (2,733 of 19,377) | 74 (0.38 %) | 216 (1.1 %) | 136 (0.7 %) |
+
+The first native build made the cloth dearer, not cheaper: under bend, 1,276 of its 1,980 samples were in the runtime's
+soft-float multiply (`recomp_fpe_fma32`) and most of the rest in its other soft-float bodies: every pass of a cloth whose
+particles hold a NaN lane went to the exact path, a soft-float call per operation, where the translation's own
+fallback is per lane. Carrying NaN operands natively (`FastNaN`, 14.1) fixed it.
+
+**Each call timed** (`HL_MATH_TIME=1`, build `ph1g`: every unit's gate up, a call timed from the gate's entry to its
+return with the time stamp counter, native or translated; one run with the units native, one with them translated;
+ticks of the main PC's counter, the run's whole length):
+
+| unit | translated: ticks a call | native: ticks a call | native / translated |
+|---|---:|---:|---:|
+| bend `0x81c7f880` | 136,147 | 65,568 | 0.48 |
+| link `0x81c86720` | 27,558 | 19,230 | 0.70 |
+| clothbox `0x81b38800` | 24,431 | 7,710 | 0.32 |
+| sil `0x8182dc20`, the solver task's calls | about 351,000 (all calls 326,306, of them the stream-range calls 195,635) | 335,678 | 0.96 |
+| u3 `0x817d9d80` (inside sil, native in both runs) | | 3,256 | |
+
+**sil is not cheaper than its translation** (4 % at most, inside the noise of one run a side). Why: two thirds of a sil
+call is u3 alone, the same on both sides (native in both runs: about 70 bodies a call at 3,256 ticks: some
+230,000 ticks), and more goes to the guest callees (the deactivation check `0x81830268`, 850 lifted lines a motion; the
+cell lookup; the modifier). What is native in sil itself, the motions' arithmetic and the driver, is a part of the last third, and
+there the native code gains little: the Guard tests every scalar operation with its own compare and branch and computes
+the guest's four-lane vectors as three or four scalar operations, where the lifter's speculative blocks (`A64_BK`) run a
+whole run of four-lane SSE operations and test them once; the driver also copies each motion and its inputs into the
+step's structures twice. The cloth leaves gain because their loops are long and their translation goes per lane through
+the exact helpers on the NaN lanes. Before more units are written the same way: native code is a gain where the loop is
+long and the translation's blocks fail (NaN lanes, per-lane fallbacks) or calls stay native end to end; for short
+arithmetic the Guard's per-operation tests have to become block tests (four lanes at once, one test at the end of a
+run of operations, as `A64_BK`), and a unit like sil gains only once its callees (the deactivation check, the cell
+lookup) are native too.
+
+### 15.1 Block-tested kernels (`hl/math/Vec.h`)
+
+Following that conclusion, the cloth units and sil's common motion now run in four-lane blocks: `hl::math::Block` holds
+the lifter's own fast-path rules per operation (sums, products, quotients, square roots, FMIN / FMAX, compares, the
+estimate and the step: with FPCR.FZ clear only a non-finite result, or a product or quotient neither above the smallest
+normal nor an exact zero of a zero operand, gives up; with FZ set, also any subnormal operand and any sum neither above
+the smallest normal nor zero), gathers the failing lanes into one mask and is tested once, at the end of a pass (the
+cloths: every particle written is put back and the pass made again on the exact path) or of a motion (sil: nothing is
+written before the test). A lane mask leaves out the lanes a guest operation computes and nothing reads. NaN lanes are
+carried as Arm carries them when the kernel asks (the cloths). FRSQRTS is the hardware's fused 3 - a b, halved
+(exact while the half is a normal). The scalar paths stay as the fallback (sil's clamps, modifier and bit-5 motions, and
+any block that gives up).
+
+sil's common motion (A +24 clear, B bit 5 clear: 53 to 90 % of the motions in the four scenes) is read and written in
+place by `hl_math_motion_fast` (the motion and the velocity entries read where they lie, the stores made after the
+block's test); the driver no longer copies the motion for it (the copy stays for the other motions, which go through
+the two scalar stages).
+
+Check (main PC, build `ph1h`, `HL_MATH_CHECK=1 HL_MATH_UNITS=sil,bend,link,clothbox`, full runs, the last reports):
+
+| scene | sil calls compared (motions on the block path) | bend compared | link compared | clothbox compared | mismatches |
+|---|---:|---:|---:|---:|---:|
+| castle-move (Kokiri entrance) | 7,727 (50,087 of 66,609) | 52,028 | 114,868 | 87,377 | 0 |
+| kokiri-idle (Kokiri entrance) | 14,084 (57,025 of 106,953) | 85,052 | 190,013 | 141,868 | 0 |
+| hyrule-walk (Kokiri entrance) | 13,463 (148,765 of 205,351) | 128,106 | 275,283 | 213,743 | 0 |
+| Market | 12,266 (617,871 of 682,967) | 178,001 | 391,071 | 333,172 | 0 |
+
+Ticks a call (`HL_MATH_TIME=1`, build `ph1h`, the Market, one run a side), beside the scalar kernels' of `ph1g`:
+
+| unit | translated | native, scalar Guard (`ph1g`) | native, blocks (`ph1h`) | ratio then | ratio now |
+|---|---:|---:|---:|---:|---:|
+| bend | 147,273 | 65,568 | 48,403 | 0.48 | 0.33 |
+| link | 25,583 | 19,230 | 16,443 | 0.70 | 0.64 |
+| clothbox | 24,863 | 7,710 | 3,927 | 0.32 | 0.16 |
+| sil (solver-task calls) | about 356,000 | 335,678 | 294,199 | 0.96 | 0.83 |
+
+(sil's translated figure: all calls 336,770 a call, of them the stream-range calls, left to the translation in both runs,
+226,385.) sil's remaining cost is its callees (u3, native, 3,190 ticks a body; the deactivation check, the cell lookup and
+the modifier, translated).
+
+Validation of `ph1h` with its defaults (every validated unit native: u2, affine, u1, sphere, u3, sil, support, relxf,
+bend, link, clothbox; tag `ph-v5`): the three scenes ran to the end, no crash, game speed ratio 60.0 / 60.5 / 60.0 in their
+last seconds; the last shots look right.
+
+## 16. The physics leaves again, seven units native (stream PHYS3)
+
+### 16.1 The ranking
+
+All-thread sample of the Market (build `ph2f`, the branch's tip a33917070 with its defaults: u2, affine, u1, sphere, u3,
+sil, support, relxf, bend, link, clothbox, bendlink, range, stretch native; save market-mid, scene market-spin, map line
+Market_Child; 20 s in play, 4,526 rounds of every thread; read with `physroots.py`). Physics is 15.1 % of the game threads'
+running samples (3,011 of 19,917), none of it on the main thread: cloth (root `0x80166100`) 50.5 % of physics, the narrow
+phase 22.2 %, cloth (`0x8016b320`) 9.1 %, the world step 8.1 %, the solver task 5.4 %, point queries 2.5 %, the Jacobian
+build 2.1 %. The innermost guest function of each sample (its own code and the host code it calls: a native unit
+counts under its guest function), share of physics:
+
+| leaf | share | state |
+|---|---:|---|
+| `0x81b5a3c0` collide and solve (14.4) | 8.7 % | translated (this stream: 16.4) |
+| `0x81b8c000` (called by mode 0 calls of `0x81b5a3c0`) | 8.1 % | translated |
+| `0x81b56de0` (the cloth solve's per-cloth step: it calls the constraint sets) | 7.7 % | translated, not read |
+| `0x81c7f880` bend | 7.0 % | native (6.2 % in its kernel) |
+| `0x8003dac0` | 3.5 % | translated |
+| `0x8173b340` EPA, `0x81730760` GSK (narrow phase) | 2.5 %, 2.5 % | translated |
+| `0x81779980` contact set-up | 2.3 % | translated |
+| `0x81b47080`, `0x81c7bd00` range, `0x804f5030` | 1.8 % each | range native |
+| `0x817d9d80` u3, `0x81ce6500` (16.2), `0x81928de0` | 1.7 %, 1.6 %, 1.6 % | u3 native |
+| `0x80168320`, `0x80162aa0`, `0x81b38800` clothbox, `0x81db9a40`, `0x85751760`, `0x8176c980`, `0x81746440` u1 | 1.2 to 1.3 % each | clothbox, u1 native |
+
+The native kernels' own share (host leaves): bend 6.2 %, link 3.2 %, bendlink 2.4 %, the block estimate 2.2 %, range
+1.5 %, u1's box 1.3 %, clothbox 1.1 %, stretch 0.8 %. The order of the next units is unchanged by it: `0x81b5a3c0` and
+`0x81b8c000` lead, `0x81b56de0` is new in the list (not read yet).
+
+### 16.2 What runs alone under the Havok task runner `0x8004fe90`
+
+A job trace of the PC 3050 (another stream, 1 Dec) names `0x8004fe90` as the largest job that runs alone in the frame's
+serial stretch (0.82 ms a frame in the Market). It is the generic Havok task runner: in the sample every Havok task runs
+under it (narrow phase 32 %, a navigation-mesh task `0x820da77c` on its own thread 31 %, the solver task 10 %, ...). The
+rounds of the sample in which exactly one executor thread (`BaseProcExecutor*`) runs under it and no other executor runs
+(143 rounds, 3.2 %; the main thread waiting in 131 of them) say what the serial stretch holds:
+
+- the solver task `0x819b8e20`, 63 %: sil (`0x8182f860` -> `0x8182dc20`, 37 %; inside it u3 `0x817d9d80` 23 % of the
+  rounds, both native), the contact solver `0x8177b2a0` under the walker `0x819ba420` (20 %; 7,568 instructions, section
+  10), `0x8182d2c0` (6 %, 1,020 instructions);
+- the Jacobian build `0x819aeae8` (22 %: `0x819ae440` -> `0x8192f8a0` -> `0x81973300`, the last 3,341 lifted lines);
+- the narrow phase's tail 3.5 %, the rest scattered.
+
+(The navigation-mesh task runs alone on its own thread `NavMeshCAStepDepWorker` in another 320 rounds, beside idle
+executors: not the physics' serial stretch.) No function of a few hundred instructions runs alone there: the stretch is
+the solver task (whose motion integration is native already) and the Jacobian build, so 0x81b5a3c0 stays next.
+
+### 16.3 A note on `0x81ce6500`
+
+The sample holds 54 samples in `f_81ce6500`, every one called indirectly from `0x8016b620`, at offsets spread over the
+lifted function: the function is reached in the Market, although the unit `bonedeform`'s answer counted no call in
+PHYS2's runs (14.8). Either the indirect call does not pass through the answer, or the symbol covers a folded twin of
+the function; to settle before that unit is checked.
+
+### 16.4 Collide and solve `0x81b5a3c0`, its mode 0 calls (unit `collide`, stream PHYS3)
+
+Mode 0 with every flag clear (14.4: 75 to 86 % of the calls) was read whole from the image's instructions. It runs no
+arithmetic but compares. x0 the set's index i, x2 the cloth simulation S (+0x18 its data D, +0x20 the particles, 16 bytes
+each; D +0x48 the particle count, +0xe8 a 32-bit word a particle, +0x40 the particles' data, 16 bytes each, +0xe0 a float),
+s0 a factor. In order:
+
+1. the set's 176-byte record R = (S +0x200) + 176 i; its candidate box by `0x81b507e0` (33 instructions: two corners of
+   the record at R +0x20 under the transform at (R +0x98), FMIN / FMAX, grown by a radius; the box lands on the frame);
+2. the set's key by `0x81b37f00(S, i)`; when the key is found in the list at S +0x1b8 (count S +0x1c0) at a position
+   below 2^31, a byte from the map at S +0x1a8 (`0x816d8540`, a default of 0 passed); else the byte is 0;
+3. the thread's Havok context (TPIDR +0x20) and its stack allocator (context +0x3d0 -> +0x10; when its +8 is not zero,
+   the heap's function table at `*0x84ca78c0` instead); an index list of 2 bytes a particle from it (the fast path: the
+   allocator's top +0x38 moved by the size rounded up to 64 while it stays within +0x40 and the size within +0x28;
+   `0x80ab8e00` otherwise);
+4. the scan: particle k (0 .. count - 1) is a candidate when lanes 0, 1, 2 of the particle are inside the box (Arm's
+   FCMGE both ways on all four lanes: a NaN lane fails and raises IOC, a subnormal lane under FZ is compared as a signed
+   zero and raises IDC; the game's particles hold a quiet NaN in their fourth lane, so most scans raise IOC) and its word
+   holds the set's bit `1 << min(i, 30)`;
+5. with no candidate the list is freed and the call ends; else two float arrays of 4 bytes a candidate (the same
+   allocator), filled with the floats at +8 and +12 of each candidate's data, and `0x81b8c000(R, &list, &first array,
+   &second array, S, byte, factor)`: each array passed as Havok's array record (pointer, count, capacity with bit 31 "not
+   owned");
+6. the frees, last array first: the allocator's top put back when the array is its top (`0x816ae060` when that empties
+   the allocator's current block), `0x816ae208` otherwise; then, for an array whose capacity word lost bit 31 (grown by
+   the callee), its virtual free (`0x84cf1458` for the float arrays, `*0x84cb8168` for the list).
+
+Native: `run_collide` / `col_native` in `engine/host/hl_math.c`: the frame laid out as the guest's (0x370 bytes below the
+caller's stack pointer, x29 0x60 below it; every slot the guest writes on this path written in its order), the callees
+called as the guest calls them with its return addresses, the key search, the allocator's fast paths, the scan (four-lane
+SSE compares, the flags raised as the translation raises them), the copies and the frees native. Declined before anything
+(the translation runs): another caller than `0x81b57a80`, mode not 0 or a flag set (mode 1: the next step), an FPCR with
+a bit but FZ, no Havok context on the thread yet or no stack allocator, a particle count outside 0 .. 65535.
+
+Check (`HL_MATH_CHECK=1 HL_MATH_UNITS=collide`): the driver runs up to its call of `0x81b8c000` (only the allocator's fast
+paths: a call that would leave them is counted "not compared" and left to the translation), captures what it would pass
+(the registers, the factor, FPSR, the three records and the arrays they point to, the 0x300 bytes of its frame) instead of
+calling, puts the allocator's top and the registers back; the translation runs for real, the gate of `0x81b8c000` capturing
+the same at its call; both captures are compared (with no candidate: no call on either side, the frame and FPSR
+compared). The frees after the call are not replayed (the allocator's top is put back by both sides; the validation runs
+exercise them).
+
+Results (build `ph3b`, the four scenes, full runs, maps confirmed, the last report of each run; the calls not compared
+are the mode 1 calls, left to the translation):
+
+| scene | calls | mode 0 calls compared | mismatches | FPSR differs |
+|---|---:|---:|---:|---:|
+| Kakariko (castle-move, save kakariko-village) | 500,206 | 391,838 | 0 | 0 |
+| Kokiri village (kokiri-idle, save kokiri-village) | 203,017 | 154,569 | 0 | 0 |
+| Hyrule Field (hyrule-walk, save hyrule-field) | 609,661 | 481,034 | 0 | 0 |
+| Market (market-spin, save market-mid) | 938,501 | 809,673 | 0 | 0 |
+
+No call was declined for its FPCR (FZ alone in every call) or anything else, none left the allocator's fast path.
+
+Cost (`HL_MATH_TIME=1`, the Market, one run a side, build `ph3b`; the gate times each call whole and, separately, its
+call of `0x81b8c000`, which the gate of `0x81b8c000` times and runs translated in both runs):
+
+| mode 0 calls | calls | ticks a call | without `0x81b8c000` |
+|---|---:|---:|---:|
+| translated | 668,463 | 24,436 | 7,729 |
+| native | 746,497 | 14,317 | 1,977 |
+
+**0.26** for what is native (the call without `0x81b8c000`): some 5,750 ticks saved a mode 0 call, about 7,000 such calls
+a second in the Market. (The mode 1 calls, translated in both runs: 20,679 and 19,994 ticks.)
+
+Validation with collide native beside every validated unit (build `ph3b`, `HL_MATH_UNITS=u2,affine,u1,sphere,u3,sil,
+support,relxf,bend,link,clothbox,bendlink,range,stretch,collide`, tag `p3v`, the four scenes, maps confirmed): no crash,
+game speed ratio 60.4 / 60.2 / 60.0 / 60.2 (Kakariko, Kokiri village, Hyrule Field, the Market) in their last seconds;
+collide answered 452,405 / 294,396 / 337,393 / 729,599 calls natively; the last shots (`RX_VK_SHOTS`, every 600
+frames) look right (Link's cap and tunic, the Market's dresses and awnings, the HUD; nothing black, missing or torn).
+**Native by default** (`validated = 1`).
+
+Next for this function: mode 1 (14 to 25 % of the calls, and most of the function's own time: 20,000 ticks a call
+against 7,700 for a mode 0 call without its callee). Read so far: after the scan (in mode 1 no box test: every particle
+whose word holds the set's bit), the float arrays are filled as in mode 0 (the loop at `0x81b5ace4`, the arrays from the
+allocator at `0x81b5aa8c` and `0x81b5ac38`), then two points made from the set's record (R +0x20 .. +0x5f) under the
+transform at (R +0x98) are put on the frame and `0x81b50724` is called with them (and the transform's float at +0x50); the map's byte then chooses the family (`0x81b5ad84`: 2 ->
+`0x81b5b044`, 1 -> `0x81b5b2e4`, 0 -> by the mode to `0x81b5b584`, the family `0x81b5b5c0` the probe saw in every mode 1
+call; another byte -> `0x81b5c948`). To read: `0x81b50724`, the family `0x81b5b5c0` (one iteration a candidate), the
+loop `0x81b5c380` and `0x81b5c99c`, then the same driver pattern with the arithmetic in four-lane blocks.
+
+## 17. `subIntegrate` `0x8182d2c0`, the solver's non-last substeps (unit `subint`, stream PHYS4)
+
+Read whole from the image's instructions (600, every path). The sibling of `subIntegrateLastStep` (section 9) for the
+substeps before the last: it touches no motion, no body and no stream; it only moves the solver velocities.
+
+### 17.1 Calls and arguments
+
+Three callers (`0x8182f520`, the solver task's, return address `0x8182f5e0`; `0x8182b0a0`; `0x818fe120`). x0 the
+simulation thread context T, x1 the solver step info I, w2 `first` = (I +0x40)[substep].lo + 1, w3 `count` =
+(I +0x40)[substep].hi - 1, x5 a profiler holder P or 0 (x4 is not read). Nothing is returned.
+
+### 17.2 Per slot, in the guest's order
+
+For i = 0 .. count - 1, the two 32-byte entries A = (I +0x68)[first + i] and B = (I +0x80)[first + i] (V in floats +0,
++4, +8, W in +16, +20, +12, as 9.2; A's 64-bit word at +24, whose top half is the 16-bit word at +30; B's packed maxima
+at +24 (maxW) and +26 (maxV), its word at +28: n in bits 0-4, bit 6, the motion id above bit 8). D = I +0x10 (pointer):
++0x20 a float, +0x90 a pair u, +0xb0 a float4 R, +0xc0 a float4 Q0. The constants are the module's own, at `0x83eb0a20`
+(the pair g50) and `0x83eb0a30` (the pair C, 1.0 in the image).
+
+1. `dV = A.V - B.V`, `dW = A.W - B.W` (lane by lane, lane 3 of the V vector is the float at +12, W's lane 3 repeats it).
+2. Only when A +24 is not zero: `LW = |dW|²`, `LV = |dV|²` (`z² + (x² + y²)`); the n path exactly as 9.3 step 3 (the
+   motion's half at +120 read through the motion pages at the context's `(T +8) +0x708` when B's bit 6 is set; the
+   zeroing branch compares with this LV); then **W clamped first**: when not `maxW² >= LW` (NaN: clamped), `cW = 0` if a
+   lane of dW (four lanes) is NaN, else `cW = (maxW / sqrt(LW)) · dW`; then **V** the same with maxV and LV on dV (as the
+   n path left it). No record is written, and the factor is the maximum over the length (not 9.3's C over it).
+3. `nW = B.W + cW · Q0`, `nV = B.V + cV · Q0` (with c = d when A +24 is zero), `sV = cV + nV`, `sW = cW + nW` (operands in
+   that order).
+4. Only when A +24 is not zero: R's vector is added to sW: R itself when B's bit 6 is clear; nothing when it is set and A's
+   half at +30 is zero; otherwise `X = R · pk(M120)` and, unless the motion callbacks apply, `sW += X`. The callbacks
+   apply when the list at `(T +0x40)` (+0xff0 mask, +0xff8 count, 16-byte entries from +0x1000: mask, object) has an entry
+   whose mask meets the motion's +124 word | 2: then `X · (D +0x98 pair)` (four lanes) is put on the frame at sp +0x50,
+   each such entry's `vtable[+0xa8](object, T, motion id, &X)` is called (the entries walked as a do-while on the count,
+   which is read again after each), and `sW += (D +0x90 pair) · X` as they left it. In the four scenes the one target is
+   `0x83a51c00`, which scales X by a float of its object (`(object +8) +0x60`) and does nothing else.
+5. Stores: B +0 = (nV.x, nV.y, nV.z, nW.z), B +16 = (nW.x, nW.y); then A +0 = (sV.x, sV.y, sV.z, sW.z), A +16 = (sW.x,
+   sW.y). Nothing else is written (the phive timer `0x800430a0` / `0x800431c8` at entry and exit when P is set, Havok's
+   monitor records when its profiler is on).
+
+### 17.3 Native (unit `subint`)
+
+`run_subint` / `sub_native` in `engine/host/hl_math.c`, the slot's arithmetic in `hl/math/SubStep.h`: a slot whose A word
+is clear goes through one four-lane block (`sub_step_fast`, tested once, written in place); the others through
+`sub_step` (the Guard, else the translation's exact operations, so a call never gives up half-way) and, with callbacks,
+`sub_step_after` once they have run. The driver calls the phive timer and the callbacks as the guest does, from a frame
+laid out as the guest's (0x100 bytes below the caller's stack pointer, x29 0x60 below it, the guest's return addresses).
+Declined (the translation runs), before anything is written: an FPCR with a bit but FZ, Havok's profiler on, a count above
+65,536. No call was declined in the runs below.
+
+### 17.4 The check, the cost
+
+`HL_MATH_CHECK=1 HL_MATH_UNITS=subint`: the two arrays' entries of the range are copied, the native driver runs (timer
+left out), its result kept, the entries put back, the translation runs for real, and both are compared byte for byte. In a
+call with callbacks they run twice (native, then translated): harmless for the one target the scenes have (it only scales
+the vector it is given). Build `ph4c`, full runs, maps confirmed, the last report of each run:
+
+| scene | calls compared | of them with callbacks | slots | block path | Guard | exact path | n path (scaled / zeroed) | mismatches |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Kakariko (castle-move, kakariko-village) | 51,328 | 15,572 | 1,341,808 | 1,281,054 | 60,081 | 673 | 60,514 (89 / 151) | 0 |
+| Kokiri village (kokiri-idle, kokiri-village) | 61,721 | 19,819 | 352,139 | 326,156 | 25,941 | 42 | 25,712 (102 / 169) | 0 |
+| Hyrule Field (hyrule-walk, hyrule-field) | 23,769 | 7,949 | 939,722 | 912,079 | 27,456 | 187 | 27,412 (80 / 151) | 0 |
+| Market (market-spin, market-mid) | 58,363 | 22,156 | 4,025,646 | 3,807,355 | 197,181 | 21,110 | 216,217 (1,839 / 235) | 0 |
+
+Every slot with A's word set took B's bit 6 and the callbacks (no slot added R alone or R times the half); the clamps were
+never taken (the maxima are large). Every call came from the solver task (`0x8182f520`), FPCR FZ alone.
+
+Ticks a call (`HL_MATH_TIME=1`, the Market, build `ph4c`, one run a side, every other validated unit native in both):
+translated 11,817 (48,362 calls), native 8,790 (50,530 calls): **0.74**. The rest is the phive timer's two guest calls and
+the callbacks, the same on both sides. **Native by default** (`validated = 1`).
+
+Time alone in the serial stretch (16.2's method: one all-thread sample of the Market a side, build `ph4c`, the rounds in
+which one executor runs under the task runner `0x8004fe90` and no other worker runs): with subint translated 2 of 1,642
+rounds hold `0x8182d2c0` (0.12 % of all rounds), with it native 5 of 3,489 (0.14 %): below what one sample resolves (the
+stretch itself: 15.0 % and 14.3 % of the rounds; sil 1.64 % / 1.38 %, the contact solver 1.64 % / 0.75 %, the Jacobian
+build 0.55 % / 1.00 %). The gain the frame sees is the call's 3,000 ticks, some 0.1 ms a second on the main PC.
+
+## 18. The contact solver `0x8177b2a0`: what the game gives it (probe, stream PHYS4)
+
+`HL_MATH_PROBE_SOLVER=1` (a measurement): an answer on `0x8177b2a0` walks the Jacobian stream before each call, as the
+function does, and counts the records by their header; a lift hook (`HL_PROBE_HOOK` with a base of 64, so that it and the
+cloth's share `hl_math_probe_hit`) counts the calls entering each of the function's 50 loop heads and their iterations.
+
+**The walk, read from the code**: ranges from x4 (+0 the block, +8 the first record's offset from block +32, +12 the
+record count, +16 the next range, +24 the stream id: the walk stops at a range of another id); a record's size is its byte
++3 times 16; a block's used bytes are its first 16 bits, its next block at +8 (taken when the next record would start at
+or past the used bytes). The impulse pointer x5 moves by 4 bytes a point (byte +4 & 7).
+
+**The record's first test, read from the code** (`0x8177b744`, P = x3): with P +16 bit 3 set, a record without flag bit 13
+is skipped; with flag bit 10 set, P +16 bit 1 clear (or byte +6 & 0xe0 = 0x60) sends the record to `0x8177e0ec`; byte +5 bit
+4 sends it to `0x8177ce38`; flag bit 7 to `0x8177d2c8`; the rest to the normal rows (`0x8177b790`).
+
+Build `ph4c`, full runs of the four scenes (maps confirmed), the last report of each:
+
+| | Kakariko | Kokiri village | Hyrule Field | Market |
+|---|---:|---:|---:|---:|
+| calls (a second) | 107,273 (2,680) | 74,195 (1,483) | 73,363 (1,833) | 113,877 (2,277) |
+| calls with P +16 = 2 (bit 2) / = 3 (bits 1, 2) | 90,632 / 16,641 | 62,149 / 12,046 | 62,034 / 11,329 | 97,530 / 16,347 |
+| records | 1,281,793 | 311,964 | 3,040,873 | 8,956,416 |
+| form 0x100, one point, 128 bytes, flags bits 8 and 10 | 828,840 | 59,120 | 2,962,592 | 8,468,960 |
+| form 0, flags bits 6 and 7 ("two bodies", second Jacobian type), 240 bytes and more | 442,650 | 251,851 (+993 friction 0x10) | 78,281 | 487,456 |
+| form 0, other | 10,303 | 0 | 0 | 0 |
+| form 0x200 | 0 | 0 | 0 | 0 |
+
+No record has a friction kind but 993 in the Kokiri village (0x10); none has byte +6 = 0xe0; byte +5 is 0 or 2 (bit 1:
+the material scaling: 144,450 / 61,339 / 48,772 / 308,074 records), 6 in 1,347 records of the Market; the deferred lists (byte
++2) are 1 or 6 on the bit 7 records.
+
+Loops (calls entering / iterations, the Market): the record loop `0x8177b480` 84,777 / 6,067,126; the normal rows
+`0x8177b790` 14,423 / 1,062,148 (the form 0x100 records of the calls with P bit 1 set); the bit 7 path `0x8177d484` 27,095
+/ 482,305 and its deferred-list loops `0x8177d4a8` .. `0x8177d4b0`, `0x8177dcc8` 26,435 / 948,792; the bit 10 path
+`0x8177e0e8` 41,518 / 1,544,453, then `0x8177e460` 15,499 / 1,181,317 and the "fire modifiers" loop `0x8177e6ac` 15,867 /
+2,297,498 (vtable +0x78 of the list at `x23 +0xbc8`); `0x8177eedc` once per call with P bit 1 set.
+
+What this says for the driver: three paths carry every record in every scene: (1) the form 0x100 records with flag bit 10
+(one point each): in the P bit 1 clear calls (85 % of the calls) they go to `0x8177e0ec`, in the others to the normal rows;
+(2) the bit 7 records (two bodies, form 0) through `0x8177d2c8` and `0x81785c00` (the second Jacobian type, the deferred
+lists); (3) the per-call tail (`0x8177e460`, `0x8177e6ac`, `0x8177eedc`). The friction rows, the form 0x200 and the
+byte +5 bit 4 path (`0x8177ce38`) carry nothing in these scenes and can be declined before the first write.
+
+## 19. The contact solver `0x8177b2a0`: the calls that only walk the stream, and where its time is (unit `solver`, unit `solskip`, stream PHYS5)
+
+### 19.1 What a "report only" record does
+
+Read from the image's instructions (`0x8177b2a0 .. 0x8177b788`, `0x8177e0ec .. 0x8177e748`, the epilogue `0x8177ed44 ..`).
+A record with flag bit 10, in a call whose parameters' flag bits 1 and 3 are clear, goes `0x8177b768` -> `0x8177e0ec` ->
+`0x8177e718`: it advances the impulse pointer by `(byte +6 & 7) * 4` and the walk to the next record (size byte +3 times 16;
+the next block through the block's +8 when the record would start at or past the block's used bytes; the range ends when
+its remaining count is below 2) and does nothing else: no velocity entry, no record, no list, no floating-point operation.
+(The path of section 18's "bit 10" with the parameters' bit 1 set and byte +6 `0x60` is another one: `0x8177e0f4`, the
+contact-point output and the modifiers; byte +6 other than `0x60` goes to the normal rows.) When every record of a call is of
+that kind, the call's frame is dead: the modifier lists' set-up `0x81775920` only fills it, `0x8017188c` is a bare return, the
+three deferred lists stay empty (their counts and the "do not free" flag of their capacities), so nothing is freed. What the
+call leaves is the impulse pointer stored through x5 (the function reads `*x5` at its start and stores the advanced value at
+its end) and the last range's address in x0 (0, or the range whose stream id differs from the first range's).
+
+### 19.2 Unit `solver`: the whole call, when it is all such records
+
+`run_solver` in `engine/host/hl_math.c`, reached through the stream contact solver's vtable (HL_ANSWER, as `link`): walks
+the ranges and records as the guest does and stores x22 / x0. Declined (the translation runs), before anything is written: the
+parameters' bit 3 or bit 1 set, a record that is not flag-bit-10 (counted apart when it is a bit-7 record), a null block
+link, a walk past 4 M steps. FPCR and FPSR are not read or written (no floating-point operation runs).
+
+**Check** (`HL_MATH_CHECK=1 HL_MATH_UNITS=solver`): the record headers (64 bytes) and the four velocity entries every record
+names (both arrays, both bodies, through x6 / x7 as the function builds its cache) are copied, the native answer is taken
+back, the translation runs, and the stored pointer, x0, the callee-saved registers, sp, fp, lr, FPSR and every copied span
+are compared. Build `ph5c`, the four scenes, maps confirmed (KakarikoVillage_Child, KokiriForest_Child, HyruleField_Child,
+Market_Child), the last report of each run:
+
+| scene | calls | compared (all-record-only) | declined: parameters' bit 1 / bit-7 record / other record | mismatches |
+|---|---:|---:|---|---:|
+| Kakariko (castle-move, kakariko-village) | 97,319 | 60,753 | 14,593 / 21,972 / 0 | 0 |
+| Kokiri forest (kokiri-idle, kokiri-village) | 44,405 | 25,368 | 7,195 / 11,841 / 0 | 0 |
+| Hyrule Field (hyrule-walk, hyrule-field) | 43,126 | 20,643 | 5,181 / 16,236 / 1,065 | 0 |
+| Market (market-spin, market-mid) | 110,674 | 69,671 | 15,750 / 21,955 / 3,297 | 0 |
+
+About 60 % of the calls are of that kind in every scene (the brief's "85 %" is the parameters' bit 1 clear: the calls with a
+bit-7 record are in it).
+
+**Cost** (`HL_MATH_TIME=1`, the Market, build `ph5c`, every other validated unit native, ticks a call): native 1,751 (52,529
+calls), translated 4,158 (64,260 calls): **0.42**. But those calls are 8 % of the function's time.
+
+### 19.3 Where the function's time is (Market, translated, `ph5c`, one run each)
+
+Ticks by the class of call (the translation's, a call's whole time): record-only calls 4,158 a call, 267 M ticks in all;
+calls with the parameters' bit 1 set 112,188 a call, 1,635 M; calls with a bit-7 record 62,609 a call, 1,189 M; the others 28,365
+a call, 86 M. So **92 % of the function's time is in calls with the parameters' bit 1 set (46 %) or a bit-7 record (34 %)**.
+Callees timed whole (gates on the callees, `HL_MATH_TIME`): `0x81785c60` (the deferred rows) 4,609 ticks a call, 203,000 calls,
+936 M ticks = **29 % of the function**; `0x817893a0` 2 %; `0x81775920` (frame set-up) 2 %. The function's own code is the other
+two thirds.
+
+Ticks from each loop-head hit of the lift hook to the next hit (`HL_MATH_PROBE_SOLVER=1`, the Market, 3,582 M ticks in all, the
+callees included): the record loop's head `0x8177b480` 1,053 M (29 %: the records, the report-only ones above all), the range
+loop `0x8177b428` 390 M, the normal rows `0x8177b9d0` 344 M, the fire-modifiers loop `0x8177e6ac` 279 M, the bit-10 entry
+`0x8177e0e8` 200 M, `0x8177e728` (the advance after a record) 163 M, `0x8177e460` (the float copy of a contact point) 160 M,
+the bit-7 deferred loop `0x8177dcc8` 171 M. (A head's ticks include all the code up to the next hit, so these do not say what the report-only records alone cost: 19.4.)
+
+### 19.4 Unit `solskip`: the same records inside the other calls
+
+`sk_hook` (a hook of the probe's lift hook at the record loop's head `0x8177b480`, id 65): a run of report-only records is taken at
+once (registers x21, x22, x24, x26, x27 and the two frame slots `[sp+0x7b0]`, `[sp+0x148]` as the guest leaves them),
+stopping before any other record, before the last record of a range and before a null block link; only while the frame's
+three deferred lists are empty. The check plans the run and lets the translation walk it, comparing registers, slots and the
+whole 14,624-byte frame where it arrives.
+
+**Check, build `ph5d`** (`HL_MATH_CHECK=1 HL_MATH_UNITS=solskip`, maps confirmed): runs compared, no mismatch and no run left
+unresolved: Kakariko 42 runs (203 records; with the solver unit also on), Kokiri forest 336 (826), Hyrule Field 0 (its record-only
+calls are all whole-call ones), Market 571,102 runs / 2,917,964 records (longest 28). **Cost: none measurable.** The Market with
+solskip alone (1,971,510 hook hits, 4,064,606 records skipped, longest run 48): calls with a bit-7 record 68,024 ticks a call
+against 62,609 without it, record-only 4,194 against 4,158: run-to-run noise (the same call class moved by 40 % between two
+runs of the same build) is larger than the gain, which the record count bounds at about 3 % of the function (about 40 ticks
+saved a record, runs of 5 on average, and the hook's own work on every one of the 2 M hits). The tick table of 19.3 attributed to
+`0x8177b480` also the code of every record up to the next hook hit, not the report-only records alone: they are not half of the
+function's own time. So solskip stays **off** (`validated = 0`); `solver` is **native by default** (exact, 0.42 of the translation's
+ticks, but 8 % of the function's time).
+
+### 19.5 What remains, in order of the time it holds
+
+1. (Section 20 does the form 0x100 normal rows.) Calls with the parameters' bit 1 set (46 % of the function): the normal rows `0x8177b790 ..` (forms 0x100 / 0 / 0x200; the
+   0x100 row loop is `0x8177bdb0 .. 0x8177bfdc`, read above), the contact-point output `0x8177e0f4 ..` for byte +6 `0x60`
+   (copies the impulses into the contact point at `[record +0x20]`, then the "fire modifiers" loop `0x8177e6ac`: indirect calls
+   through vtable +0x78 / +0x80 of the lists at `*(T +0x40) +0xbc8 / +0xcd8`, unread targets).
+2. Calls with a bit-7 record (34 %): the inline rows `0x8177d2c8 .. 0x8177d6ac`, friction `0x8177d6ac ..`, the deferred-list appends
+   (`0x8177d8d8 ..`, the array reserve `0x8178413c` through the heap at `*0x84cb8168`), and the deferred solve through
+   `0x81785c00` -> `0x81785c60` (29 % of the whole function, 4,609 ticks a call, 7,059 lifted lines, 23 indirect calls, 90 double
+   operations: a native driver can call it translated, as `sil` calls its callees, once the frame it reads is laid out as the
+   guest's).
+3. The Jacobian build (`0x819aeae8`) was not started.
+
+
+## 20. The contact solver `0x8177b2a0`: the normal rows of the second form, native from a hook inside the translation (unit `rows`, stream PHYS6)
+
+Section 19.5 put 46 % of the function in the calls with the parameters' bit 1 set, and the normal rows `0x8177b790 ..` are what
+those calls spend their arithmetic on. Every normal-row record the four scenes give the function has the form `0x100` (flags
+`0x500`: bit 10 set), one to a few points, one body moving, no friction kind and flag bit 1 clear; the Market's 8.5 M records
+are of it. This section is that loop, native.
+
+### 20.1 What the rows do (read from `0x8177b9d0 .. 0x8177bfdc`, `0x8177cb58`, `0x8177cbc8`)
+
+At `0x8177b9d0` the two bodies' velocity entries are already in the frame's cache (frame offsets from the stack pointer: the
+first body's linear velocity at `0x3860`, the second's at `0x3870`, their angular velocities (W's z repeated in the fourth lane)
+at `0x3880` and `0x3890`, their inverse-mass lanes at `0x38e0` and `0x38f0`, the points' right-hand-side offsets (four floats,
+taken in turn) at `0x3830`). The rows' set-up stores the normal's w twice (`0x37d8`), the pair
+`v9 * (byte +7) * (normal's w)` (`0x37e0`, `v9` the guest's callee-saved pair), the sums `0x37e8` and `0x37ec` and the "clamped"
+word `0x37f0` (all zero), byte +5 `& 0x40` (`0x37f4`) and the pair that limits the impulse (`0x37f8`: the one at frame `+0xe0`
+when the record's flag bit 2 is clear, else the one at `+0xd0`). Then, for each point in order (Gauss-Seidel):
+
+1. `s = n * (W0 - W1) + (V0 * J0 + V1 * J1)` in four lanes, `dot = (s.x + s.y) + s.z`, `vel = rhs + dot`, the target `J1.w`;
+2. the point is **skipped** when `vel >= target` (a compare of the pair, masked with a constant in the module's data page and
+   summed: non-zero) and the accumulated impulse already in the output is exactly zero;
+3. else `raw = max(limit * acc, (target - vel) * J0.w)` (two lanes; `limit` the pair above), the "clamped" word is set to all ones
+   when lane 0 is above the normal's w, and the applied impulse `dc` is the pair `v9 * ..` of the set-up where `raw` is above
+   the normal's w, else `raw`; `acc += dc.x`, the sums `0x37e8 += raw.x` and `0x37ec += dc.x`, `0x3910 += dc` (a pair), the four
+   cached vectors change by `J * (dc * inverse-mass lanes)` and by the normal times that product's fourth lane (V0 and W0 added,
+   V1 and W1 subtracted as the guest does: `V0 = J0*m0 + V0`, `V1 = J1*m1 + V1`, `W0 += n*m0.w`, `W1 -= n*m1.w`).
+
+After the last point the guest goes to `0x8177cb58` -> `0x8177cbc8` (the write-back of the velocities, then the contact-point
+output and the tail, which stay translated).
+
+### 20.2 The hook and the kernel
+
+`nx2/hl_gates.py`: a probe label written `A>B` makes the lift call `hl_math_probe_jump(c, id)` after the head of label A and
+`goto` label B when it returns non-zero (the old `A` form is unchanged). The contact solver's probe hook now lists
+`8177b9d0>8177cbc8` (id 70); `hl_math_probe_hit` sends id 81 (`0x8177cbc8`) to the check. `rows_hook` (`engine/host/hl_math.c`)
+takes the record when its flags `& 0x370` are `0x100` (no friction kind, no "two bodies" bit), flag bit 1 is clear, FPCR has
+no bit but FZ, the frame is as expected (`x20 = sp + 0x3830`) and it has at most 32 points; it runs
+`hl::math::contact_rows_100` (`hl/math/Solver.h`, four-lane `Block`s in the guest's order, the Guard's rules, nothing written
+before every value passed), then sets the registers the guest holds at the label (`x0`, `x8` .. `x15`, `x23`, `x26`; the vector
+registers and the flags are the loop's scratch, dead there: the code from `0x8177cbc8` loads what it reads) and takes the jump.
+A record it declines runs translated, as before.
+
+FPSR: the guest's rows also make, before the first point, an operation on two stale vectors of the second body's cache that
+nobody reads (a difference and a product); on the stack's garbage it now and then sets the sticky underflow flag (UFC). The native
+rows do not make it. FPSR is counted by the check (`flags-differ`), not a mismatch: the sticky flags IOC, DZC, OFC, IXC and IDC are
+set in the translated code's FPSR from the first frames, and no guest code reads it.
+
+### 20.3 The check, by replay
+
+Build `ph6d`, `HL_MATH_CHECK=1 HL_MATH_UNITS=rows`, the four scenes, maps confirmed (KakarikoVillage_Child, KokiriForest_Child,
+HyruleField_Child, Market_Child), the last report of each run (records compared: each is a record the native rows computed on
+copies of the frame and the impulses, the translation then ran for real and the frame (0x3920 bytes), the impulses, x0 .. x30,
+sp were compared where it reached `0x8177cbc8`):
+
+| scene | records of the form | compared | declined by a value rule | mismatches | unresolved |
+|---|---:|---:|---:|---:|---:|
+| Kakariko (castle-move, kakariko-village) | 98,138 | 98,137 | 0 | 0 | 0 |
+| Kokiri forest (kokiri-idle, kokiri-village) | 6,052 | 6,051 | 0 | 0 | 0 |
+| Hyrule Field (hyrule-walk, hyrule-field) | 371,737 | 371,736 | 0 | 0 | 0 |
+| Market (market-spin, market-mid) | 737,176 | 737,172 | 3 | 0 | 0 |
+
+(The one record a run does not compare is the one the run ended in.) The first build (`ph6a`) found the one thing the kernel
+had wrong: FPSR (20.2), one record in 122,000 in Kakariko. A second try that made the dead operations under the Guard
+(`ph6b`) declined every record (the stale vectors are stack garbage: NaN and subnormal patterns), which is why FPSR is only
+counted. The kernel is also tested without the game (`math_test` `contact_rows`: 3,000 random records against the same rows
+written as plain scalar code, the skip, the clamp and the declines).
+
+### 20.4 Cost
+
+`HL_MATH_TIME=1`, the Market, build `ph6d`, every other validated unit native, the rows timed from the hook's entry to its
+return (native) or from the hook to the label `0x8177cbc8` (the unit off: the translation, the label's hit included), ticks a
+record, three runs a side (a run on this machine is noisy by about 40 %, and two of the native runs were slowed to 6 to 10
+frames a second by another job on the machine: their ticks are the high ones):
+
+| native (rows on) | 286 | 374 | 566 (loaded) | median **374** |
+|---|---:|---:|---:|---|
+| translated (unit off) | 1,069 | 852 | 1,050 | median **1,050** |
+
+**Native 0.36 of the translation's ticks a record**, exact (20.3): the unit is **native by default** (`validated = 1`). The
+whole-call classes of 19.3 move less than the noise: calls with the parameters' bit 1 set (the rows are a small share of what such a
+call does; its tail, the contact-point output and the modifiers, is untouched) 109,063 / 139,148 ticks a call native against
+200,689 / 172,054 translated in the two runs of each side that were not loaded. A first build (`ph6c`) counted every record with
+atomic counters shared by the six threads and marked three stack spans as written: 437 ticks a record; the counters now run
+only under `HL_MATH_LOG`, `HL_MATH_TIME` or the check, and the stack (not marked by the guest's own stores) is not marked.
+
+### 20.5 What remains, in order of the time it holds
+
+1. (Sections 21 to 24 do the rows of the bit 7 path, the search loop of the deferred rows, the impulse copy and a profile of what is left.) The deferred rows `0x81785c60` (29 % of the function; 3,535 instructions, `0x81785c60 .. 0x81789398`; 27 indirect calls). An
+   all-thread sample of the Market (build `ph6a`, 20 s): of the 31 samples that have it on the stack 23 are its own code; the
+   functions it calls are `0x81a012e0`, `0x81775a00`, `0x81855f40` (2 each), `0x81855ca0` and `0x80171a90` (1 each): its time is
+   its own arithmetic, not its callbacks. It opens with a long set-up (a 0x5e0-byte frame, three tables read through
+   `*0x84ca7000 + 0x8c8`, the body-pair cache `0x360` .. `0x410` of the object in x5), so the next step is a probe of its paths
+   (a lift hook on its loop heads, as the contact solver's) before any driver.
+2. The bit-7 inline rows `0x8177d4b0 .. 0x8177d6ac` (form 0x100), `0x8177dba0` / `0x8177dc80` (form 0, one body, two bodies),
+   the same Gauss-Seidel loop with another Jacobian layout (one float4 a point and the target at +0x18): the hook form `A>B`
+   serves (`8177d4b0>8177dd64` for form 0, after the deferred-list appends).
+3. The per-record tail the rows leave: the contact-point output `0x8177e0f4` (the profiler call `0x8169d98c`, the float copy
+   `0x8177e460`, the fire-modifiers loop `0x8177e6ac`, 2.3 M iterations in the Market).
+4. The Jacobian build (`0x819aeae8`): not started.
+
+
+## 21. The contact solver `0x8177b2a0`: the inline rows of the bit 7 path (unit `rows7`, stream PHYS7)
+
+The records of the second Jacobian type (flag bit 7: 487 K of the Market's 8.9 M, 443 K of Kakariko's 1.3 M) take the inline rows
+`0x8177d2c8 ..`: the guest copies the first body's entry (and, for flag bit 6, a second body's) into its frame, sets up the rows
+and runs one of three loops. In the four scenes every such record is of the **first form** (flags `& 0x300` = 0, section 18's
+"form 0"); the loop for the form `0x100` (`0x8177d568 .. 0x8177d6ac`, which also has the clamp and the sums of section 20) is
+never entered, so it is not written (no scene could check it). This section is the other two loops.
+
+### 21.1 What the loops do (read from `0x8177db2c .. 0x8177dd64`)
+
+Frame places (from the stack pointer; the register x20 is `sp + 0x3830`): `0x3830` the four right-hand-side offsets (taken in
+turn), `0x3860` the moving body's linear velocity V, `0x3880` its angular velocity W, `0x38e0` its inverse-mass lanes, for flag
+bit 6 `0x38a0` a second body's angular velocity and `0x38c0` its linear velocity (both read only), `0x3910` the sum of the
+impulses (a pair). The set-up stores zero at `0x37e8` / `0x37ec` / `0x37f0`, byte +5 `& 0x40` at `0x37f4` and the pair that
+limits the impulse at `0x37f8` (the one at frame `+0xd0` when flag bit 2 is set, else `+0xe0`). Then, for each point in order
+(Gauss-Seidel: each point changes V and W before the next reads them), with N the record's normal (at `+0x10`) and J the point's
+first float4 (`+0x40 + 32 i`), its target the float at `+0x5c + 32 i`:
+
+- one body (bit 6 clear): `vel = rhs + ((N W + V J).x + .y) + .z)` and the point's target is its own;
+- two bodies (bit 6 set): `vel` the same with `N (W - WB) + (V - VB) J`; the target is `min(e, e f0)` with
+  `e = (target - ((WB N + VB J).z + (.x + .y))) f1`, where `f0` and `f1` are the floats at `+0` and `+0xd0` of the object the guest
+  holds in x0 (`[[sp + 0x118] + 0x10]`);
+- the point is skipped when `vel >= target` (the compare masked and summed as in section 20.1) and the impulse already stored for
+  it is exactly zero; else `dr = max(limit * acc, (target - vel) J.w)` (two lanes), `acc += dr.x`, the pair at `0x3910` gains
+  `dr`, and `V += J (m0 * dr)`, `W += N (m0 * dr).w` with `dr` repeated in four lanes (no clamp, no sums).
+
+At the loop's end the guest goes to `0x8177dd64` (the friction test, the write-back of the velocities, the contact-point output).
+
+### 21.2 The hook, the kernel
+
+`hl::math::contact_rows_f0` (`hl/math/Solver.h`, four-lane `Block`s in the guest's order as `contact_rows_100`). The contact solver's
+lift hook has the label `8177db2c>8177dd64` (id 114; the label has no poll, so `nx2/hl_gates.py` now takes an anchor `L_x:;` where
+`L_x:; A64_POLL(c);` is absent) and `8177dd64` (id 115, the arrival). `rows7_hook` (`engine/host/hl_math.c`) takes a record whose flags
+`& 0x330` are clear (the friction kinds stay translated: the friction code after `0x8177dd64` reads the loop's vector registers), FPCR
+with no bit but FZ and the frame as expected (`x20 = sp + 0x3830`), at most 32 points; it runs the kernel, sets x8 (the flags), x9
+(byte +5), x10 (the point count) and, for a record with points, x11 (`record + 0x40 + 32 n`), x12 (the impulse pointer past the
+last), x13 (zero) and x14 (the last compare's mask word), and takes the jump. The vector registers and the flags are the loop's
+scratch (dead at the label for the records taken). Kernel test without the game: `math_test` `contact_rows_f0` (3,000 random records
+against plain scalar code, both bodies, the skip, the declines).
+
+### 21.3 The check, by replay
+
+`HL_MATH_CHECK=1 HL_MATH_UNITS=rows7,tailcopy`, build `ph7c`, the four scenes, every "map:" line confirmed (KakarikoVillage_Child,
+KokiriForest_Child, HyruleField_Child, Market_Child), the last report of each: records compared (the native plan against the
+translation's frame of 0x3920 bytes, the impulses, x0 .. x30, sp at `0x8177dd64`):
+
+| scene | hits | compared | declined by a value rule | mismatches | unresolved |
+|---|---:|---:|---:|---:|---:|
+| Kakariko (castle-move, kakariko-village) | 136,334 | 126,513 | 9,820 | 0 | 0 |
+| Kokiri forest (kokiri-idle, kokiri-village) | 48,706 | 48,688 | 17 | 0 | 0 |
+| Hyrule Field (hyrule-walk, hyrule-field) | 64,457 | 62,462 | 1,994 | 0 | 0 |
+| Market (market-spin, market-mid) | 137,020 | 136,683 | 336 | 0 | 0 |
+
+### 21.4 Cost
+
+`HL_MATH_TIME=1`, the Market, ticks a record from the hook to its return (native) or to the label (translated), the other validated
+units native: native 624 and 633 (a third run, 652 / 767, ran at 6.9 frames a second and is discarded), translated 800, 810, 835 (and
+1,207 in a run at 51 frames a second, loaded): **about 0.78** of the translation (the six runs of build `ph7e`: native 628 .. 701 with `defscan` on, 534 .. 760 without it, translated rows the same 800 .. 835). The kernel is dearer per point than the one-body rows
+of section 20 (two bodies: about thirty `Block` operations a point, each with its own checks); the native unit is **default** (exact and
+cheaper), but the gain is small, and the next step for it is cheaper checks (21.6).
+
+### 21.5 What is declined
+
+A form `0x100` or `0x200` record (none occurs), a friction kind (993 records in the Kokiri village), flag bit 1 is not looked at (the
+exit handles it), more than 32 points, FPCR bits other than FZ, a value outside the rules (NaN or subnormal lanes of the stale
+vectors of an unused lane: the masks of the products feeding the dot product could use lanes 0 .. 2 instead of 0 .. 3).
+
+### 21.6 What remains
+
+Cheaper checks (a result test only: finite and zero or above the smallest normal, for a product a zero result only from a zero operand,
+with the inputs tested once) would cut the dearest part of every `Block` operation; the same for `rows` (section 20). **Done in section 28** (rows, rows7,
+defscan: 0.69 to 0.73 of their cost). The form `0x100`
+loop of the bit 7 path has no scene.
+
+## 22. The deferred rows `0x81785c60`: where its time is, and its search loop native (unit `defscan`, stream PHYS7)
+
+### 22.1 The profile (Market, build `ph7d`, `HL_MATH_PROBE_SOLVER=1`, every other validated unit native, the translation of this function)
+
+A lift hook (`HL_PROBE_HOOK(81785c60 ...)`, ids from 128) counts each loop head's entries and iterations and the ticks from a head's
+hit to the next hit of any probed label (a contact solver label closes the interval), so a head's ticks are its own code plus
+everything it calls up to the next hit. 1,211 M ticks in all (91,061 entries of the deferred list in the run):
+
+| head | what it is (read from the image) | calls / iterations | M ticks | share |
+|---|---|---:|---:|---:|
+| `0x81786544` | the first pass over the 16-byte entries of the list (`x20`): each entry's transform (`0x81698d10`), a float test, the call `0x8177fe40` | 236,115 / 310,176 | 429 | 35 % |
+| `0x81787ea0` | the search loop of an entry: a run of 12-byte points tested against a plane (22.2) | 91,059 / 2,609,356 | 169 | 14 % |
+| `0x81787a90` | an entry's set-up: the body's matrix (`+0x410`), `0x81775a00`, the callee-saved doubles | 91,061 / 91,061 | 202 | 17 % |
+| `0x817892b8` | an entry's exit (`0x816ae208`, `0x816ae060`, indirect calls through the heap's vtable) | 91,061 / 91,061 | 167 | 14 % |
+| `0x81787bdc` | the thread-local allocator and the array reserve (`0x80ab8e00`) | 91,060 / 91,060 | 161 | 13 % |
+| `0x81787d54` | the per-entry loop over `[x25 +0x17c0]` items (doubles) | 91,059 / 151,928 | 42 | 3 % |
+| the rest | `0x81787ee4` / `0x81787f60` (after the search loop), the friction and fire loops that the scenes hardly enter | | 21 | 2 % |
+
+So the function's time is **not** one arithmetic loop: 44 % is the per-entry set-up, allocator and exit blocks with their callees
+(`0x81775a00`, `0x80ab8e00`, `0x816ae208`, `0x816ae060`) and 35 % the first pass with `0x8177fe40`. The only plain loop that carries
+a share on its own is the search loop (14 %, the iterations' own code up to the next hit included).
+
+### 22.2 The search loop (`0x81787ea0 .. 0x81787ee0`) and its native form (unit `defscan`)
+
+Read from the image: for each entry of the list, the guest tests the entry's run of points (12 bytes each: three floats; `x10` the
+pointer to the z of the current point, `x9` its index, `x8` the count, `w11` = 1) against a plane held in the vector registers
+v0 (x, y, z), v1 (w) and v2 (threshold): `d = (v0.x x + v0.y y) + (v0.z z + w)`, and stops at the first point where `threshold > d`
+(a compare that is false for a NaN). It writes nothing; it leaves x9 (the index), x10 (the pointer), w11 (1 while the index is
+below the count, else 0), w12 (the last compare's mask word) and the flags. Of the 2.6 M iterations, about 29 an entry.
+
+`hl::math::deferred_scan` (`hl/math/Solver.h`) runs it in blocks of four points (the Guard's rules per lane, the lanes past the last
+point repeat it, only the points up to the first hit count for the rules), `dl_hook` (`engine/host/hl_math.c`) is its lift hook
+`81787ea0>81787ee4` (id 136; the exit label is id 160): it reads v0, v1, v2 from the context, sets x9 .. x12 and takes the jump.
+Declined, the translation runs the loop and the hook stays out of it until the exit: FPCR other than FZ, `w11` not 1, the index at
+or past the count, a value outside the rules. Test without the game: `math_test` `deferred_scan` (3,000 random runs against a plain scan).
+
+**Check by replay** (`HL_MATH_CHECK=1 HL_MATH_UNITS=rows7,tailcopy,defscan`, build `ph7e`, the four scenes, maps confirmed: x0 .. x30 at the exit
+label against the plan, the last report of each):
+
+| scene | loops compared | declined (value / state) | mismatches |
+|---|---:|---:|---:|
+| Kokiri forest | 151,918 | 0 / 0 | 0 |
+| Kakariko | 300,203 | 0 / 0 | 0 |
+| Hyrule Field | 39,999 | 0 / 0 | 0 |
+| Market | 152,046 | 0 / 0 | 0 |
+
+**Cost**: `HL_MATH_TIME=1`, the Market, build `ph7e`, ticks a loop run from the hook to its return (native) or to the exit label (the unit
+off: the translation), three runs a side, every other validated unit native (the native side also had `tailscan` on, which does not touch
+this loop): native **389, 420, 425** (110 K .. 144 K loop runs each), translated **2,409, 2,199, 2,092**: medians 420 against 2,199, **0.19**
+of the translation's ticks, exact (the table above): **native by default** (`validated = 1`). The calls with a bit 7 record (section 19.3's
+class) fell from 86 .. 99 K ticks a call (translated search loop) to 71 .. 78 K.
+
+### 22.3 What remains of this function, in order
+
+1. The first pass `0x81786544` (35 %): its callees `0x8177fe40` (11 arguments, called from `0x81786528`) and `0x81698d10`: a profile of
+   them (a hook on their loop heads, and the ticks between) comes before any kernel.
+2. The per-entry blocks `0x81787a90`, `0x81787bdc`, `0x817892b8` (44 %): mostly calls (`0x81775a00`, the thread-local array reserve,
+   `0x816ae208`, `0x816ae060`, vtable calls): the callees' own time is the question, not these blocks' code.
+
+## 23. The contact solver's per-record tail: the impulse copy (unit `tailcopy`) and the fire-modifier loops' look-ahead (unit `tailscan`, off) (stream PHYS7)
+
+After a record's contact-point output (`0x8177e0f4 ..`: the profiler call `0x8169d98c`, the clamps and the stores to the contact point at
+`[record +0x20]`) the guest copies the record's impulses (byte +4 floats, from x22) into the contact point (`+0x40`), then runs the
+two "fire modifier" loops (`0x8177e4ec`: the list at `*(T +0x40) +0xcc8` with its vtable +0x80, `0x8177e6ac`: the list at `+0xbb8`
+with its vtable +0x78), each walking 16-byte entries (a mask, an object) and calling the object only for an entry whose mask shares a
+bit with the record's. The Market's 2.3 M iterations of the second loop are almost all entries whose mask does not match.
+
+### 23.1 `tailcopy`
+
+The copy is a four-wide move (4 points), an unrolled loop of eight and a loop of one (`0x8177e39c .. 0x8177e480`). Lift hook
+`8177e39c>8177e480` (id 116, the arrival id 117): memcpy of `4 n` bytes (words move bit for bit), the registers the loops leave (x9 the
+counter, x10 / x11 the pointers or, for a multiple of eight, the loop index and its negative, x12 / x13 the unrolled loop's pointers),
+the jump. Declined: flag bit 0 of `w11` (the guest skips the copy), no points, source and destination overlapping. The check replays
+(registers x0 .. x30 and the destination's bytes at the arrival label).
+
+Check, build `ph7e`, the four scenes, maps confirmed, the last report of each: Kokiri forest 8,652 copies compared, Kakariko 57,916,
+Hyrule Field 236,589, Market 825,297; **0 mismatches**. Cost (`HL_MATH_TIME=1`, the Market, build `ph7c`): native 37 .. 41 ticks a
+copy, translated 52 .. 55: **0.72**, native by default (a copy of 5 floats is 15 ticks cheaper; 825 K copies are in the Market's run).
+
+### 23.2 `tailscan` (off)
+
+The look-ahead hook sits at the loop-back labels (`0x8177e6ac` id 106, `0x8177e4ec` id 103): it finds the next entry of the list whose
+mask shares a bit with the record's (at `x24 + x28`) and sets x25 (the index) and x26 (the entry's slot) one entry before it, so
+the guest's own increment and test land on it; with none left it leaves them where the guest's exit has them. The test reads memory
+nothing writes between the hook and the guest's test, so there is no replay that sees more than the two end states: the unit is
+exact by construction and has no check. Cost: **not measurable**. Market, build `ph7e`, three runs a side
+with `tailscan` on or off (`defscan` on in both): the calls with the parameters' bit 1 set (the class that holds the loops) 118,330 and
+124,301 ticks a call with it against 121,363 and 120,707 without; the whole function 31.7 K and 33.5 K against 32.8 K and 33.6 K (one more run
+of each side was lost to another job on the machine). The loops' share is about 3 % of those calls (145 iterations of about 25 ticks), under the
+noise; with no replay possible and no gain to show, the unit stays **off** (`validated = 0`): it is a switch for the next session to judge
+(`HL_MATH_UNITS=tailscan`), and a note for the owner's rule on invisible gains: it is exact by construction, so turning it on costs nothing but
+the lack of a check.
+
+## 24. The Jacobian build `0x819aeae8` .. `0x81973300`: a first profile (stream PHYS7, measurement only)
+
+`HL_MATH_PROBE_SOLVER=1` also profiles the four functions of the build (lift hooks, ids from 192; the labels are the back-edge targets
+of each function's image that exist in the lifted text: 1 in `0x819aeae8`, 7 in `0x819ae440`, 41 in `0x8192f8a0`, 34 in `0x81973300`).
+Market, build `ph7e`, one run, 20 s; a head's ticks run from its hit to the next hit of any probed label, **so the last head of a
+chain absorbs everything up to the next frame's first hit**: `0x819ae4c0`'s 344 G ticks are that, not its loop. Calls entering / M ticks:
+
+- `0x81973300` (1,818 calls, 1,229 M ticks in all): the loop at **`0x819745d0`** 1,786 calls / 34,211 iterations / **881 M** (72 %): per
+  iteration (a constraint group) about 25,800 ticks. The loop's body is the group's set-up: `0x81775a00` (the solver frame), the
+  fire-modifier calls through a vtable (+0x38), `0x817738e0`, the Jacobian write: callee time. Next: `0x81973a70` 121 M, `0x8197432c` 72 M,
+  `0x81973ae4` 57 M, `0x81974248` 33 M; the other 29 heads are each under 13 M.
+- `0x8192f8a0` (719 M in the run's share): **`0x81930150`** 514 M over 23,475 iterations (about 21,900 ticks each), `0x8192fef8` 48 M,
+  `0x81930b24` 41 M, `0x8192fe80` 21 M, the rest small.
+- `0x819ae440`, `0x819aeae8`: one loop each in the profile, no share that this measurement can tell from the chain's tail.
+
+The three loops (`0x819745d0`, `0x81930150`, and the first pass of the deferred rows `0x81786544`, section 22.1) cost thousands of ticks an
+iteration: they are calls, so the profile's next step is the callees (`0x81775a00`, `0x817738e0`, `0x81779980` and what `0x81930150`
+calls), not a kernel on these loops. No kernel was written for this chain this session.
+
+The probe's hook lines for the four functions are in `engine/host/hl_math.c` next to the contact solver's (remove them from a build whose
+frame time matters: every label is a call).
+
+## 25. State at the end of stream PHYS7, and the next step
+
+Native by default and checked by replay with zero mismatches on the four scenes: `rows7` (21), `tailcopy` (23.1), `defscan` (22.2), on top
+of the earlier units. Off: `tailscan` (23.2: exact by construction, no replay, no measurable gain). Not written: the form `0x100` loop of the
+bit 7 path (`0x8177d568 .. 0x8177d6ac`: no scene enters it), the friction rows (993 records in the four scenes). Measured, not touched:
+the Jacobian build (24).
+
+The numbers that decide what is next (Market, one executor's share; the contact solver's calls cost 31 .. 34 K ticks on average, the calls
+with the parameters' bit 1 set 120 K): the deferred rows' first pass `0x81786544` and its per-entry set-up are 35 % and 44 % of that function
+and are **callee time**; the Jacobian build's loops `0x819745d0` (81973300) and `0x81930150` (8192f8a0) cost 20 .. 26 K ticks an iteration,
+again callees.
+
+**Next step**: a profile one level down. Put probe labels on the callees `0x81775a00` (the solver frame set-up: called from `0x81787b30`,
+`0x81786e40`, `0x81787f30`, `0x817880c8`... and from `0x819746a0` in the Jacobian build), `0x8177fe40`, `0x81698d10`, `0x817738e0` and
+`0x81779980` (section 13), with the loop heads' own `HL_PROBE_HOOK` lines (ids above 400), read their hashes from a build's own lift,
+and let `HL_MATH_PROBE_SOLVER=1` print them as it does the heads of section 22 and 24. Then write kernels (hook and jump, as `rows`) for
+the plain loops that carry the time there. Cheaper `Block` checks (21.6) would cut `rows` and `rows7` by another large share and are a
+self-contained task.
+
+Final check of the whole default set at once (build `ph7f`, `HL_MATH_CHECK=1`, every validated unit replayed, the four scenes, maps confirmed:
+KokiriForest_Child, KakarikoVillage_Child, HyruleField_Child, Market_Child): zero mismatches in every unit; compared (Kokiri / Kakariko /
+Hyrule / Market): `rows7` 47,909 / 180,618 / 53,212 / 236,177, `defscan` 89,590 / 267,401 / 30,322 / 151,602, `tailcopy` 12,530 / 132,210 /
+427,842 / 666,329, `rows` 5,940 / 91,913 / 377,682 / 593,697. Runs with no switch (the defaults) on the four scenes: no crash, 129 / 70 / 108
+frames a second in Kokiri / Kakariko / Market under the scripted run.
+
+## 26. The number the frame sees: one executor alone under the Havok task runner, translated against the defaults (stream PHYS8)
+
+Two all-thread samples of the Market on build `ph7f` (the tip 943220dfe: fifteen units native by default), save `market-mid`, scene
+`market-spin`, map line `Market_Child` in both, 20 s in play, read with `p3/alone.py` (the method of 16.2) and `physroots.py`:
+`p8s0` with `HL_MATH=0` (every unit translated) and `p8s1` with the defaults. The PC was in use by its owner during the runs and its frame
+rate wandered between 9 and 88 frames a second inside one run in both arms (two earlier attempts of the defaults, 9 to 10 frames a second
+over the whole run, held half the physics samples of this one and were thrown away: a slow stretch is not a measure), so the figures are
+shares of the sample, not frames; a window holds 3,727 rounds of every thread (translated) and 3,623 (defaults), about 5.4 ms a round.
+
+| | translated (`HL_MATH=0`) | defaults |
+|---|---:|---:|
+| running samples of the game threads | 14,555 | 13,831 |
+| under a physics root | 2,171 = 14.9 % | 1,009 = 7.3 % |
+| cloth (`0x80166100`) | 1,122 | 436 |
+| cloth (`0x8016b320`) | 243 | 98 |
+| narrow phase | 401 | 237 |
+| solver task | 152 | 82 |
+| world step | 138 | 92 |
+| Jacobian build | 53 | 32 |
+| point queries | 62 | 32 |
+| rounds with exactly one executor under `0x8004fe90`, no other worker running | 467 = 12.5 % | 390 = 10.8 % |
+| of them the navigation-mesh task `0x820da77c` (not physics) | 357 | 302 |
+| of them the solver task `0x819b8e20` | 52 | 52 |
+| of them the Jacobian build `0x819aeae8` | 29 | 20 |
+| of them the narrow phase's tail | 4 | 1 |
+
+What it says. The units that are native since PHYS1 take **physics' share of the game threads' running time from 14.9 % to 7.3 %** (cloth
+2.6 times fewer samples, the narrow phase 1.7 times, the solver task 1.9 times, the Jacobian build 1.7 times). The time one executor runs
+alone under the task runner **in the frame's serial stretch (the solver task and the Jacobian build, the navigation-mesh task left
+aside) went from about 85 rounds to about 73 of the 3,700 (2.3 % to 2.0 %, 460 ms to 400 ms over the 20 s window)**: the solver task's
+share of it did not move (52 rounds in both: a difference of 7 rounds is about one standard deviation of a count of this size), the
+Jacobian build's went from 29 to 20 with no unit of the build native. The solver task's alone time is carried by the same guest
+functions in both arms (the innermost lifted function of those rounds: the contact solver `0x8177b2a0` 13 / 11 rounds, `0x817d9d80` 12 / 17,
+`0x8182dc20` 7 / 4, the deferred rows `0x81785c60` 3 / 5, `0x8176a780` 8 / 5; a native unit counts under its guest function): what is left of
+the stretch is the contact solver's own body, the deferred rows and the Jacobian build's callees (27), not the integration that is native.
+The PC 3050's frame rate and job trace of the same two arms are the pilot's.
+
+## 27. One level down in the contact solver and the Jacobian build: a probe and the samples (stream PHYS8)
+
+Build `ph8b` (the tip's units, `HL_MATH_PROBE_SOLVER=1`, the defaults native): `HL_PROBE_HOOK` lines (ids from 400, one block of 64 to a
+function, hashes of this build's own lift) on fourteen more functions: the loop heads (every back-edge target of the lifted text, and its
+first label) of `0x81775a00`, `0x817738e0`, `0x81779980`, `0x8176a780`, `0x8177fe40`, `0x81a012e0`, `0x81931760`, `0x81931300`, `0x81855ca0`,
+`0x81775280`, `0x81782ca8`, `0x817893a0`, `0x81785360`, `0x8177f720`. Market, executor 0, one run, the loops' calls entering / iterations:
+
+| function | calls | its loops (head: iterations) |
+|---|---:|---|
+| `0x81779980` contact set-up | 6,606 | the modifier loop `0x8177ade0` 5,682,971 (860 a call); the point copies `0x8177a188` 902,593 (137 a call); `0x8177a9dc .. 0x8177a9f4` about 810,000 each |
+| `0x817738e0` | 2,272 | `0x81773d74` 33,561 (15 a call), `0x81773e40` 74,391 |
+| `0x8176a780` | 2,272 | 36 heads; `0x8176b484`, `0x8176b540`, `0x8176b620` 97,324 each (43 a call), `0x8176b900` 366,274 (161 a call), `0x8176c448` 38,414 |
+| `0x8192f8a0` | 2,296 | `0x81930150` 30,246 (13 a call), `0x81930608`, `0x81930620` 66,077 |
+| `0x81973300` | 2,296 | `0x819745d0` 43,137 (19 a call), `0x81973ae4` 66,077, `0x8197432c` 51,255 |
+| `0x81a012e0` (a compressed shape's decode) | 91,666 | `0x81a013a0` 777,166 (8.5 a call) |
+| `0x81855ca0` | 6,407 | `0x81855d30` 500,863 (78 a call), `0x81855ddc` 227,181 |
+| `0x81782ca8` | 6,599 | `0x81782d34`, `0x8178307c` 811,846 (123 a call) |
+| `0x81775a00` (the solver frame set-up) | | **no hit in any of its five labels**: its time is straight-line code |
+
+Two things the numbers say and one they cannot. (1) A hit costs a call into the probe, a time-stamp read and three interlocked updates: about
+250 ticks an iteration of the modifier loop, whose translated body is about ten (its entries are tested against a mask, 860 of them a call,
+and a callback runs for the few that match). The loop's real share is then 5.7 M iterations of some 10 ticks, about 57 M ticks of the
+executor's 3 x 10^11 in a 100 s run: 0.02 %. The probe measures itself where the loop is short. (2) The last head of a chain absorbs
+everything up to the next hit anywhere (`0x81a012e0`'s 1,289 G ticks, `0x81782ca8`'s 546 G, `0x81855ca0`'s 18 G are chains' tails, not their
+loops). (3) What the probe cannot say is the time of a callee that has no label of its own that the loop reaches (`0x8177795c`, `0x81777bb0`,
+`0x8178e908` under `0x817738e0`'s loop `0x81773d74`, 366 M of that function's 558 M ticks): they are straight-line, long, floating point.
+
+The samples say it at the right scale. All three Market samples of this session pooled (builds `ph7f`, 92 samples under the Jacobian build, 159
+under the contact solver, 61 under the deferred rows): the Jacobian build's innermost guest function is `0x8176a780` 24 %, `0x81779980` 14 %,
+`0x80244b20` 10 % (a shape registry lookup under `0x8023fd40`), `0x81973300` 8 %, `0x817738e0` 5 %, the rest under 5 % each. The contact
+solver: its own body 49 %, the deferred rows `0x81785c60` 28 % (own) of 38 % (with callees), `0x81775a00` 7.5 %, `0x81a012e0` 4.4 %,
+`0x817893a0` 3.8 %. The whole solver root is 0.6 % of the game threads' running samples and the Jacobian build 0.2 % (the defaults, section
+26): the most any one leaf can give is a few hundredths of a percent of the executors' time. **No plain loop carries enough to write a hook-and-
+jump kernel for it**: the modifier loop of `0x81779980` (a scan of 16-byte entries for a mask hit, in the shape of `defscan`) would save an
+estimated 13,000 ticks a call of about 80,000, 0.02 % of an executor, and was not written; the other loops are floating-point bodies of
+hundreds of instructions (`0x8176a780` is 4,834 lifted lines, 416 floating-point operations: a unit of days with its check) or callee time.
+The probe's hook lines stay in `engine/host/hl_math.c` next to the others (remove them from a build whose frame time matters).
+
+## 28. Cheaper block checks: the clean operations (stream PHYS8; units `rows`, `rows7`, `defscan` re-checked)
+
+Section 21.6 asked for result-only tests and the inputs tested once. `hl::math::Block` (`hl/math/Vec.h`) now has them: `Block::chk(x, lanes)`
+tests a value that comes in (finite, and under FZ not subnormal: one `nonfin`, one `subn`), and the **clean operations** `addc`, `subc`, `mulc`
+(`sumc` is their test), `minc`, `maxc` take operands that are clean on the lanes tested, either by `chk` or because they are the results of a
+clean operation on those lanes, and test only the result. For clean operands each gives up on exactly the lanes its plain twin does: the NaN test
+goes (a clean operand is not a NaN, and without `carry_nan` a NaN result was given up anyway), so does the operand's subnormal test, and a
+product's test is "above the smallest normal, or an operand is an exact zero" (a clean operand is finite, so a zero operand gives an exact
+zero). FMIN and FMAX of clean operands have nothing left to test. The plain operations stay for the cloth kernels, which carry NaN lanes.
+
+`contact_rows_100` (the unit `rows`' form `0x100`, also `rows7`'s kernel) and `contact_rows_f0` are rewritten on them (the lane of every
+operand argued in the source's comments: every vector read is `chk`ed on the lanes used, at the point the plain kernel first tested it, the
+ones used only once a point is touched at the first touch, so the cases the kernels decline are the same). `deferred_scan` (`defscan`) tests its
+five constants once before the loop and each block's three loads once. The two compares that flush a subnormal under FZ (the compare of an
+impulse with zero, of a target with the velocity) keep their operand test; the velocity and the limit, results of clean operations, lose it.
+
+**Checks.** `native/tests/math_test.cpp`: the old kernels are kept in the test (namespace `refold`) and 60,000 rows records and 40,000 scans
+with a quarter to three quarters of their values NaN, infinite, subnormal, the smallest normal, the largest finite value, plus and minus zero,
+in both FZ modes, are given to both: **the new kernel takes exactly the cases the old one takes (18,713 of 60,000 rows records, 32,997 of
+40,000 scans), with bit-identical results**, and writes nothing when it gives up (`clean_ops_match_plain_ones`). In the game (build `ph8a`,
+`HL_MATH_CHECK=1`, every unit replayed, the four scenes, maps KokiriForest_Child, KakarikoVillage_Child, HyruleField_Child, Market_Child
+confirmed, no crash): zero mismatches. Compared, all executor threads summed (Kokiri / Kakariko / Hyrule / Market): `rows7` 159,166 / 458,706 /
+135,190 / 599,871; `rows` 11,205 / 174,768 / 779,130 / 1,082,782; `defscan` 806,581 / 1,252,440 / 132,316 / 432,692; `tailcopy` 38,241 /
+549,032 / 1,423,370 / 1,576,854 (declined by a value: `rows7` 316 / 607 / 3,238 / 1,143, `rows` 0 / 32 / 0 / 0).
+
+**Cost** (`HL_MATH_TIME=1`, Market, medians of the runs, ticks of the main PC's counter; ph7f two runs, ph8b three: one of the ph7f runs wrote
+no timing lines):
+
+| unit | before (`ph7f`) | now (`ph8b`) | now / before |
+|---|---:|---:|---:|
+| `rows` (a call) | 294 | 214 | 0.73 |
+| `rows7` | 574 | 395 | 0.69 |
+| `defscan` | 351 | 248 | 0.71 |
+| `tailcopy` | 36 | 37 | 1.0 (no block operation) |
+
+(The translation's costs, from the same lines in earlier sessions: `rows` 682, `rows7` 815, `defscan` 2,130: they are now 0.31, 0.48 and 0.12 of
+it.) Native by default as before. The cloth kernels (`Cloth.cpp`, `MotionStep.cpp`, `SubStep.cpp`) still use the plain operations: their lanes
+carry NaNs by design (cloth) or were not argued yet (motions); the same conversion is a self-contained task for each.
+
+## 29. The mesh bone deform `0x81ce6500`: the answer is never asked (stream PHYS8, open question of 14.8 and 16.3)
+
+Section 16.3 and the sample of this session (`p8s0`, `p8s1`): 34 samples in `f_81ce6500`, all with the stack `f_80168320` or `f_8016b320` or
+`f_8016b150` -> `f_8016b620` -> `a64_icall_site` -> `f_81ce6500`: the function runs in the Market, beyond doubt, at offsets spread over its
+20 KB of host code (0.2 % of the game threads' running samples). Yet `HL_MATH_UNITS=bonedeform` with `HL_MATH_CHECK=1` counts no call, and
+a build with a log line in `bone_on` (the unit's `on` callback, which `a64_lookup_replaced` asks once, `hl_host.c`) and one in
+`a64_lookup_replaced` itself for this address (build `ph8d`, Market, map confirmed, `HL_MATH_LOG=1`) shows neither: **the runtime never asks
+the answer list for `0x81ce6500`**, though the call site is a plain `A64_ICALL` (`f_8016b620`'s one site, line 491 of its lifted text) and
+`a64_lookup` asks the list before its table. The image has one table entry for it and the lift one `a64_table.c` line. So the site's first
+lookup of this target reached the lifted function by another way than `a64_lookup`'s miss path: a lookup cache filled before the answers were
+asked, or a target that is not `0x81ce6500` itself but a different address mapped to the same function body. What was ruled out: an overflow of
+the 256 answers (there are fewer than twenty), an exeFS patch (no such line in the log), the build check (`hl_supported_build`). **Next step**:
+a counter in `a64_lookup` (third_party/a64-kit/rt/a64_rt.c, a build of the kit's own) for any address in `0x81ce6500 .. 0x81ce6c8c`, logging
+the first address and who called, to see whether the target is an address inside the function. Until then `bonedeform` stays written, unit-
+tested and off (0.2 % of the running samples is also the most it could ever give).
+
+## 30. State at the end of stream PHYS8, and the next step
+
+Native by default and checked bit for bit on the four scenes: the fifteen units of section 25, `rows`, `rows7`, `defscan` now on the clean block
+operations (section 28: 0.69 to 0.73 of their former cost). Off: `bonedeform`, `solskip`, `tailscan`. Measured, not written: no kernel for the
+callees of the contact solver and of the Jacobian build (section 27: no plain loop above 0.1 % of an executor; the modifier loop of `0x81779980`
+is 0.02 %). Not done this session: collide's mode 1 and the cloth leaves `0x81b8c000`, `0x81b56de0` (60 % of physics' processor time, in the parallel pass: no
+frame time; the sample of section 26 puts `0x81b8c000` at 8.8 %, `0x81b56de0` 7.8 %, `0x81c7f880` 7.0 %, `0x81b5a3c0` 3.0 % of what is left of physics).
+
+**What the serial stretch still holds** (section 26: 73 of 3,623 rounds, 2.0 %): the solver task 52 rounds, of them `sil` -> `u3` the largest single leaf (17 rounds),
+the contact solver's own body (11), the Jacobian build's callees (20). The one unit that moves it most is **a block form of `u3`** (`0x817d9d80`,
+`hl::math::body_box_update`, section 6.3 and `BodyBox.cpp`): measured on the Market (`HL_MATH_TIME=1`, build `ph8d`, executor threads) u3 costs
+**4,666 .. 4,747 ticks a call translated (all calls of a run with u3 off) and 3,362 .. 3,384 native** (an executor's 454,033 native calls; about 70 bodies in a `sil` call: 235,000 of its 303,000 .. 309,000 ticks), written on the scalar
+`Guard` (one test and branch per operation) where the translation's own blocks test four lanes at once. The plan: keep the scalar function as
+the exact path (it is the reference of the check), add a fast path on `hl::math::Block` with the clean operations of section 28 for the arithmetic
+that is single precision and lane-shaped (the speeds' quantisation, the quaternion product, the rows, the box's growth: sections 6.3 steps 1, 2, 3,
+5 and 6), the binary64 parts (the precise position, the outward rounding) staying scalar; give up to the scalar function on any lane the block
+does not take. Check: the unit's replay (`HL_MATH_CHECK=1 HL_MATH_UNITS=u3`) and the fuzz of section 28's pattern (the old function kept in the test).
+The calls u3 declines (3.9 %: 18,305 of 472,338 on one executor; 17,663 for a shape function it does not cover, `0x81a011b0` 9,851 and `0x818556f0`
+7,812, 428 by a value, 214 the swept cast) run translated at 13,000 ticks each, **14 % of u3's time**: native versions of those two shape boxes are the second lever.
+The glue around it (the bridge's input structure of about 400 bytes, the plan's per-byte `written` marks) is not measured: a micro-benchmark of
+`body_box_update` alone on the test's inputs tells how much of the 3,256 ticks is arithmetic before anything is rewritten.
+
+Builds made: `ph8a` .. `ph8d` (the clean operations; the probes with their hashes; the bone diagnostics; the lookup log). Runs: every scene's map line confirmed (a scripted run that missed it was repeated). Nothing left running.

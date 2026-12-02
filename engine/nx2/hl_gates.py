@@ -210,9 +210,13 @@ def movie_site(s, addr, off):
 #   once (a thread-local flag sends that second entry past the hook; a recursive call of the game is wrapped too), then hl_wrap_leave
 #   (the after callback sees the result x0). Nothing registered: one load and a branch, the function as it was. The hash is of the
 #   function's text in the form the lift writes for a hooked function (the context kept); both forms of the lift are listed.
+# - HL_PROBE_HOOK(81b5a3c0, "<hash>", "<label> ..."[, <base>]): (HeyListen, a measurement: host/hl_math.c) a call
+#   hl_math_probe_hit(c, base + i) after the head of each loop label listed (i its place in the list, from 0): which loops of a
+#   long function run, how often. A label written "A>B" calls hl_math_probe_jump(c, base + i) instead and goes to the label B
+#   of the same function when it returns non-zero (the contact solver's native rows: host/hl_math.c).
 # Each goes in only where its function's text hashes as recorded, both lines of a kind or none. The marker is the address
 # plus one, as a step hook's (one hook a function), so a tree that does not ask for it takes it out as a stale gate.
-WANT_LIFT = re.compile(r'^HL_(SOUND|SOLVER|WHOLE|HEAP|NEW|BGM|TURN|HORSE|FLOOR|DRIVE|LOOP|POSE|SONG|OCB|TALK|NAVITURN|WRAP)_HOOK\(\s*([0-9a-f]{8})\s*,\s*"([0-9a-f,]*)"((?:\s*,\s*(?:\d+|"[^"\n]*"))*)\s*\)',
+WANT_LIFT = re.compile(r'^HL_(SOUND|SOLVER|WHOLE|HEAP|NEW|BGM|TURN|HORSE|FLOOR|DRIVE|LOOP|POSE|SONG|OCB|TALK|NAVITURN|WRAP|PROBE)_HOOK\(\s*([0-9a-f]{8})\s*,\s*"([0-9a-f,]*)"((?:\s*,\s*(?:\d+|"[^"\n]*"))*)\s*\)',
                        re.M)
 CUT = "    c->x[%d]=recomp_fp_to_int(c->vreg[0][0]&UINT64_C(0xffffffff),32,32,1,3,c->fpcr,&c->fpsr);\n"
 SOUND_SLOT = "g_module_base + 0x80435000ULL + (int64_t)75927552"   # (the page of the step's pointer, whose +2192 holds it)
@@ -368,6 +372,16 @@ def lift_lines(kind, addr, args, body=None):
                 "if (!_in) { const uint64_t _o = c->x[0]; const int _r = hos_oot_navi_turn(_o, c->vreg[0], c->vreg[1]); "
                 "if (_r == 0) { c->x[0] = hos_oot_navi_last(_o); return; } "
                 "if (_r == 1) { _in = 1; f_%s(c); _in = 0; hos_oot_navi_result(_o, c->x[0]); return; } } }" % addr + mark]
+    if kind == "probe":
+        base = args[1] if len(args) > 1 else 0   # (a hook's numbers start there: several probed functions share the call)
+        out = []
+        for i, token in enumerate(args[0].split()):
+            if ">" in token:   # (a label "A>B": the hook may take the jump to B, as the function would have gone there)
+                out.append("    { extern int hl_math_probe_jump(Ctx *A64_NOESC, unsigned); if (hl_math_probe_jump(c, %du)) goto L_%s; }"
+                           % (base + i, token.split(">")[1]) + mark)
+            else:
+                out.append("    { extern void hl_math_probe_hit(Ctx *A64_NOESC, unsigned); hl_math_probe_hit(c, %du); }" % (base + i) + mark)
+        return out
     if kind == "ocb":
         return ["    { extern uint64_t hos_oot_ocb_pick(Ctx *A64_NOESC, uint64_t, uint64_t); "
                 "c->x[21] = hos_oot_ocb_pick(c, c->x[19], c->x[21]); }" + mark]
@@ -486,6 +500,19 @@ def lift_places(body, addr, kind, args):
         return [len(HEAD % addr)] if not args else None
     if kind == "naviturn":
         return [len(HEAD % addr)] if not args else None
+    if kind == "probe":
+        if len(args) not in (1, 2) or not isinstance(args[0], str) or (len(args) == 2 and not isinstance(args[1], int)):
+            return None
+        places = []
+        for token in args[0].split():
+            label, _, to = token.partition(">")
+            anchor = "L_%s:; A64_POLL(c);\n" % label
+            if body.count(anchor) == 0:   # (a label only a forward branch reaches carries no poll)
+                anchor = "L_%s:;\n" % label
+            if body.count(anchor) != 1 or (to and body.count("\nL_%s:" % to) != 1):
+                return None
+            places.append(body.index(anchor) + len(anchor))
+        return places
     if kind == "ocb":
         anchor = OCB_LABEL + OCB_TEST
         return [body.index(anchor) + len(OCB_LABEL)] if body.count(anchor) == 1 else None

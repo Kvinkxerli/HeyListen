@@ -207,6 +207,9 @@ typedef struct { int32_t enable, index; } nvn_p_restart;
    end of the recording and at the submit (flags: which of the last two were taken, and whether a read failed). The
    replay compares them with what it reads as submitted; nothing else reads it */
 typedef struct { int32_t stage, index; uint64_t addr, size; uint32_t flags, pad; uint64_t h_bind, h_end, h_sub; } nvn_p_ubo_check;
+/* (HeyListen, RX_VK_DRAW_CAPTURE_LISTS=1, refactor WP3 step 4) NOP_CALL: before the records of a called recording copied into the caller, uncounted:
+   the recording's handle and the bytes of records that follow. The replay ignores it; the draw capture reads where a list begins and ends */
+typedef struct { uint64_t handle, bytes; } nvn_p_call_mark;
 #define NVN_UBO_CHECK_END 1u
 #define NVN_UBO_CHECK_SUB 2u
 #define NVN_UBO_CHECK_UNREAD 4u
