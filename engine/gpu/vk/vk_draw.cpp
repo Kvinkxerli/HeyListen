@@ -3746,6 +3746,45 @@ void meter_work_note(uint64_t key, const MeterOut& m, bool dispatch) {
     auto& v = cur[{key, m.guest, (uint64_t)(uintptr_t)m.buffer, (uint64_t)m.offset}];
     (dispatch ? v.second : v.first)++;
 }
+/// (RENDER2, RX_VK_DESC_PARTIAL=1; the uniform buffer slots of the last build rebuilt over its other writes) Whether the program's descriptors
+/// other than its uniform buffers are the same whatever a uniform buffer holds: no storage buffer (its address is read from a bank), no table
+/// or handle program, and every handle read from the driver banks (c0 to c2) and never from a bound uniform buffer
+template <class D>
+bool desc_handle_plain(const D& d) {
+    if constexpr (requires { d.handle_program; })
+        if (d.handle_program != ~0U) return false;
+    if (d.cbuf_index >= 3) return false;
+    if constexpr (requires { d.has_secondary; })
+        if (d.has_secondary && d.secondary_cbuf_index >= 3) return false;
+    return true;
+}
+bool program_partial_ok(const Program& p) {
+    const int8_t v = p.desc_partial.load(std::memory_order_relaxed);
+    if (v >= 0) return v == 1;
+    if (!p.ready.load(std::memory_order_acquire)) return false;
+    bool ok = !p.fallback && !p.stages.empty();
+    for (const Stage& st : p.stages) {
+        const Shader::Info& i = st.info;
+        ok = ok && i.storage_buffers_descriptors.empty() && !i.uses_global_memory && !i.stores_global_memory;
+        for (const auto& d : i.texture_descriptors) ok = ok && desc_handle_plain(d);
+        for (const auto& d : i.texture_buffer_descriptors) ok = ok && desc_handle_plain(d);
+        for (const auto& d : i.image_descriptors) ok = ok && desc_handle_plain(d);
+        for (const auto& d : i.image_buffer_descriptors) ok = ok && desc_handle_plain(d);
+    }
+    p.desc_partial.store(ok ? 1 : 0, std::memory_order_relaxed);
+    return ok;
+}
+/// (RENDER2) The uniform buffer slots of the writer's last build made again, in place: the writes stay as they are, their buffer infos are
+/// replaced. Only for a program that program_partial_ok judged, over a writer that holds that program's build
+void rebuild_uniform_slots(const NvnState& s, const Program& p) {
+    DescWriter& out = dw();
+    size_t at = 0;
+    for (const Stage& st : p.stages)
+        for (const auto& d : st.info.constant_buffer_descriptors)
+            for (uint32_t k = 0; k < d.count; k++) out.bufs[at++] = uniform_range(s, st, d.index + k);
+}
+
+
 void build_descriptors(const NvnState& s, const Program& p) {
     const RbWhoProg rbwho_scope(p.key);   // (READB2, RX_VK_RB_WHO: the program whose bindings the writes below belong to)
     if (p.key == 0x435a0138b9013040ull || p.key == 0x592079442d7129daull) meter_out = {};
@@ -5208,6 +5247,30 @@ struct IndexBind {
 };
 thread_local IndexBind last_ib;
 SplitCount st_desc_reused;   // (TICK-052: split_count.h)
+SplitCount st_desc_partial;  // (RENDER2: draws that made only their uniform buffer slots again)
+/// (RENDER2, RX_VK_DESC_PARTIAL=1) A draw of the same program as the one before, after which only uniform buffers were bound anew, keeps the descriptor writes of
+/// its texture, sampler and image slots and makes only its uniform buffer slots again. Exact by construction (RX_VK_DRAW_CHECK=1 compares with a whole build); off by default until measured
+bool desc_partial_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DESC_PARTIAL");
+        return e && !env_value_off(e);
+    }();
+    return on;
+}
+/// (RENDER2, RX_VK_DRAW_CHECK) a hash of what a writer's texture, sampler and view writes name (not its buffers)
+uint64_t desc_texture_hash(const DescWriter& w) {
+    uint64_t h = 1469598103934665603ull;
+    const auto mixw = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+    for (const VkWriteDescriptorSet& x : w.writes) {
+        if (x.pBufferInfo) continue;
+        mixw(((uint64_t)x.dstBinding << 32) | x.descriptorType);
+        for (uint32_t i = 0; i < x.descriptorCount; i++) {
+            if (x.pImageInfo) mixw((uint64_t)x.pImageInfo[i].sampler), mixw((uint64_t)x.pImageInfo[i].imageView), mixw((uint64_t)x.pImageInfo[i].imageLayout);
+            if (x.pTexelBufferView) mixw((uint64_t)x.pTexelBufferView[i]);
+        }
+    }
+    return h;
+}
 
 thread_local uint64_t targets_serial = ~0ull;   // (the state's render targets resolved once per NOP_SET_RT)
 thread_local Targets cached_targets;
@@ -9343,11 +9406,47 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (told++ < 3) logf("vk: fallback: %016llx's descriptors built again after a dispatch", (unsigned long long)p.key);
     }
     if (same_desc && slotgen && last_desc_reg != reg_gen) st_desc_slotgen_saves++;   // (the global check would have rebuilt)
+    // (RENDER2, RX_VK_DESC_PARTIAL=1) the same program as the draw before, and nothing but uniform buffers moved since its build: no texture,
+    // sampler or image bind, no registration, no destroyed texture, no other writes held: its texture slots stand, only its uniform buffer
+    // slots are made again (an unchanged range makes the same info; the push compares and sends only what differs)
+    bool partial = false;
+    if (!same_desc && desc_partial_on() && !no_reuse && last_desc_valid && last_desc_prog == &p && dw().prog == &p && last_desc_dgen == dgen &&
+        (slotgen ? desc_slots_kept(reg_gen) : last_desc_reg == reg_gen) && !dump_on() && program_partial_ok(p)) {
+        partial = true;
+        for (const Stage& st : p.stages) {
+            const int ns = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
+            if (s.tex_gen[ns] > last_desc_bind || s.ssbo_gen[ns] > last_desc_bind) {
+                partial = false;
+                break;
+            }
+        }
+    }
     if (g_fine) fine_ns[FT_GATES] += prof_now() - fine_gates_t0;
-    if (!same_desc) {
+    if (partial) {
         PROF_HOT(PROF_DESC);
         FINE_N(FC_BUILDS, 1);
-        trace_tex_hit = nullptr, trace_tex_mask = 0;
+        FINE_SCOPE(FT_BUILD);
+        static thread_local uint64_t part_checked = 0;
+        const bool chk = draw_check_on() && (part_checked++ & 15) == 0;
+        uint64_t before = 0;
+        if (chk) before = desc_texture_hash(dw());
+        rebuild_uniform_slots(s, p);
+        st_desc_partial++;
+        if (chk) {   // (RX_VK_DRAW_CHECK=1: a whole build into the same writer, its texture writes compared with the kept ones)
+            static std::atomic<int64_t> compared{0}, differ{0};
+            build_descriptors(s, p);
+            compared++;
+            if (desc_texture_hash(dw()) != before) {
+                differ++;
+                draw_check_note("partial descriptors", p.key);
+            }
+            if (compared % 2000 == 1)
+                logf("vk: partial descriptors (check): %lld compared with a whole build, %lld differed", (long long)compared.load(), (long long)differ.load());
+        }
+    }
+    if (!same_desc && !partial) {
+        PROF_HOT(PROF_DESC);
+        FINE_N(FC_BUILDS, 1);        trace_tex_hit = nullptr, trace_tex_mask = 0;
         {
             FINE_SCOPE(FT_BUILD);
             const bool desccmp = drawcap_desccmp_on();
@@ -9534,7 +9633,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p)) SKIP_HERE();
         last_desc_valid = true, last_desc_prog = &p, last_desc_bind = s.bind_gen, last_desc_reg = reg_gen;
         last_desc_ub = ub_gen, last_desc_dgen = dgen;
-        if (slotgen)   // (RX_VK_DESC_SLOTGEN: what its handles resolved; the next such draw may keep it through other slots' churn)
+        if (slotgen && !partial)   // (RX_VK_DESC_SLOTGEN: what its handles resolved; the next such draw may keep it through other slots' churn)
             last_desc_fp() = desc_fp(), last_desc_fp_dummy = desc_fp_dummy, last_desc_samp = desc_samp_seen,
             last_desc_destroy = desc_destroy_seen;
     } else {
@@ -13070,6 +13169,9 @@ void draw_records_log(uint64_t lo, uint64_t hi) {
         logf("vk: draws of frame %llu (%zu):", (unsigned long long)f, it->second.size());
         for (const std::string& l : it->second) logf("vk:   %s", l.c_str());
     }
+}
+int64_t draw_desc_partial() {
+    return st_desc_partial;
 }
 int64_t draw_desc_reused() {
     return st_desc_reused;

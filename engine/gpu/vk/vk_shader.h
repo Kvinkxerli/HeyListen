@@ -90,6 +90,9 @@ struct Program {
     // (hookshot) how many buffer, image, texel view and sampled texture descriptors its stages have, packed (vk_draw.cpp
     // desc_counts_pack); ~0: not counted yet
     mutable std::atomic<uint64_t> desc_counts{~0ull};
+    // (RENDER2, RX_VK_DESC_PARTIAL) 1: its texture, sampler and image handles are read from the driver banks only (no storage buffer, no table, no handle program),
+    // so a draw after another uniform buffer bind rebuilds only the uniform buffers; 0: not; -1: not judged yet (vk_draw.cpp program_partial_ok)
+    mutable std::atomic<int8_t> desc_partial{-1};
     // (hookshot) the translation's texture questions as answered, in the order asked: what makes this variant again with nothing
     // bound (the pipeline state list, vk_draw.cpp)
     std::vector<uint8_t> questions;

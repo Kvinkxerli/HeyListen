@@ -7738,9 +7738,10 @@ void log_frame_stats() {
             snprintf(libs, sizeof libs, "; %.2f library links tried (%.2f ms), %lld libraries the driver had and %lld cold in all; "
                      "%lld of the cold built by workers (%.0f ms)", (links - l_links) / 120.0, (link_ms - l_link_ms) / 120.0,
                      (long long)lib_hits, (long long)lib_cold, (long long)lib_built, lib_build_ms);
-        logf("vk: a frame: %.0f draws kept their neighbour's descriptors (%.0f of them through other slots' registrations)",
-             (draw_desc_reused() - l_reused) / 120.0, (draw_slotgen_saves() - l_saves) / 120.0);
-        l_reused = draw_desc_reused(), l_saves = draw_slotgen_saves();
+        static int64_t l_partial;
+        logf("vk: a frame: %.0f draws kept their neighbour's descriptors (%.0f of them through other slots' registrations), %.0f made only their uniform buffer slots again (RX_VK_DESC_PARTIAL)",
+             (draw_desc_reused() - l_reused) / 120.0, (draw_slotgen_saves() - l_saves) / 120.0, (draw_desc_partial() - l_partial) / 120.0);
+        l_reused = draw_desc_reused(), l_saves = draw_slotgen_saves(), l_partial = draw_desc_partial();
         static int64_t l_fresh;
         const int64_t fresh = draw_pipe_fresh_skips();
         logf("vk: a frame: %.1f draws left out (not ready; %.2f of them for a pipeline, into targets made that frame), %.2f waits for "
