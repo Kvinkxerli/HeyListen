@@ -53,6 +53,8 @@ FIXTURE = r"""
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#include <chrono>
+#include "log_every.h"
 static void logf(const char*, ...) {}
 static uint64_t texture_frame_no() { return 0; }   // (PIPE3: the log line of a read outside its submission's capture)
 static bool overlay_off() { return false; }
@@ -124,7 +126,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="first-upload-own-") as tmp:
         cpp, exe = Path(tmp) / "t.cpp", Path(tmp) / "t.exe"
         cpp.write_text(FIXTURE.replace("@@FUNCS@@", funcs), encoding="utf-8")
-        subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(cpp), "-o", str(exe)],
+        subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(ROOT / "gpu" / "vk"), str(cpp), "-o", str(exe)],
                        check=True)
         F, A = "RX_VK_FIRST_UPLOAD_OWN", "RX_VK_REUPLOAD_OWN"
         cases = ((None, "1", "22 11", "a first upload: its own capture's copy, guest memory over an earlier capture's"),
