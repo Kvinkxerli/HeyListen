@@ -1699,17 +1699,21 @@ struct StateRecV1 {
     uint32_t answers[24];
     uint8_t questions[32];
 };
-/// Version 2 (file "HKSTATE2", 624 bytes): the same 388 bytes, then the answers' TYPES in the order the translation lists them
+/// Version 2 (file "HKSTATE2", 696 bytes): the same 388 bytes, then the answers' TYPES in the order the translation lists them
 /// (Program::answers: the descriptor of each follows from the translation, which the start makes again), 128 at most, and the questions,
 /// 96 at most
 struct StateRecV2 {
     HK_STATE_CORE
-    uint32_t nanswers, nquestions, reserved;
+    uint32_t nanswers, nquestions;
+    uint32_t reserved;       // (1: a version 1 record carried over: its answers, as many as it kept, are the first of the variant's)
+    uint32_t nptr;
+    uint32_t ptr[16];        // (Program::ptr_words: the constant buffer words the translation found to be pointers)
     uint8_t answers[128];
     uint8_t questions[96];
+    uint8_t tail_pad[4];
 };
 static_assert(sizeof(StateRecV1) == 528 && offsetof(StateRecV1, nanswers) == 388 && std::is_trivially_copyable_v<StateRecV1>, "a file format");
-static_assert(sizeof(StateRecV2) == 624 && offsetof(StateRecV2, nanswers) == 388 && std::is_trivially_copyable_v<StateRecV2>, "a file format");
+static_assert(sizeof(StateRecV2) == 696 && offsetof(StateRecV2, nanswers) == 388 && std::is_trivially_copyable_v<StateRecV2>, "a file format");
 /// A record in memory, of either version
 struct StateRec {
     HK_STATE_CORE
@@ -1718,6 +1722,7 @@ struct StateRec {
     uint8_t questions[96];
     uint8_t order[128];      // (version 2: the types in the translation's order)
     uint32_t v2;
+    uint32_t nptr, ptr[16];  // (version 2: the pointer words)
 };
 static_assert(offsetof(StateRec, nanswers) == 388 && std::is_trivially_copyable_v<StateRec>, "the records' common part");
 constexpr size_t kStateCore = 388;
@@ -1738,6 +1743,8 @@ StateRecV2 state_v2_of(const StateRec& r) {
     StateRecV2 o{};
     std::memcpy(&o, &r, kStateCore);
     o.nanswers = r.nanswers, o.nquestions = r.nquestions, o.reserved = r.v2 ? 0 : 1;   // (1: carried from version 1)
+    o.nptr = r.nptr;
+    std::memcpy(o.ptr, r.ptr, sizeof o.ptr);
     if (r.v2) std::memcpy(o.answers, r.order, r.nanswers);
     else
         for (uint32_t k = 0; k < r.nanswers && k < 128; k++) o.answers[k] = (uint8_t)(r.answers[k] & 0xFF);   // (kept in the translation's order)
@@ -1773,8 +1780,10 @@ std::vector<StateRec> state_list_read(const std::string& path, int* version = nu
             while (fread(&b, sizeof b, 1, f) == 1) {
                 StateRec r{};
                 std::memcpy(&r, &b, kStateCore);
-                r.nanswers = b.nanswers, r.nquestions = b.nquestions, r.v2 = 1;
-                if (r.nanswers > std::size(b.answers) || r.nquestions > std::size(b.questions) || b.reserved > 1 || !sane(r)) continue;
+                r.nanswers = b.nanswers, r.nquestions = b.nquestions, r.v2 = 1, r.nptr = b.nptr;
+                if (r.nanswers > std::size(b.answers) || r.nquestions > std::size(b.questions) || b.reserved > 1 || b.nptr > std::size(b.ptr) || !sane(r))
+                    continue;
+                std::memcpy(r.ptr, b.ptr, sizeof b.ptr);
                 std::memcpy(r.order, b.answers, sizeof b.answers), std::memcpy(r.questions, b.questions, sizeof b.questions);
                 out.push_back(r);
             }
@@ -1824,8 +1833,22 @@ void state_record(const Program& p, const NvnState& s, const Targets& at, VkPrim
     for (int i = 0; i < 8; i++) std::memcpy(&r.blend[i], &s.blend[i], 8);
     r.blend_en = (uint32_t)s.color.blend_en, r.chmask = s.chmask.mask, r.poly_mode = (uint32_t)s.poly.mode;
     r.depth_clamp = s.depth_clamp ? 1 : 0, r.a2c = s.ms.a2c ? 1 : 0;
-    if (p.answers.size() <= 128 && p.questions.size() <= 96) {
-        r.nanswers = (uint32_t)p.answers.size(), r.nquestions = (uint32_t)p.questions.size();
+    {   // (RX_VK_STATE_LIST_DIAG: the largest each part of a variant has been, so that the record's room can be checked against play)
+        static std::atomic<size_t> max_a{0}, max_q{0}, max_p{0};
+        static const bool diag = getenv("RX_VK_STATE_LIST_DIAG") && getenv("RX_VK_STATE_LIST_DIAG")[0] == '1';
+        const auto top = [](std::atomic<size_t>& m, size_t v) {
+            size_t o = m.load();
+            while (v > o && !m.compare_exchange_weak(o, v)) {}
+            return v > o;
+        };
+        const bool a = top(max_a, p.answers.size()), q = top(max_q, p.questions.size()), w = top(max_p, p.ptr_words.size());
+        if (diag && (a || q || w))
+            logf("vk: state record: a variant with %zu answers, %zu questions, %zu pointer words (the record holds 128, 96, 16)", p.answers.size(),
+                 p.questions.size(), p.ptr_words.size());
+    }
+    if (p.answers.size() <= 128 && p.questions.size() <= 96 && p.ptr_words.size() <= 16) {
+        r.nanswers = (uint32_t)p.answers.size(), r.nquestions = (uint32_t)p.questions.size(), r.nptr = (uint32_t)p.ptr_words.size();
+        for (size_t i = 0; i < p.ptr_words.size(); i++) r.ptr[i] = p.ptr_words[i];
         for (size_t i = 0; i < p.answers.size(); i++) r.order[i] = p.answers[i].type;
         std::memcpy(r.questions, p.questions.data(), p.questions.size());
     }
@@ -1981,10 +2004,11 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
             std::vector<uint8_t> questions(r.questions, r.questions + r.nquestions);
             std::vector<Program::Answer> answers(r.v2 ? 0 : r.nanswers);
             std::vector<uint8_t> order(r.order, r.order + (r.v2 ? r.nanswers : 0));
+            std::vector<uint32_t> ptrs(r.ptr, r.ptr + (r.v2 ? r.nptr : 0));
             for (uint32_t k = 0; k < answers.size(); k++)
                 answers[k] = {(uint16_t)(r.answers[k] >> 28), (uint16_t)(r.answers[k] >> 12 & 0xFFFF), (uint8_t)(r.answers[k] & 0xFF),
                               (r.answers[k] >> 8 & 1) != 0};
-            const Program* p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers, r.v2 ? &order : nullptr);
+            const Program* p = seed_variant_of(r.code, r.mesh != 0, r.vattr, r.color_types, questions, answers, r.v2 ? &order : nullptr, r.v2 ? &ptrs : nullptr);
             if (p && p->variant == r.variant) variants_made++;
             if (p && !background) ensure_layout(const_cast<Program&>(*p));
             if (diag && !background && !(p && p->variant == r.variant)) {
@@ -2004,9 +2028,9 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool backgr
                     }
                 }
                 char line[600];
-                snprintf(line, sizeof line, "key %016llx want %016llx got %016llx: %s; %u answers %u questions (translation took %zu), translation has %zu answers, descriptors (tex/img by stage) %s%s%s",
+                snprintf(line, sizeof line, "key %016llx want %016llx got %016llx: %s; %u answers %u questions (translation took %zu), translation has %zu answers, %u pointer words in the record, descriptors (tex/img by stage) %s%s%s",
                          (unsigned long long)want[rec_program[variant_of[i]]].key, (unsigned long long)r.variant, p ? (unsigned long long)p->variant : 0ull,
-                         why.c_str(), r.nanswers, r.nquestions, qused, p ? p->answers.size() : (size_t)0, desc, first[0] ? "; first: " : "", first);
+                         why.c_str(), r.nanswers, r.nquestions, qused, p ? p->answers.size() : (size_t)0, r.v2 ? r.nptr : 0u, desc, first[0] ? "; first: " : "", first);
                 std::lock_guard lk(diag_mu);
                 diag_why[mix(want[rec_program[variant_of[i]]].key, r.variant)] = line;
             }

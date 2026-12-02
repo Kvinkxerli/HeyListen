@@ -462,13 +462,21 @@ uint8_t question_answer(uint8_t live) {
     if (questions_out) questions_out->push_back(live);
     return live;
 }
+// (state record version 2) the constant buffer words found to be pointers, by Program::ptr_words: noted in play, given back to a variant
+// the state list makes with nothing bound
+thread_local std::vector<uint32_t>* ptr_out = nullptr;
+thread_local const std::vector<uint32_t>* ptr_in = nullptr;
+uint32_t ptr_word_pack(uint32_t stage, uint32_t index, uint32_t offset) { return (stage & 0xF) << 24 | (index & 0xFF) << 16 | (offset & 0xFFFF); }
 struct QuestionsNoted {
     explicit QuestionsNoted(Program& p) {
         p.questions.clear();
+        p.ptr_words.clear();
         if (questions_in) p.questions = *questions_in;
         else questions_out = &p.questions;
+        if (ptr_in) p.ptr_words = *ptr_in;
+        else ptr_out = &p.ptr_words;
     }
-    ~QuestionsNoted() { questions_out = nullptr; }
+    ~QuestionsNoted() { questions_out = nullptr, ptr_out = nullptr; }
 };
 thread_local const std::vector<Program::Answer>* answers_in = nullptr;   // (and the variant's answers then)
 // (version 2 of the pipeline state list: the answers' types in the order the translation lists its answers: the descriptors are its own)
@@ -509,10 +517,6 @@ public:
             const nvn_p_bind_buf& u = s.ubo[nvn.stage][index - 3];
             uint32_t v = 0;
             if (u.addr && (uint64_t)offset + 4 <= (uint64_t)u.size) host->gpu_read(u.addr + offset, &v, 4);
-            // (the pipeline state list's variants, nothing bound: a word names a texture slot, and a zero is no texture: each word is given
-            // a slot of its own, as play's are, so that the translation has the descriptors play's had. RX_VK_STATE_LIST_TOKEN=0: off)
-            static const bool token = !getenv("RX_VK_STATE_LIST_TOKEN") || atoi(getenv("RX_VK_STATE_LIST_TOKEN")) != 0;
-            if (!u.addr && questions_in && token) v = ((uint32_t)(index & 0xF) << 8 | (offset >> 2 & 0xFF)) + 1;
             return v;
         }
         return 0;
@@ -572,10 +576,20 @@ public:
         if (seed_cs_control && stage == Shader::Stage::Compute) return index == 0 && seed_cs_buffer_word(offset);
         const uint64_t key = (uint64_t)index << 32 | offset;
         if (const auto it = pointer_answers.find(key); it != pointer_answers.end()) return it->second;
+        if (ptr_in) {   // (a state list variant: what play found, nothing being bound to ask)
+            const uint32_t w = ptr_word_pack(nvn.stage, index, offset);
+            const bool yes = std::find(ptr_in->begin(), ptr_in->end(), w) != ptr_in->end();
+            pointer_answers.emplace(key, yes);
+            return yes;
+        }
         const uint64_t v = ReadCbufValue(index, offset) | (uint64_t)ReadCbufValue(index, offset + 4) << 32;
         // (4-byte aligned: a pointer the program reads words through. vk_bank.cpp's pointer table asks the same)
         const bool pointer = v && !(v & 3) && host->gpu_guest(v) && gpu_pool_end(v) > v;
         pointer_answers.emplace(key, pointer);
+        if (pointer && ptr_out) {
+            const uint32_t w = ptr_word_pack(nvn.stage, index, offset);
+            if (std::find(ptr_out->begin(), ptr_out->end(), w) == ptr_out->end()) ptr_out->push_back(w);
+        }
         return pointer;
     }
     std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32 bank, u32 offset) override {
@@ -1065,6 +1079,22 @@ void record_answers_live(Program& p, const NvnState& s) {
     }
     for (Program::Answer& a : p.answers) a.type = canonical_answer(p, a, a.type);
     p.variant = answers_hash(p);
+}
+/// (RX_VK_CBUF_DIAG=1, a developer's) a translation's answers, descriptors and pointer words, by program: the same line from play's translation
+/// and from the state list's, to tell why a variant's answers do not fit the start's translation
+void cbuf_diag_log(const Program& p, bool state_list) {
+    static const bool on = getenv("RX_VK_CBUF_DIAG") && atoi(getenv("RX_VK_CBUF_DIAG")) != 0;
+    if (!on) return;
+    char d[160];
+    int at = 0;
+    for (size_t k = 0; k < p.stages.size() && at + 14 < (int)sizeof d; k++)
+        at += snprintf(d + at, sizeof d - at, "%s%zu/%zu", k ? "," : "", p.stages[k].info.texture_descriptors.size(), p.stages[k].info.image_descriptors.size());
+    char w[200];
+    at = 0;
+    w[0] = 0;
+    for (size_t k = 0; k < p.ptr_words.size() && at + 12 < (int)sizeof w; k++) at += snprintf(w + at, sizeof w - at, "%s%x", k ? "," : "", p.ptr_words[k]);
+    logf("vk: cbuf diag: %016llx %s variant %016llx: %zu answers %zu questions, descriptors (tex/img by stage) %s, %zu pointer words [%s]",
+         (unsigned long long)p.key, state_list ? "list" : "play", (unsigned long long)p.variant, p.answers.size(), p.questions.size(), d, p.ptr_words.size(), w);
 }
 void record_answers(Program& p, const NvnState& s) {
     p.answers.clear();
@@ -1899,6 +1929,7 @@ void put_head(std::vector<uint8_t>& o, const Program& p) {
                       (p.fallback_indexed ? 16 : 0)));
     put_list(o, p.answers);
     put_list(o, p.questions);
+    put_list(o, p.ptr_words);
     put(o, p.workgroup);
     put(o, p.shared_memory);
     put(o, (uint32_t)p.fallback_topology);
@@ -1913,6 +1944,7 @@ void get_head(Reader& r, Program& p) {
     p.fallback_indexed = (kind & 16) != 0;
     r.list(p.answers);
     r.list(p.questions);
+    r.list(p.ptr_words);
     p.workgroup = r.get<std::array<uint32_t, 3>>();
     p.shared_memory = r.get<uint32_t>();
     p.fallback_topology = (VkPrimitiveTopology)r.get<uint32_t>();
@@ -2390,6 +2422,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         for (const Stage& st : p.stages)
             if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
         if (questions || answers_in || answers_order_in) record_answers(p, s);
+        cbuf_diag_log(p, questions_in != nullptr);
         st_translated++;
         ptr_diag_log(p.key, csc ? "compute" : fsc ? "graphics" : "vertex");
         if (seed_capture) *seed_capture = std::move(kept);
@@ -2626,6 +2659,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
         for (const Stage& st : p.stages)
             if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
         record_answers(p, s);   // (task questions not counted: kept conservative)
+        cbuf_diag_log(p, questions_in != nullptr);
         (void)questions;
         ptr_diag_log(p.key, task ? "task+mesh" : "mesh");
         program_cache_save(p, kept);
@@ -3549,7 +3583,7 @@ std::unique_ptr<Program> seed_program_of(const uint64_t code[3], bool mesh, cons
 }
 const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t attributes[16], const uint8_t color_types[8],
                                const std::vector<uint8_t>& questions, const std::vector<Program::Answer>& answers,
-                               const std::vector<uint8_t>* order) {
+                               const std::vector<uint8_t>* order, const std::vector<uint32_t>* pointer_words) {
     seed_why = "stage not in the seed", seed_desc[0] = 0;
     const SeedStage* by_stage[8]{};
     const int want[3] = {mesh ? 7 : 0, 1, mesh ? 6 : -1};
@@ -3581,7 +3615,8 @@ const Program* seed_variant_of(const uint64_t code[3], bool mesh, const uint32_t
     p->mesh = mesh && !p->fallback;
     p->codes[0] = code[0], p->codes[1] = code[1], p->codes[2] = code[2];
     questions_in = &questions, questions_at = 0, answers_in = order ? nullptr : &answers, answers_order_in = order, answers_order_fit = true;
-    struct Reset { ~Reset() { questions_in = nullptr, answers_in = nullptr, answers_order_in = nullptr; } } reset;
+    ptr_in = pointer_words;
+    struct Reset { ~Reset() { questions_in = nullptr, answers_in = nullptr, answers_order_in = nullptr, ptr_in = nullptr; } } reset;
     if (mesh) translate_mesh_into(*p, *blank, by_stage[6] ? &code_of[6] : nullptr, code_of[7], nullptr, fs, color_types);
     else translate_into(*p, *blank, &code_of[0], fs, nullptr, color_types);
     if (p->failed) return seed_why = "translation failed", nullptr;

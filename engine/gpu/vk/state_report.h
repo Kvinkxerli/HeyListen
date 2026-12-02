@@ -6,7 +6,7 @@
 // have, so that the list a release ships can grow from what players meet.
 //
 // On only with "Send performance statistics" (the same row, the same address) and not HL_TELEMETRY_PIPELINES=0. A record is the
-// state list's own (vk_draw.cpp StateRecV2, 624 bytes: hashes of the stages' code keys, formats and draw state, nothing of the game's
+// state list's own (vk_draw.cpp StateRecV2, 696 bytes: hashes of the stages' code keys, formats and draw state, nothing of the game's
 // code or data); it is checked here by the rules tools/release/check_states.py holds a shipped list to (every field in the range it
 // can have, no name, no path), and one that fails is left out. At most kMaxRecords a session; the hashes of those queued are kept
 // in hookshot_pipeline_states_sent.bin beside the list, so that no record is queued twice.
@@ -28,7 +28,7 @@
 namespace mkwvk::state_report {
 
 constexpr size_t kRecordSize1 = 528;   // (version 1: vk_draw.cpp StateRecV1, static_assert there; nx2/pipeline_states.py has the layout)
-constexpr size_t kRecordSize = 624;    // (version 2: StateRecV2: what the game writes and sends)
+constexpr size_t kRecordSize = 696;    // (version 2: StateRecV2: what the game writes and sends)
 constexpr size_t kCore = 388;          // (what both start with)
 constexpr size_t kHeaderSize = 12;     // ("HKSTATE2", u32 record size)
 constexpr char kListMagic1[8] = {'H', 'K', 'S', 'T', 'A', 'T', 'E', '1'};
@@ -118,16 +118,22 @@ inline bool record_ok(const uint8_t* r) {
     for (int k = 0; k < 16; k++)
         if (u32(r, 236 + 4 * k) > 0xFFFF || u32(r, 300 + 4 * k) > 0xFFFFF) return false;   // (strides, divisors)
     if (u32(r, 364) > 0xFF || u32(r, 372) > 0xFFFF || u32(r, 376) > 1 || u32(r, 380) > 1 || u32(r, 384) != 0) return false;
-    const uint32_t nanswers = u32(r, 388), nquestions = u32(r, 392);
-    if (nanswers > 128 || nquestions > 96 || u32(r, 396) > 1) return false;   // (the reserved word: 1 = carried from version 1)
+    const uint32_t nanswers = u32(r, 388), nquestions = u32(r, 392), nptr = u32(r, 400);
+    if (nanswers > 128 || nquestions > 96 || nptr > 16 || u32(r, 396) > 1) return false;   // (the reserved word: 1 = carried from version 1)
+    for (size_t k = 0; k < 16; k++) {   // (a pointer word: the stage 0 to 7, the constant buffer 0 to 18, an offset in 16 bits; zero past nptr)
+        const uint32_t w = u32(r, 404 + 4 * k);
+        if (k >= nptr ? w != 0 : ((w >> 24) > 7 || (w >> 16 & 0xFF) > 18)) return false;
+    }
     for (size_t k = 0; k < 128; k++) {   // (an answer: a texture type 0 to 8, 0x80 added for an integer format, or 0xFF: nothing bound)
-        const uint8_t a = r[400 + k];
+        const uint8_t a = r[468 + k];
         if (k >= nanswers ? a != 0 : !((a & 0x7F) <= 8 || a == 0xFF)) return false;
     }
     for (size_t k = 0; k < 96; k++) {   // (a question: a texture type, or whether the format is integer)
-        const uint8_t q = r[528 + k];
+        const uint8_t q = r[596 + k];
         if (k >= nquestions ? q != 0 : q > 8) return false;
     }
+    for (size_t k = 692; k < 696; k++)
+        if (r[k]) return false;
     return !has_name(r, kRecordSize) && !has_path(r, kRecordSize);
 }
 
@@ -158,7 +164,9 @@ inline std::vector<const uint8_t*> list_records(const std::string& bytes, size_t
 /// A record that kept no answers although its variant has some (a program with more than the version had room for): its pipeline cannot be
 /// prepared from it. A version 2 record of the same identity that has answers is worth sending once (select_new)
 inline bool record_poor(const uint8_t* r) {
-    return detail::u32(r, 388) == 0 && detail::u32(r, 392) == 0 && detail::u64(r, 32) != 0;
+    // (kept no answers although its variant has some, or carried over from version 1: its pointer words were not noted, and some variants
+    // cannot be made before the game without them)
+    return detail::u64(r, 32) != 0 && ((detail::u32(r, 388) == 0 && detail::u32(r, 392) == 0) || detail::u32(r, 396) == 1);
 }
 /// *poor: the identities of the records that are poor (not in the returned set: those are what the game already has whole)
 inline std::unordered_set<uint64_t> list_hashes(const std::string& bytes, std::unordered_set<uint64_t>* poor = nullptr) {
