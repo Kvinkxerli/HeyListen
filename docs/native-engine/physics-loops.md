@@ -2329,3 +2329,35 @@ Two more blocks, added after the first check: the segment's box (`segment_box`: 
 **What remains, in order**: (1) the two shape boxes, 14 % of u3's time when they run translated; (2) the writes (555 .. 765 ticks): one `HOS_WRITTEN` over the span from the first to the last stored byte instead of one per run (over-marking is conservative), and prefetching the body, motion and state lines at the gate; (3) the speeds' quantisation and the binary64 position stay scalar (about 60 guarded operations); (4) sil's remaining callees (`0x81830268`, `0x8190ac00`, `0x8190ad60`) were not timed this session; (5) the two quiet all-thread samples of the alone time were not taken: other sessions' games ran on the main PC throughout, and a sample that wanders is no measure; (6) bonedeform's counter in `a64_lookup` (section 29) is untouched.
 
 Builds made: `ph9a`, `ph9b`. Nothing left running.
+
+## 32. The two shape boxes u3 declined, native (stream PHYS-L, laptop: Ryzen 7 5700U, Vega 8)
+
+**What the two functions do** (read from the lift, in our own words; nothing of their text is kept). Both end in the helper `0x80825860` (a box under the body's precise transform), called with the stack box and the body's transform, and write their answer into u3's stack box.
+
+- **The helper `0x80825860`** (box min, max; transform B). If the minimum is above the maximum in lane 0, 1 or 2 (the guest's own compare, true lanes ORed: an empty box) the box is returned as it is. Otherwise the centre is `c = (min + max) * G336p` and the half extent `h = (max - min) * G336p` (`G336p`: G's pair at +336 repeated as x, y, x, y), the rotated centre `cl = row2 c.z + (row0 c.x + row1 c.y)`, the extents `E = (G80p + |row0 h.x|) + (|row1 h.y| + |row2 h.z|)` lane by lane (`G80p`: G's pair at +80 repeated; h.x, h.y, h.z the lanes 0, 1, 2), the binary64 position `(hi + lo) + cl` (the w lane adds the low z, as the other kernels), and the box is that minus / plus `E`, rounded outward, w lanes computed like the others. It is the second half of `oriented_box_box` (u2) with a different centre and extents.
+- **`0x81a011b0`** (shape, body, out): the shape's table entry is at `(shape + 104) + the 64-bit offset stored there + 128 * int32 (shape + 120)` (a relative array: the first reading took the stored word for an absolute pointer and crashed the first run, a null read at guest 0xc8), six float4 in use: for axis i the four lanes at entry `+ 32 i` are the candidates for the minimum and those at `+ 32 i + 16` for the maximum, padded with +/- 3.4e38 (0x7f7fffee) so that FMIN / FMAX over four lanes ignores the padding. The box is the lane-wise Arm FMIN / FMAX over each float4, w lanes zero; then the helper. The guest tests the six lanes for NaN / infinity first and replaces a bad box by -/+ G's pair at +80 (native: declined, a non-finite input is outside the rules).
+- **`0x818556f0`** (shape, body, out): the box is stored compressed in the shape (+120: max x, y, z and min z, +136: min x, y); expanded to min = (min x, min y, min z, min z), max = (max x, max y, max z, min z), then the helper, then a clip when the body's three rows have squared length within 1e-4 of G's floats at +96, +100, +104 (`gap >= |x - G|` on each of the three): min = FMAX(min, c - h), max = FMIN(max, c + h) with c the new box's centre (`(min + max) * G336p`) and h the float whose high half is the 16-bit scale at shape +118. (The first reading took the clip's squares from the new box instead of the body's rows and the helper's early-out from a left-over register; the check found both: 624 mismatches in 13,000 calls, then 23, then 0.)
+
+**Native.** `hl::math::table_shape_box` and `scaled_shape_box` (Bounds.h / Bounds.cpp), every operation through the `Guard` (no blocks: the cost below says it is not needed), the shared helper `box_under_transform`. u3 takes shape kinds 4 and 5 (`BodyBox.cpp`), the C surface reads the shape (`hl_math.cpp`), the OS layer's `shape_kind` recognises the two functions (`hl_math.c`). Switch `HL_MATH_SHAPE_BOXES=0` gives them back to the translation (default on).
+
+**Fuzz** (`math_test.cpp`, `shape_boxes_match_the_register_twin`): a register-for-register twin (four-lane registers, the guest's sequence, the compare of the helper written out, every operation through the Guard) against the lane-wise production functions, 400,000 inputs (a third ordinary, the rest with NaN, infinities, subnormals, zeros, extremes; unit rows and corners to make the clip's condition true): 0 differences, 154,543 / 173,614 answered.
+
+**Check by replay** (`HL_MATH_CHECK=1 HL_MATH_LOG=1`, every unit, build `pl5` = commit a7d46fc1 plus a debug print, scenes from the main PC's saves copied into a copy of the laptop's slot user folder; the "map:" line of each log): castle-move / kakariko-village KakarikoVillage_Child, kokiri-idle / kokiri-village KokiriForest_Child, hyrule-walk / hyrule-field HyruleField_Child, market-spin / market-mid Market_Child; 100 s of play each, no crash, the save check 28 files 0 differences before and after every run.
+
+| scene | u3 compared (declined) | u3 mismatches | other units' mismatches |
+|---|---:|---:|---:|
+| kokiri-idle | 18,473 (147: cast) | 0 | 0 |
+| castle-move | 33,459 (2,345: values, cast) | 0 | 0 |
+| hyrule-walk | 63,395 (1,300) | 0 | 0 |
+| market-spin | 108,501 (723) | 0 | 0 |
+
+The "declined by shape" column of the earlier sections is gone: every shape function of these scenes is native now.
+
+**Cost** (`HL_MATH_TIME=1`, Market, build `pl6` = commit a7d46fc1, three runs a side interleaved, `HL_MATH_SHAPE_BOXES=0` against the default, ticks of the laptop's counter; the laptop was otherwise idle). u3 over all its calls, native plus translated, ticks a call:
+
+| | run 1 | run 2 | run 3 | median |
+|---|---:|---:|---:|---:|
+| shapes translated (`=0`) | 6,230 | 5,941 | 6,584 | 6,230 |
+| shapes native (default) | 4,942 | 5,111 | 5,351 | 5,111 |
+
+The translated shape boxes cost about 23,200 to 25,300 ticks each here (11,440 to 14,411 calls a run, 12 to 13 % of u3's calls: more than the 3.9 % of the main PC's Kokiri/Hyrule scenes, the Market has many of them); native, u3's mean over its answered calls moves from 3,675 .. 3,930 to 3,815 .. 3,949 with the shapes included. **0.82 of the translated u3 per call, exact: native by default.** What is left translated in u3 is the cast and the values (1,250 to 1,550 calls a run at 84,000 to 100,000 ticks: the swept cast `0x817d8c90` is the next u3 cost).
