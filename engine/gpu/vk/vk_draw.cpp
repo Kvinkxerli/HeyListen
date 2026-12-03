@@ -1652,7 +1652,7 @@ Targets note_targets(const PipeNote& n) {
 }
 /// A note, appended (on a worker: the file is never touched on the replay thread)
 void state_record(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, const uint8_t color_types[8]);
-uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo);
+uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool occ_lean = false);
 void pipeline_note(uint64_t key, const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,
                    const uint8_t* color_types = nullptr) {
     static const bool off = getenv("RX_VK_NO_PROGRAM_CACHE") != nullptr;
@@ -2360,7 +2360,7 @@ static uint64_t pipeline_key_from(uint64_t seed, const Program& p, const NvnStat
     if (!dev.eds3_a2c) key = mix(key, (uint64_t)s.ms.a2c);
     return key;
 }
-uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool occ_lean = false) {
+uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool occ_lean) {
     return pipeline_key_from(mix(p.key, p.variant), p, s, at, topo, occ_lean);
 }
 // (Fritchii OccLean: strip the fragment shader from pipelines used on zero-color-write occlusion/depth-only draws
