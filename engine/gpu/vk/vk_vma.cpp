@@ -235,7 +235,14 @@ bool image_pool_tried = false;
 uint32_t image_type = UINT32_MAX;   // (the pools' memory type, once images_pool found it)
 // (RX_VK_IMAGE_BLOCK_MB=<n>, 16 and up: the block's size. VMA keeps one block empty for the next image, 128 MB of VRAM that a 64 MB block
 // would halve, at twice the memory objects: the driver allows ~4096, the imported pools take ~2400)
-const uint64_t kImageBlock = (getenv("RX_VK_IMAGE_BLOCK_MB") ? (uint64_t)std::max(16, atoi(getenv("RX_VK_IMAGE_BLOCK_MB"))) : 128u) << 20;
+uint64_t image_block_bytes() {
+    static const uint64_t sz = [] {
+        if (const char* e = getenv("RX_VK_IMAGE_BLOCK_MB")) return (uint64_t)std::max(16, atoi(e)) << 20;
+        const uint64_t vram = device_vram_bytes();
+        return (vram && vram <= (4ull << 30) + (768ull << 20) ? 32ull : 128ull) << 20;
+    }();
+    return sz;
+}
 
 // (hookshot) and the render targets' images in blocks of their own (texture_get's for a target: OoT's transient ones, made and let go
 // all the time). In the same blocks as the textures that stay, each one gone left a hole beside a texture that kept its block: the
@@ -263,9 +270,10 @@ VmaPool target_images_pool() {
     if (vmaFindMemoryTypeIndexForImageInfo(vma, &rep, &ai, &type) != VK_SUCCESS) return VK_NULL_HANDLE;
     VmaPoolCreateInfo pi{};
     pi.memoryTypeIndex = type;
-    pi.blockSize = kImageBlock;
+    const uint64_t block_sz = image_block_bytes();
+    pi.blockSize = block_sz;
     if (vmaCreatePool(vma, &pi, &target_image_pool) != VK_SUCCESS) target_image_pool = VK_NULL_HANDLE;
-    logf("vk: render targets' images from blocks of their own (%llu MB, memory type %u)%s", (unsigned long long)(kImageBlock >> 20),
+    logf("vk: render targets' images from blocks of their own (%llu MB, memory type %u)%s", (unsigned long long)(block_sz >> 20),
          type, target_image_pool ? "" : ": not made");
     return target_image_pool;
 }
@@ -287,10 +295,11 @@ VmaPool images_pool() {
     if (vmaFindMemoryTypeIndexForImageInfo(vma, &rep, &ai, &type) != VK_SUCCESS) return VK_NULL_HANDLE;
     VmaPoolCreateInfo pi{};
     pi.memoryTypeIndex = type;
-    pi.blockSize = kImageBlock;
+    const uint64_t block_sz = image_block_bytes();
+    pi.blockSize = block_sz;
     image_type = type;
     if (vmaCreatePool(vma, &pi, &image_pool) != VK_SUCCESS) image_pool = VK_NULL_HANDLE;
-    logf("vk: images from a pool of %llu MB blocks (memory type %u)%s", (unsigned long long)(kImageBlock >> 20), type,
+    logf("vk: images from a pool of %llu MB blocks (memory type %u)%s", (unsigned long long)(block_sz >> 20), type,
          image_pool ? "" : ": not made");
     return image_pool;
 }
@@ -308,7 +317,8 @@ VmaPool images_pool() {
 bool image_generations_on() {
     static const bool v = [] {
         const char* e = getenv("RX_VK_IMAGE_GENERATIONS");
-        const bool on = e && atoi(e) != 0;
+        const uint64_t vram = device_vram_bytes();
+        const bool on = e ? atoi(e) != 0 : (vram && vram <= (4ull << 30) + (768ull << 20));
         if (on) logf("vk: images in pools by generation, an empty generation given back with its blocks (RX_VK_IMAGE_GENERATIONS=1)");
         return on;
     }();
@@ -326,11 +336,19 @@ uint64_t gen_next = 1;
 std::unordered_map<VmaAllocation, std::pair<int, uint64_t>> gen_of;   // (an image's family and generation)
 int64_t st_gens_made = 0, st_gens_freed = 0;
 uint64_t gen_bytes() {
-    static const uint64_t v = (uint64_t)std::max(64, getenv("RX_VK_IMAGE_GEN_MB") ? atoi(getenv("RX_VK_IMAGE_GEN_MB")) : 512) << 20;
+    static const uint64_t v = [] {
+        if (const char* e = getenv("RX_VK_IMAGE_GEN_MB")) return (uint64_t)std::max(64, atoi(e)) << 20;
+        const uint64_t vram = device_vram_bytes();
+        return (vram && vram <= (4ull << 30) + (768ull << 20) ? 256ull : 512ull) << 20;
+    }();
     return v;
 }
 uint64_t gen_block() {
-    static const uint64_t v = (uint64_t)std::max(16, getenv("RX_VK_IMAGE_GEN_BLOCK_MB") ? atoi(getenv("RX_VK_IMAGE_GEN_BLOCK_MB")) : 64) << 20;
+    static const uint64_t v = [] {
+        if (const char* e = getenv("RX_VK_IMAGE_GEN_BLOCK_MB")) return (uint64_t)std::max(16, atoi(e)) << 20;
+        const uint64_t vram = device_vram_bytes();
+        return (vram && vram <= (4ull << 30) + (768ull << 20) ? 32ull : 64ull) << 20;
+    }();
     return v;
 }
 /// the pool images of that family go to now: the current generation's, a new one when it is full (gen_mu held)
@@ -412,8 +430,12 @@ void image_blocks_now(std::unordered_map<VkDeviceMemory, uint32_t>& images, uint
     *block_bytes = b, *alloc_bytes = a;
 }
 
-uint64_t big_image_bytes() {   // (TICK-023: RX_VK_BIG_IMAGE_MB, 16 by default; 0: none forced dedicated)
-    static const uint64_t big = (uint64_t)(getenv("RX_VK_BIG_IMAGE_MB") ? std::max(0, atoi(getenv("RX_VK_BIG_IMAGE_MB"))) : 16) << 20;
+uint64_t big_image_bytes() {   // (TICK-023: RX_VK_BIG_IMAGE_MB, 16 by default (8 on <=4.5GB); 0: none forced dedicated)
+    static const uint64_t big = [] {
+        if (const char* e = getenv("RX_VK_BIG_IMAGE_MB")) return (uint64_t)std::max(0, atoi(e)) << 20;
+        const uint64_t vram = device_vram_bytes();
+        return (vram && vram <= (4ull << 30) + (768ull << 20) ? 8ull : 16ull) << 20;
+    }();
     return big;
 }
 std::atomic<int> vram_alloc_failures{0};   // (TICK-023: images VRAM refused, read by the texture budget)

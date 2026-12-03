@@ -5666,7 +5666,7 @@ struct LoadClear {
 };
 thread_local LoadClear load_clear;
 bool load_clear_on() {
-    static const bool v = getenv("RX_VK_LOAD_CLEAR") && atoi(getenv("RX_VK_LOAD_CLEAR")) != 0;
+    static const bool v = !getenv("RX_VK_LOAD_CLEAR") || atoi(getenv("RX_VK_LOAD_CLEAR")) != 0;
     return v;
 }
 /// Whether begin_pass would go on with the pass that is open (the same targets)

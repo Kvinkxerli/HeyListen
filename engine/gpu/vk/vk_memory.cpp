@@ -161,7 +161,7 @@ struct Pool {
     static uint64_t heat_of(uint64_t size) {
         static const uint64_t cap = [] {
             const char* e = getenv("RX_VK_MIRROR_HEAT_CAP_KB");
-            return e && atoll(e) > 0 ? (uint64_t)atoll(e) << 10 : 1ull << 20;
+            return e && atoll(e) > 0 ? (uint64_t)atoll(e) << 10 : (16ull << 20);
         }();
         return std::min(size, cap);
     }
@@ -5291,7 +5291,7 @@ uint64_t mirror_budget() {
         const uint64_t vram = device_vram_bytes();
         // (cards of 6 GB or less only: on 8 GB ones, a 3070 or a 4060, the game's memory read over PCIe instead left the GPU at a few
         // percent and the frame stuttering)
-        if (vram && vram <= (6ull << 30) + (512ull << 20)) return vram / 8;
+        if (vram && vram <= (6ull << 30) + (512ull << 20)) return std::min<uint64_t>(vram / 5, 640ull << 20);
         return vram ? std::min<uint64_t>(vram / 4, 3072ull << 20) : (uint64_t)(3072ull << 20);
     }();
     // (the Insert menu's quality preset sets one, 256 MB at Minimum (4GB): it was never read, and an 8 GB card kept ~2 GB of
@@ -8049,7 +8049,7 @@ uint64_t st_remade_bytes = 0;
 bool mirror_sticky_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_MIRROR_STICKY");
-        const bool v = e && atoi(e) != 0;
+        const bool v = !e || atoi(e) != 0;
         logf("vk: mirrors made again soon after going: %s (RX_VK_MIRROR_STICKY)", v ? "kept against the VRAM rule" : "given back as before");
         return v;
     }();
@@ -8529,7 +8529,7 @@ void mirrors_give_back(uint64_t want_bytes) {   // (pools_mu held)
         // the blocks free, and the mirrors went and came back ~3 times a second
         static const bool count_free = [] {
             const char* e = getenv("RX_VK_MIRROR_VRAM_FREE");
-            const bool v = e && atoi(e) != 0;
+            const bool v = !e || atoi(e) != 0;
             logf("vk: the mirrors' VRAM rule: %s (RX_VK_MIRROR_VRAM_FREE)", v ? "the free space in VMA's blocks counted as free" : "by the blocks, as before");
             return v;
         }();
@@ -8989,10 +8989,12 @@ uint64_t mirror_hot_bytes() {   // (RX_VK_MIRROR_HOT_MB, 64: a pool's heat, boun
     static const uint64_t hot = (uint64_t)(getenv("RX_VK_MIRROR_HOT_MB") ? std::max(1, atoi(getenv("RX_VK_MIRROR_HOT_MB"))) : 64) << 20;
     return hot;
 }
-uint64_t mirror_small_cap() {   // (RX_VK_MIRROR_SMALL_PCT, 70: the share of the budget pools that are not hot may fill)
+uint64_t mirror_small_cap() {   // (RX_VK_MIRROR_SMALL_PCT, 70 (45 on <=6.5GB): the share of the budget pools that are not hot may fill)
     static const uint64_t pct = [] {
         const char* e = getenv("RX_VK_MIRROR_SMALL_PCT");
-        const int v = e ? atoi(e) : 70;
+        const uint64_t vram = device_vram_bytes();
+        const int def_pct = (vram && vram <= (6ull << 30) + (512ull << 20)) ? 45 : 70;
+        const int v = e ? atoi(e) : def_pct;
         return (uint64_t)(v > 0 && v < 100 ? v : 100);
     }();
     return pct >= 100 ? UINT64_MAX : mirror_budget() / 100 * pct;
@@ -9030,7 +9032,7 @@ void mirrors_by_heat() {   // (pools_mu held)
         size_t take = 0;
         while (take < cold.size() && mirror_bytes - std::min(room, mirror_bytes) + n > budget)
             room += cold[take]->hi - cold[take]->lo, cost += __atomic_load_n(&cold[take]->heat, __ATOMIC_RELAXED), take++;
-        if (mirror_bytes - std::min(room, mirror_bytes) + n > budget || cost > wh / 2) {   // (not enough colder room: as before)
+        if (mirror_bytes - std::min(room, mirror_bytes) + n > budget || cost > wh) {   // (not enough colder room: as before)
             static int told;
             if (n >= (32ull << 20) && told++ < 24)
                 logf("vk: mirrors by heat: pool %#llx (%llu MB, heat %llu KB) given no room: %zu colder mirrors, %llu MB of them taken "

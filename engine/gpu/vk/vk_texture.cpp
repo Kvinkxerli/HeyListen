@@ -3229,7 +3229,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         // coordinates sees the same map at up to bucket / 2 texels more or fewer a side
         static const uint32_t bucket = [] {
             const char* e = getenv("RX_VK_DEPTH_BUCKET");
-            const uint32_t v = e ? (uint32_t)std::clamp(atoi(e), 0, 1024) : 0;
+            const uint32_t v = e ? (uint32_t)std::clamp(atoi(e), 0, 1024) : 128u;
             if (v) logf("vk: sliding depth-only targets made at multiples of %u texels (RX_VK_DEPTH_BUCKET)", v);
             return v;
         }();
@@ -3827,7 +3827,7 @@ void game_fragment_barrier(VkCommandBuffer cmd) {
 // buffers of their own, submitted in order (vk_replay.cpp), so a thread's own window is the command buffer's window.
 int hazard_mode() {
     static const int v = [] {
-        const int e = getenv("RX_VK_BARRIER_HAZARD") ? atoi(getenv("RX_VK_BARRIER_HAZARD")) : 0;
+        const int e = getenv("RX_VK_BARRIER_HAZARD") ? atoi(getenv("RX_VK_BARRIER_HAZARD")) : 3;
         const int m = e == 1 ? 1 : e;
         if (m & 1)
             logf("vk: barriers with no hazard (RX_VK_BARRIER_HAZARD=%d): the game's own barriers folded into the next barrier of "
