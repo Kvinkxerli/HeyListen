@@ -5291,7 +5291,7 @@ uint64_t mirror_budget() {
         const uint64_t vram = device_vram_bytes();
         // (cards of 6 GB or less only: on 8 GB ones, a 3070 or a 4060, the game's memory read over PCIe instead left the GPU at a few
         // percent and the frame stuttering)
-        if (vram && vram <= (6ull << 30) + (512ull << 20)) return std::min<uint64_t>(vram / 5, 640ull << 20);
+        if (vram && vram <= (6ull << 30) + (512ull << 20)) return std::min<uint64_t>(vram / 6, 480ull << 20);
         return vram ? std::min<uint64_t>(vram / 4, 3072ull << 20) : (uint64_t)(3072ull << 20);
     }();
     // (the Insert menu's quality preset sets one, 256 MB at Minimum (4GB): it was never read, and an 8 GB card kept ~2 GB of
@@ -8535,8 +8535,8 @@ void mirrors_give_back(uint64_t want_bytes) {   // (pools_mu held)
         }();
         uint64_t used = 0, allowed = 0, block_free = 0;
         const bool known = vram_usage(&used, &allowed, &block_free);
-        if (count_free) used -= std::min(used, block_free);
-        vram_tight = known && allowed && used > allowed / 100 * 80;
+        if (count_free) used -= std::min(used, block_free / 2);
+        vram_tight = known && allowed && used > allowed / 100 * 85;
     }
     const uint64_t want_own = want_bytes;   // (TICK-057: what the mirrors' own budget needs, without the VRAM rule)
     if (vram_tight) want_bytes = std::max(want_bytes, mirror_budget());
@@ -8993,7 +8993,7 @@ uint64_t mirror_small_cap() {   // (RX_VK_MIRROR_SMALL_PCT, 70 (45 on <=6.5GB): 
     static const uint64_t pct = [] {
         const char* e = getenv("RX_VK_MIRROR_SMALL_PCT");
         const uint64_t vram = device_vram_bytes();
-        const int def_pct = (vram && vram <= (6ull << 30) + (512ull << 20)) ? 45 : 70;
+        const int def_pct = (vram && vram <= (6ull << 30) + (512ull << 20)) ? 35 : 70;
         const int v = e ? atoi(e) : def_pct;
         return (uint64_t)(v > 0 && v < 100 ? v : 100);
     }();

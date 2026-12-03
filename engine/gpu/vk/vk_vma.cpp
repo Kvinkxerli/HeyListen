@@ -317,8 +317,7 @@ VmaPool images_pool() {
 bool image_generations_on() {
     static const bool v = [] {
         const char* e = getenv("RX_VK_IMAGE_GENERATIONS");
-        const uint64_t vram = device_vram_bytes();
-        const bool on = e ? atoi(e) != 0 : (vram && vram <= (4ull << 30) + (768ull << 20));
+        const bool on = e && atoi(e) != 0;
         if (on) logf("vk: images in pools by generation, an empty generation given back with its blocks (RX_VK_IMAGE_GENERATIONS=1)");
         return on;
     }();

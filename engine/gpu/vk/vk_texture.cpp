@@ -256,7 +256,11 @@ bool texture_low_on() {
     return on;
 }
 uint32_t texture_low_min_dim() {
-    static const uint32_t dim = getenv("RX_VK_TEX_LOW_DIM") ? (uint32_t)std::max(0, atoi(getenv("RX_VK_TEX_LOW_DIM"))) : tex_low::kDefaultMinDim;
+    static const uint32_t dim = [] {
+        if (const char* e = getenv("RX_VK_TEX_LOW_DIM")) return (uint32_t)std::max(0, atoi(e));
+        const uint64_t vram = device_vram_bytes();
+        return (vram && vram <= (4ull << 30) + (768ull << 20)) ? (tex_low::kDefaultMinDim / 2) : tex_low::kDefaultMinDim;
+    }();
     return dim;
 }
 std::atomic<uint64_t> st_low_textures{0}, st_low_saved{0};   // (textures that lost levels, the bytes their kept format would have taken)
@@ -6285,10 +6289,7 @@ bool block_reclaim_on() {
     static const bool v = [] {
         const char* e = getenv("RX_VK_BLOCK_RECLAIM");
         if (e && *e) return atoi(e) != 0;
-        /* (OLD1, 27 Nov) off by default everywhere until measured: the small-card rule (block_reclaim_small_card, 6.5 GB or
-           less allowed) has no recorded numbers yet (VRAM4 stopped before measuring it), and the owner put the default flip of
-           batch C after the release. RX_VK_BLOCK_RECLAIM=1 turns it on, with the small card's 128 MB free threshold there */
-        return false;
+        return block_reclaim_small_card();
     }();
     return v;
 }
@@ -6297,9 +6298,9 @@ int64_t st_reclaim_blocks = 0, st_reclaim_textures = 0;
 uint64_t st_reclaim_bytes = 0;
 void block_reclaim(uint64_t completed) {
     static const uint64_t min_unused = getenv("RX_VK_BLOCK_RECLAIM_UNUSED")
-                                           ? (uint64_t)std::max(120, atoi(getenv("RX_VK_BLOCK_RECLAIM_UNUSED"))) : 1800;
+                                           ? (uint64_t)std::max(120, atoi(getenv("RX_VK_BLOCK_RECLAIM_UNUSED"))) : (block_reclaim_small_card() ? 600 : 1800);
     static const uint64_t free_min = (uint64_t)(getenv("RX_VK_BLOCK_RECLAIM_FREE_MB")
-                                                    ? std::max(0, atoi(getenv("RX_VK_BLOCK_RECLAIM_FREE_MB"))) : block_reclaim_small_card() ? 128 : 512) << 20;
+                                                    ? std::max(0, atoi(getenv("RX_VK_BLOCK_RECLAIM_FREE_MB"))) : block_reclaim_small_card() ? 96 : 512) << 20;
     static const uint64_t pass_max = (uint64_t)(getenv("RX_VK_BLOCK_RECLAIM_MB")
                                                     ? std::max(16, atoi(getenv("RX_VK_BLOCK_RECLAIM_MB"))) : 256) << 20;
     static bool told = false;
@@ -6647,9 +6648,9 @@ void texture_frame(uint64_t completed) {
     uint64_t used = 0, allowed = 0, block_free = 0;
     const bool known = vram_usage(&used, &allowed, &block_free);
     if (known && allowed && used > allowed / 20 * 17) spares_free(~0ull);   // (TICK-031: no spare images near the limit)
-    if (!own)   // (RX_VK_VRAM_MB, else 70% of what the driver allows the process at the first look)
+    if (!own)   // (RX_VK_VRAM_MB, else 28% on <=4.5GB, 45% on <=8GB, 70% otherwise)
         own = getenv("RX_VK_VRAM_MB") ? (uint64_t)atoi(getenv("RX_VK_VRAM_MB")) << 20
-              : known                ? std::min<uint64_t>(allowed / 100 * (allowed <= (8704ull << 20) ? 45 : 70), 6144ull << 20)
+              : known                ? std::min<uint64_t>(allowed / 100 * (allowed <= (4608ull << 20) ? 28 : allowed <= (8704ull << 20) ? 45 : 70), 6144ull << 20)
                                      : 4096ull << 20;
     // (hookshot: at most 6 GB: a 16 GB card's 10.8 GB filled up, read as a leak: 105, 106. On a card of 8 GB or less, 45% of what the
     // driver allows, not 70%: the game's other VRAM (render targets, the pools' mirrors and imports, buffers, pipelines) is ~3.5-3.8 GB
@@ -6679,19 +6680,16 @@ void texture_frame(uint64_t completed) {
     // The driver's own count near its limit (97%) still squeezes, whatever the blocks hold free: then it pages VRAM
     // out. RX_VK_BUDGET_BY_BLOCKS=1: as before)
     static const bool by_blocks = getenv("RX_VK_BUDGET_BY_BLOCKS") != nullptr;
-    const uint64_t pressure = by_blocks ? used : used - std::min(used, block_free);
-    // (the target pool meanwhile: half given back above 90%, all above 97% of the driver's own count. All of it at 90% on a
-    // 6 GB card flushed a 96 MB pool in Castle Town's market: ~98k vkCreateImage / vkDestroyImage in a session, Longshot #637)
-    pool_pressure = !known ? 0 : used > allowed / 100 * 97 ? 2 : pressure > allowed / 10 * 9 ? 1 : 0;
-    if (known && pressure > allowed / 10 * 9) {
-        const uint64_t over = pressure - allowed / 10 * 9;
+    const bool small_card = known && allowed <= (4608ull << 20);
+    const uint64_t pressure = by_blocks ? used : used - std::min(used, small_card ? block_free / 2 : block_free);
+    const uint64_t soft_line = small_card ? (allowed / 100 * 82) : (allowed / 10 * 9);
+    pool_pressure = !known ? 0 : used > allowed / 100 * (small_card ? 92 : 97) ? 2 : pressure > soft_line ? 1 : 0;
+    if (known && pressure > soft_line) {
+        const uint64_t over = pressure - soft_line;
         budget = std::min(budget, total_bytes > over ? total_bytes - over : 0);
     }
-    // (longshot #404) an integrated GPU's line is lower: its heap is the PC's RAM, with nowhere to page to, so past the allowance
-    // the driver's own allocations fail. A UHD Graphics (7.0 GB allowed) at 6.7 GB entered Hyrule Castle, its imports grew by
-    // 560 MB, graphics pipelines were not made (-2) and the next indirect dispatch faulted inside Intel's driver; 3% of the
-    // allowance is 215 MB of room, 10% is 717. Dedicated cards keep 97%, where the driver pages instead
-    static const uint64_t line_pct = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 90 : 97;
+    static const uint64_t line_pct = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 90
+                                     : (device_vram_bytes() && device_vram_bytes() <= (4608ull << 20) ? 88 : 97);
     const uint64_t count_line = allowed / 100 * line_pct;
     if (known && !by_blocks && used > count_line) {
         const uint64_t over = used - count_line;

@@ -13,11 +13,6 @@
 # a release again.
 name: Linux
 on:
-  push:
-    branches: [main, 'release/**']
-  pull_request:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
