@@ -751,7 +751,7 @@ bool create_device() {
                 }
             fclose(f);   // (once: the PR closed it twice when the row said Auto)
         }
-        return v == 2 || (v == 0 && dev.props.vendorID != 0x10de);   // (Auto: off on NVIDIA, on elsewhere)
+        return v != 1;   // (Auto and On: on)
     }();
     const bool robust_ok = robust && robust2.robustBufferAccess2 && f.features.robustBufferAccess;
     robust2.robustBufferAccess2 = robust_ok ? VK_TRUE : VK_FALSE;

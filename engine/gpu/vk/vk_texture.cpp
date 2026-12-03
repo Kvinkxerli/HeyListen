@@ -258,8 +258,7 @@ bool texture_low_on() {
 uint32_t texture_low_min_dim() {
     static const uint32_t dim = [] {
         if (const char* e = getenv("RX_VK_TEX_LOW_DIM")) return (uint32_t)std::max(0, atoi(e));
-        const uint64_t vram = device_vram_bytes();
-        return (vram && vram <= (4ull << 30) + (768ull << 20)) ? (tex_low::kDefaultMinDim / 2) : tex_low::kDefaultMinDim;
+        return tex_low::kDefaultMinDim;
     }();
     return dim;
 }
@@ -617,9 +616,13 @@ struct Arena {
     uint8_t* mapped = nullptr;
     uint64_t size = 0, used = 0, value = 0;   // value: the last submission that reads it
     std::chrono::steady_clock::time_point used_at;   // (when it last staged something)
+    bool in_bar = false;   // (RX_VK_STAGING_HOST budget-aware: placed in the small device-local host-visible heap)
 };
 std::vector<Arena> arenas;
-constexpr uint64_t kArena = 64ull << 20;
+uint64_t staging_arena_bytes() {
+    static const uint64_t sz = (device_vram_bytes() && device_vram_bytes() <= (4ull << 30) + (768ull << 20)) ? (32ull << 20) : (64ull << 20);
+    return sz;
+}
 // (every arena staging() made, and the time making them took: the memory line's "made so far")
 std::atomic<uint64_t> st_arena_makes{0};
 std::atomic<int64_t> st_arena_make_ns{0};
@@ -671,12 +674,29 @@ Staging staging(uint64_t n, uint64_t align = 256) {
         }
     }
     Arena a;
-    a.size = std::max(kArena, uint64_t((n + 0xFFFFF) & ~0xFFFFFull));
+    a.size = std::max(staging_arena_bytes(), uint64_t((n + 0xFFFFF) & ~0xFFFFFull));
     void* m = nullptr;
     MemKindScope mem_kind_(MemKind::Staging);   // (TICK-038: RX_VK_RES_LOG)
     const auto t_make = std::chrono::steady_clock::now();
-    if (!create_buffer(a.size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, a.buffer,
-                       a.allocation, &m) || !m)
+    // (RX_VK_STAGING_HOST) without resizable BAR the DEVICE_LOCAL | HOST_VISIBLE heap is 256 MB (RX 9070 XT, BAR0 256 MB), and two
+    // 64 MB arenas kept through the Market took it to 347 of 256 MB with the recording streams and the page table. Also on <= 4.5 GB
+    // VRAM cards, spill staging arenas to host memory once VRAM exceeds 75% so textures and mirrors keep priority over staging.
+    static const int staging_mode = [] {   // (0 as before, 1 always system memory, 2 budget-aware)
+        const char* e = getenv("RX_VK_STAGING_HOST");
+        const uint64_t bar = bar_heap_size();
+        const bool small_bar = bar && bar <= (512ull << 20);
+        const int m = e ? (atoi(e) != 0 ? 1 : 0) : (small_bar && bar_heap_budgeted() ? 2 : 0);
+        if (m) logf("vk: staging arenas: %s (RX_VK_STAGING_HOST; the device-local host-visible heap is %llu MB)",
+                    m == 1 ? "in system memory" : "in system memory when the device-local host-visible heap has no room", (unsigned long long)(bar >> 20));
+        return m;
+    }();
+    uint64_t v_used = 0, v_allowed = 0;
+    const bool vram_tight = vram_usage(&v_used, &v_allowed) && v_allowed && v_allowed <= (4ull << 30) + (512ull << 20) &&
+                            v_used + a.size > v_allowed / 4 * 3;
+    const bool staging_host = staging_mode == 1 || (staging_mode == 2 && !bar_heap_fits(a.size)) || vram_tight;
+    if (!(staging_host ? create_buffer_host(a.size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, a.buffer, a.allocation, &m)
+                       : create_buffer(a.size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, a.buffer,
+                                       a.allocation, &m)) || !m)
         return {};
     {   // (hookshot: what making a staging arena costs the replay thread: on a card with resizable BAR it is VRAM the driver hands
         // out, and a scene change made several right after the idle ones were freed)
@@ -687,6 +707,7 @@ Staging staging(uint64_t n, uint64_t align = 256) {
         if (ms > 5 && slow_logged++ < 24) logf("vk: a staging arena of %llu MB took %.1f ms to make", (unsigned long long)(a.size >> 20), ms);
     }
     a.mapped = (uint8_t*)m;
+    a.in_bar = staging_mode == 2 && !staging_host;
     a.value = rec_value, a.used = n;
     a.used_at = std::chrono::steady_clock::now();
     arenas.push_back(a);
@@ -3233,7 +3254,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         // coordinates sees the same map at up to bucket / 2 texels more or fewer a side
         static const uint32_t bucket = [] {
             const char* e = getenv("RX_VK_DEPTH_BUCKET");
-            const uint32_t v = e ? (uint32_t)std::clamp(atoi(e), 0, 1024) : 128u;
+            const uint32_t v = e ? (uint32_t)std::clamp(atoi(e), 0, 1024) : 0u;
             if (v) logf("vk: sliding depth-only targets made at multiples of %u texels (RX_VK_DEPTH_BUCKET)", v);
             return v;
         }();
@@ -3403,10 +3424,14 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             x.format = VK_FORMAT_BC3_UNORM_BLOCK;
             if (bc17) {
                 // (TICK-031) BC1 (4 bits a texel) for blocks of 6x6 texels and more (3.6 bits a texel or less) none of whose
-                // blocks has alpha; else BC7 (8): ASTC 4x4's size, alpha kept. RX_VK_ASTC_NO_BC1=1: BC7 for all
+                // blocks has alpha, and also opaque 5x5 blocks on <=6.5 GB cards; else BC7 (8): ASTC 4x4's size, alpha kept. RX_VK_ASTC_NO_BC1=1: BC7 for all
                 x.format = VK_FORMAT_BC7_UNORM_BLOCK;
                 static const bool no_bc1 = getenv("RX_VK_ASTC_NO_BC1") != nullptr;
-                if (bc1_ok && !no_bc1 && bw * bh >= 36) {
+                static const int min_block_px = [] {
+                    const uint64_t vram = device_vram_bytes();
+                    return (vram && vram <= (6ull << 30) + (512ull << 20)) ? 25 : 36;
+                }();
+                if (bc1_ok && !no_bc1 && bw * bh >= min_block_px) {
                     const auto t0 = std::chrono::steady_clock::now();
                     const int a = astc_storage_alpha(t->gpu, t->L.size);
                     astc_bc_st.scan_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -3831,7 +3856,7 @@ void game_fragment_barrier(VkCommandBuffer cmd) {
 // buffers of their own, submitted in order (vk_replay.cpp), so a thread's own window is the command buffer's window.
 int hazard_mode() {
     static const int v = [] {
-        const int e = getenv("RX_VK_BARRIER_HAZARD") ? atoi(getenv("RX_VK_BARRIER_HAZARD")) : 3;
+        const int e = getenv("RX_VK_BARRIER_HAZARD") ? atoi(getenv("RX_VK_BARRIER_HAZARD")) : 0;
         const int m = e == 1 ? 1 : e;
         if (m & 1)
             logf("vk: barriers with no hazard (RX_VK_BARRIER_HAZARD=%d): the game's own barriers folded into the next barrier of "
@@ -6503,6 +6528,8 @@ void texture_frame(uint64_t completed) {
             return (vram_usage(&used, &allowed) && allowed <= (6ull << 30) + (512ull << 20) ? 64ull : 256ull) << 20;
         }();
         uint64_t kept = 0;
+        bool bar_over = false;
+        for (const Arena& x : arenas) if (x.in_bar) { bar_over = bar_heap_over(); break; }
         for (auto it = arenas.begin(); it != arenas.end();) {
             const bool idle = it->value <= completed && it->value != rec_value;
             // (and one nothing has staged into for 30 s: Kokiri Forest's gameplay stages next to nothing, and the 64 MB it kept are VRAM
@@ -6518,7 +6545,7 @@ void texture_frame(uint64_t completed) {
             static const int64_t burst_s = getenv("RX_VK_STAGING_BURST_S") ? atoll(getenv("RX_VK_STAGING_BURST_S")) : 2;
             const bool recent = burst_s && !pool_pressure && std::chrono::steady_clock::now() - it->used_at < std::chrono::seconds(burst_s);
             const uint64_t allowed = recent ? std::max<uint64_t>(keep, 256ull << 20) : keep;
-            if (idle && (it->size > kArena || kept + it->size > allowed || stale)) {
+            if (idle && (it->size > staging_arena_bytes() || kept + it->size > allowed || stale || (it->in_bar && bar_over))) {
                 destroy_buffer(it->buffer, it->allocation);
                 it = arenas.erase(it);
                 continue;

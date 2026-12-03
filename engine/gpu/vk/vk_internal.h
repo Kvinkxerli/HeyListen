@@ -699,6 +699,8 @@ uint64_t big_image_bytes();
 /// the rest of it free; RX_VK_BLOCK_BUFFERS=1: as before)
 bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, VkBuffer& buffer,
                    VmaAllocation& allocation, void** mapped, bool dedicated = false);
+/// A mapped buffer in system memory (write-combined, written once and read by the GPU): a staging arena under RX_VK_STAGING_HOST
+bool create_buffer_host(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, void** mapped);
 void destroy_buffer(VkBuffer buffer, VmaAllocation allocation);
 /// A buffer in VRAM only (within the driver's budget), or false
 bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, bool dedicated = false);
@@ -710,6 +712,14 @@ bool vram_usage(uint64_t* used, uint64_t* budget, uint64_t* block_free = nullptr
 bool vram_usage_now(uint64_t* used, uint64_t* budget);
 /// the system-memory heaps the GPU reaches: used, and what the driver allows (vk_vma.cpp)
 bool system_heap_usage(uint64_t* used, uint64_t* budget);
+/// The largest heap with a DEVICE_LOCAL | HOST_VISIBLE memory type (the BAR without resizable BAR): its size, and whether
+/// `bytes` more fit in it under the driver's budget with 32 MB to spare (RX_VK_STAGING_HOST's budget-aware placement)
+uint64_t bar_heap_size();
+bool bar_heap_fits(uint64_t bytes);
+/// Whether the driver tells that heap's budget (VK_EXT_memory_budget): without it the placement stays as before
+bool bar_heap_budgeted();
+/// Whether that heap's use is over the driver's budget now
+bool bar_heap_over();
 void vma_log_heaps();
 /// (LAP2, vk_trace.cpp: HOS_VK_TRACE=<file>) every Vulkan call that returns an error told, the memory and device calls in a ring file;
 /// the last error this thread's wrapped calls saw (0: none), a note into the ring

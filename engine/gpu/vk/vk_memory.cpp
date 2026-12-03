@@ -5291,7 +5291,7 @@ uint64_t mirror_budget() {
         const uint64_t vram = device_vram_bytes();
         // (cards of 6 GB or less only: on 8 GB ones, a 3070 or a 4060, the game's memory read over PCIe instead left the GPU at a few
         // percent and the frame stuttering)
-        if (vram && vram <= (6ull << 30) + (512ull << 20)) return std::min<uint64_t>(vram / 6, 480ull << 20);
+        if (vram && vram <= (6ull << 30) + (512ull << 20)) return std::min<uint64_t>(vram / 5, 592ull << 20);
         return vram ? std::min<uint64_t>(vram / 4, 3072ull << 20) : (uint64_t)(3072ull << 20);
     }();
     // (the Insert menu's quality preset sets one, 256 MB at Minimum (4GB): it was never read, and an 8 GB card kept ~2 GB of
@@ -8993,7 +8993,7 @@ uint64_t mirror_small_cap() {   // (RX_VK_MIRROR_SMALL_PCT, 70 (45 on <=6.5GB): 
     static const uint64_t pct = [] {
         const char* e = getenv("RX_VK_MIRROR_SMALL_PCT");
         const uint64_t vram = device_vram_bytes();
-        const int def_pct = (vram && vram <= (6ull << 30) + (512ull << 20)) ? 35 : 70;
+        const int def_pct = (vram && vram <= (6ull << 30) + (512ull << 20)) ? 30 : 70;
         const int v = e ? atoi(e) : def_pct;
         return (uint64_t)(v > 0 && v < 100 ? v : 100);
     }();
@@ -9435,13 +9435,15 @@ bool shadow_room(uint64_t n) {   // (the shadows' budget, and VRAM 85% full at m
     static const uint64_t cap = [] {
         if (const char* e = getenv("RX_VK_WB_SHADOW_MB")) return (uint64_t)atoll(e) << 20;
         uint64_t used = 0, allowed = 0;
+        if (vram_usage(&used, &allowed) && allowed && allowed <= (4ull << 30) + (512ull << 20)) return (uint64_t)96 << 20;
         const uint64_t eighth = vram_usage(&used, &allowed) && allowed ? allowed / 8 : (uint64_t)512 << 20;   // (unsigned long on Linux)
         // (an integrated GPU's VRAM is the system's RAM: 512 MB at most there)
         return dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? std::min<uint64_t>(eighth, (uint64_t)512 << 20) : eighth;
     }();
     if (shadow_bytes + n > cap) return false;
     uint64_t used = 0, allowed = 0;
-    return !(vram_usage(&used, &allowed) && allowed && used + n > allowed / 100 * 85);
+    const uint64_t pct = (allowed && allowed <= (4ull << 30) + (512ull << 20)) ? 82 : 85;
+    return !(vram_usage(&used, &allowed) && allowed && used + n > allowed / 100 * pct);
 }
 bool shadow_make(Pool& p) {
     const uint64_t n = p.hi - p.lo;
@@ -9466,7 +9468,8 @@ void shadows_check_room() {
     static int64_t n;
     if (!shadow_bytes || ++n % 120) return;
     uint64_t used = 0, allowed = 0;
-    if (!vram_usage(&used, &allowed) || !allowed || used <= allowed / 100 * 95) return;
+    const uint64_t line = (vram_usage(&used, &allowed) && allowed && allowed <= (4ull << 30) + (512ull << 20)) ? 86 : 95;
+    if (!allowed || used <= allowed / 100 * line) return;
     const uint64_t had = shadow_bytes;
     for (auto& [lo, p] : imported) shadow_free(p);
     for (auto& nh : retired_pools) shadow_free(nh.mapped());

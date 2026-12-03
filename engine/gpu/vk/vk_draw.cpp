@@ -644,6 +644,14 @@ VkDescriptorPool make_pool(uint32_t shift = 0, bool force = false) {
 constexpr VkBufferUsageFlags kStreamUse = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;   // (vertex too: a binding served from a copy, gpu_buffer_bind)
+bool stream_host_on() {
+    static const bool on = [] {
+        if (const char* e = getenv("RX_VK_STREAM_HOST")) return atoi(e) != 0;
+        const uint64_t vram = device_vram_bytes();
+        return vram != 0 && vram <= (4ull << 30) + (768ull << 20);
+    }();
+    return on;
+}
 /// The recording goes on in its next stream (made when the slot has none yet, twice the last one's size up to 32 MB, or the size asked)
 bool stream_next(uint64_t need) {
     RecordingRes& r = *cur;
@@ -655,7 +663,10 @@ bool stream_next(uint64_t need) {
         s.size = std::max<uint64_t>((need + (1u << 20) - 1) & ~((1ull << 20) - 1), std::min<uint64_t>(r.size * 2, 32ull << 20));
         void* mapped = nullptr;
         MemKindScope mem_kind_(MemKind::Stream);   // (TICK-038: RX_VK_RES_LOG)
-        if (!create_buffer(s.size, kStreamUse, true, s.buffer, s.alloc, &mapped, true) || !mapped) return false;
+        const bool ok = stream_host_on()
+                            ? create_buffer_host(s.size, kStreamUse, s.buffer, s.alloc, &mapped)
+                            : create_buffer(s.size, kStreamUse, true, s.buffer, s.alloc, &mapped, true);
+        if (!ok || !mapped) return false;
         s.mapped = (uint8_t*)mapped;
         stream_extra += s.size, stream_grown++;
         static int logged;
@@ -914,7 +925,11 @@ std::atomic<int64_t> pcache_new_total{0};
 // its place, created from the play file above (FOOT3), so that a later session finds the pipelines play built instead of compiling
 // them. The file on disk stays as it was: the next start's precompile finds it all again.
 bool pcache_release_wanted() {
-    static const bool v = getenv("RX_VK_PCACHE_RELEASE") && atoi(getenv("RX_VK_PCACHE_RELEASE")) != 0;
+    static const bool v = [] {
+        if (const char* e = getenv("RX_VK_PCACHE_RELEASE")) return atoi(e) != 0;
+        const uint64_t vram = device_vram_bytes();
+        return vram != 0 && vram <= (6ull << 30) + (512ull << 20);
+    }();
     return v;
 }
 // (FOOT3, 27 Nov) The release destroys the cache it replaces. It ran on the precompile's last worker, which the start does not wait
@@ -1376,7 +1391,7 @@ bool precompile_compute_quick(VkComputePipelineCreateInfo& ci) {
     return true;
 }
 VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part = -1,
-                          bool* cold = nullptr);
+                          bool* cold = nullptr, bool occ_lean = false);
 // (longshot #252) vkCreateShaderModule has no guard of its own. Translation workers call it, and on Windows their stack into
 // igvk64 is short: an access violation there ends the process. The same answer as the pipeline guards: that program is left out.
 #ifdef _WIN32
@@ -2284,7 +2299,7 @@ bool pipe_same(uint64_t prog, uint64_t variant, int topo, uint32_t samples, int 
     return true;
 }
 struct PipeFast {
-    bool on = false;
+    bool on = false, lean = false;
     PipeEntry* pe = nullptr;
     uint64_t key = 0;   // (the pipeline's key as it was recorded: the zone recorder's own note of the fast hit)
     uint64_t prog = 0, variant = 0;
@@ -2314,7 +2329,9 @@ const Shader::Info* vertex_info(const Program& p) {
 /// (TICK-008) The identity of a graphics pipeline: what is baked into it (the rest is dynamic state). The precompile makes it again from a note's
 /// state and does not trust the key the note was written with
 /// (the key from the program's own seed: pipeline_key's, or the ledger's, whose seed is the program's fingerprint)
-static uint64_t pipeline_key_from(uint64_t seed, const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {
+static uint64_t pipeline_key_from(uint64_t seed, const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,
+                                  bool occ_lean = false) {
+    if (occ_lean) seed = mix(seed, 0x4F43434C45414Eull);
     if (at.n < 0 || at.n > 8) return 0;   // (hookshot: at most 8 colour targets)
     const int topo_c = topology_class(topo);
     uint64_t key = mix(seed, (uint64_t)topo_c << 8 | (uint64_t)at.samples);
@@ -2343,8 +2360,48 @@ static uint64_t pipeline_key_from(uint64_t seed, const Program& p, const NvnStat
     if (!dev.eds3_a2c) key = mix(key, (uint64_t)s.ms.a2c);
     return key;
 }
-uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo) {
-    return pipeline_key_from(mix(p.key, p.variant), p, s, at, topo);
+uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool occ_lean = false) {
+    return pipeline_key_from(mix(p.key, p.variant), p, s, at, topo, occ_lean);
+}
+// (Fritchii OccLean: strip the fragment shader from pipelines used on zero-color-write occlusion/depth-only draws
+// whose fragment stage has no discard, frag-depth/sample-mask write, or memory/image stores)
+bool occ_lean_on() {
+    static const bool on = !getenv("RX_VK_OCC_LEAN") || atoi(getenv("RX_VK_OCC_LEAN")) != 0;
+    return on;
+}
+bool program_occ_lean_ok(const Program& p) {
+    thread_local std::unordered_map<uint64_t, bool> known;
+    const uint64_t id = p.key ^ (p.variant * 0x9E3779B97F4A7C15ull);
+    if (const auto it = known.find(id); it != known.end()) return it->second;
+    bool has_fs = false, has_other = false, ok = !p.compute && !p.mesh && !p.fallback && p.stages.size() >= 2;
+    if (ok) {
+        for (const Stage& st : p.stages) {
+            if (st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) {
+                has_other = true;
+                continue;
+            }
+            has_fs = true;
+            const Shader::Info& i = st.info;
+            const auto written = [](const auto& ds) {
+                return std::any_of(ds.begin(), ds.end(), [](const auto& d) { return d.is_written; });
+            };
+            if (i.uses_demote_to_helper_invocation || i.stores_frag_depth || i.stores_sample_mask ||
+                i.stores_global_memory || i.uses_atomic_image_u32 || i.uses_global_increment ||
+                i.uses_global_decrement || i.uses_shared_increment || i.uses_shared_decrement ||
+                written(i.storage_buffers_descriptors) || written(i.image_descriptors) || written(i.image_buffer_descriptors))
+                ok = false;
+        }
+        ok = ok && has_fs && has_other;
+    }
+    if (known.size() > 65536) known.clear();
+    known.emplace(id, ok);
+    return ok;
+}
+bool draw_occ_lean(const Program& p, const NvnState& s, const Targets& at) {
+    if (!occ_lean_on() || s.ms.a2c || !program_occ_lean_ok(p)) return false;
+    for (int i = 0; i < at.n; i++)
+        if (at.color[i] && target_write_mask(p, s, i) != 0) return false;
+    return true;
 }
 
 // ---- (hookshot, RX_VK_SHADER_KEY) What the driver has compiled, hookshot_compiled.bin ----
@@ -2453,10 +2510,12 @@ uint64_t ledger_id_pipeline(const Program& p, const NvnState& s, const Targets& 
 }
 }  // namespace
 
-PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, const uint8_t color_types[8]) {
+PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, const uint8_t color_types[8],
+                             bool allow_lean = true) {
     // the key: what is baked into it (the rest is dynamic state)
     // (hookshot: and which variant: p.key is the same for all the variants of a program by its textures' types, and a draw of
     // one ran another's shaders under its own descriptors)
+    const bool lean = allow_lean && draw_occ_lean(p, s, at);
     uint32_t formats[8]{};
     uint32_t vattr[16]{}, divs[16]{};
     uint64_t blend[8]{};
@@ -2468,7 +2527,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     const uint32_t clamp = s.depth_clamp ? 1u : 0u, a2c = s.ms.a2c ? 1u : 0u;
     const int pipe_fast_n = pipe_fast_wide() ? kPipeFast : 2;
     for (int fi = 0; fi < pipe_fast_n; fi++)
-        if (const PipeFast& f = pipe_fast[fi]; f.on && f.pe &&
+        if (const PipeFast& f = pipe_fast[fi]; f.on && f.pe && f.lean == lean &&
             pipe_same((uint64_t)(uintptr_t)&p, p.variant, topo_c, (uint32_t)at.samples, at.n, (uint32_t)at.depth_format,
                       formats, s.nvattr, vattr, divs, blend_en, blend, chmask, poly, clamp, a2c, f.prog, f.variant, f.topo,
                       f.samples, f.n, f.depth, f.formats, f.nvattr, f.vattr, f.div, f.blend_en, f.blend, f.chmask, f.poly,
@@ -2492,7 +2551,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
             pipe_fast[1] = pipe_fast[0];
         }
         PipeFast& f = *slot;
-        f.on = true, f.pe = e, f.key = pkey, f.prog = (uint64_t)(uintptr_t)&p, f.variant = p.variant, f.topo = topo_c;
+        f.on = true, f.lean = lean, f.pe = e, f.key = pkey, f.prog = (uint64_t)(uintptr_t)&p, f.variant = p.variant, f.topo = topo_c;
         f.samples = (uint32_t)at.samples, f.n = at.n, f.depth = (uint32_t)at.depth_format, f.nvattr = s.nvattr;
         f.blend_en = blend_en, f.chmask = chmask, f.poly = poly, f.clamp = clamp, f.a2c = a2c;
         std::memcpy(f.formats, formats, sizeof formats);
@@ -2508,7 +2567,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     // lost near water). Another object with the same key gets a pipeline of its own, under a key of its own (not noted: it holds
     // an address); a thread's map is by key and object too. RX_VK_PIPE_BY_PROGRAM=0: shared by the key alone, as before
     static const bool by_program = [] { const char* e = getenv("RX_VK_PIPE_BY_PROGRAM"); return !(e && env_value_off(e)); }();
-    const uint64_t pkey = pipeline_key(p, s, at, topo);   // (the pipeline's key as the notes and the recorder know it)
+    const uint64_t pkey = pipeline_key(p, s, at, topo, lean);   // (the pipeline's key as the notes and the recorder know it)
     uint64_t key = pkey;
     const uint64_t own = mix(key, (uint64_t)(uintptr_t)&p);
     const uint64_t mkey = by_program ? own : key;   // (a thread's map: by key and object)
@@ -2535,8 +2594,8 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     e->prog.store(&p, std::memory_order_release);
     static const bool sync = getenv("RX_VK_SYNC_PIPELINES") != nullptr;
     if (sync) {
-        if (!own_key) pipeline_note(key, p, s, at, topo, color_types);   // (its own key holds an address: nothing to note)
-        e->pipeline = build_graphics(p, s, at, topo);
+        if (!own_key && !lean) pipeline_note(key, p, s, at, topo, color_types);   // (its own key or lean sibling: nothing to note)
+        e->pipeline = build_graphics(p, s, at, topo, -1, nullptr, lean);
         e->ready = true;
         return remember(e, pkey);
     }
@@ -2551,17 +2610,18 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         VkPrimitiveTopology topo;
         uint64_t key;
         bool note;                // (false: the entry's key is its own, with an address in it: not noted)
+        bool lean;                // (Fritchii OccLean: fragment shader omitted)
         uint8_t color_types[8];   // (upstream's pipeline state list, state_record)
         uint64_t cold[2];         // (the libraries gpl_link found cold: built by workers after it)
     };
     auto job = std::make_shared<Job>();
-    job->e = e, job->p = &p, job->s = s, job->at = at, job->topo = topo, job->key = key, job->note = !own_key, job->cold[0] = job->cold[1] = 0;
+    job->e = e, job->p = &p, job->s = s, job->at = at, job->topo = topo, job->key = key, job->note = !own_key && !lean, job->lean = lean, job->cold[0] = job->cold[1] = 0;
     std::memcpy(job->color_types, color_types, 8);
     jobs_push([job] {
         if (job->note) pipeline_note(job->key, *job->p, job->s, job->at, job->topo, job->color_types);
         // (linked from the libraries: the draw goes ahead, and the full build below replaces it. Not linked when a library is
         // cold: the entry stays not ready until the full build)
-        if (gpl_wanted() && !job->p->fallback) {
+        if (!job->lean && gpl_wanted() && !job->p->fallback) {
             const auto t0 = std::chrono::steady_clock::now();
             const VkPipeline linked = gpl_link(*job->p, job->s, job->at, job->topo, job->cold);
             st_link_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
@@ -2572,7 +2632,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
             }
         }
         // (over a linked one, which is left alone: draws recorded with it may still be on their way)
-        if (const VkPipeline full = build_graphics(*job->p, job->s, job->at, job->topo)) job->e->pipeline = full;
+        if (const VkPipeline full = build_graphics(*job->p, job->s, job->at, job->topo, -1, nullptr, job->lean)) job->e->pipeline = full;
         job->e->ready.store(true, std::memory_order_release);
         // (the cold libraries after it and behind what is queued, with no flag: the draw waits for the pipeline above, and
         // jobs_wait runs one job)
@@ -2586,7 +2646,8 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
 /// part: -1 the whole pipeline, or the graphics pipeline library it stands for: 0 vertex input, 1 pre-rasterization, 2 fragment
 /// shader, 3 fragment output
 /// cold: made only if the driver has it compiled already; set, and nothing made, when it would have had to compile
-VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part, bool* cold) {
+VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part, bool* cold,
+                          bool occ_lean) {
     // (TICK-008, a test: RX_VK_PIPE_DELAY_MS=<ms> makes each whole pipeline take that much longer, as a driver with a cold cache would,
     // to see what the draws do while pipelines are in the building)
     static const int delay_ms = getenv("RX_VK_PIPE_DELAY_MS") ? atoi(getenv("RX_VK_PIPE_DELAY_MS")) : 0;
@@ -2596,6 +2657,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<VkPipelineShaderStageCreateInfo> stages;
     for (const Stage& st : p.stages) {
+        if (occ_lean && st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) continue;
         // (hookshot: the fallback's dispatches are not graphics stages. Only a fallback program's: with native mesh shaders
         // the task and mesh stages are the pipeline's own, and a mesh program built without them was a fragment stage
         // alone, which drew none of its geometry and then lost the device, issue 640)
@@ -5666,7 +5728,7 @@ struct LoadClear {
 };
 thread_local LoadClear load_clear;
 bool load_clear_on() {
-    static const bool v = !getenv("RX_VK_LOAD_CLEAR") || atoi(getenv("RX_VK_LOAD_CLEAR")) != 0;
+    static const bool v = getenv("RX_VK_LOAD_CLEAR") && atoi(getenv("RX_VK_LOAD_CLEAR")) != 0;
     return v;
 }
 /// Whether begin_pass would go on with the pass that is open (the same targets)
@@ -6485,7 +6547,10 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
         RecordingRes::Stream s{};
         s.size = kStream;
         MemKindScope mem_kind_(MemKind::Stream);   // (TICK-038: RX_VK_RES_LOG)
-        create_buffer(s.size, kStreamUse, true, s.buffer, s.alloc, &mapped, true);
+        if (stream_host_on())
+            create_buffer_host(s.size, kStreamUse, s.buffer, s.alloc, &mapped);
+        else
+            create_buffer(s.size, kStreamUse, true, s.buffer, s.alloc, &mapped, true);
         s.mapped = (uint8_t*)mapped;
         static int logged;   // (TICK-019: the uniform data, inline data and indices the GPU reads from these)
         if (logged++ < 1) log_alloc_where("a recording stream", s.alloc);
@@ -9573,7 +9638,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             ensure_layout(p);
         }
         FINE_SCOPE(FT_PIPELINE);
-        pe = graphics_pipeline(p, s, at, topo, types);
+        const bool want_lean = draw_occ_lean(p, s, at);
+        pe = graphics_pipeline(p, s, at, topo, types, want_lean);
+        if (want_lean && !pe->ready.load(std::memory_order_acquire)) {
+            PipeEntry* full = graphics_pipeline(p, s, at, topo, types, false);
+            if (full->ready.load(std::memory_order_acquire)) pe = full;
+        }
     }
     if (!pe->ready.load(std::memory_order_acquire)) {
         // (TICK-008) A pipeline still being built: the draw is left out of the frame, except into targets made this frame (a shadow

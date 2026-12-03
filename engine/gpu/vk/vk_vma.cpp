@@ -673,6 +673,20 @@ bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, V
     note_alloc(allocation, mem_kind_tag);
     return true;
 }
+bool create_buffer_host(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, void** mapped) {
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = size;
+    bi.usage = usage;
+    VmaAllocationCreateInfo ai{};
+    ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;   // (not DEVICE_LOCAL | HOST_VISIBLE: without resizable BAR that heap is 256 MB)
+    ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VmaAllocationInfo info{};
+    if (vmaCreateBuffer(vma, &bi, &ai, &buffer, &allocation, &info) != VK_SUCCESS) return false;
+    if (mapped) *mapped = info.pMappedData;
+    tag_mapped(info, mem_kind_tag);
+    note_alloc(allocation, mem_kind_tag);
+    return true;
+}
 /// A buffer in cached host memory, mapped: written on one thread, read back on the CPU too (the captures: the game's
 /// threads copy pages into it, the replay reads texture pages out of it and the GPU copies the rest from it)
 bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation,
@@ -883,6 +897,44 @@ bool system_heap_usage(uint64_t* used, uint64_t* budget) {
         if (!(dev.memory.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) u += b[h].usage, t += b[h].budget;
     *used = u, *budget = t;
     return dev.memory_budget && t != 0;
+}
+
+static int bar_heap_index() {
+    static const int h = [] {
+        int best = -1;
+        for (uint32_t i = 0; i < dev.memory.memoryTypeCount; i++) {
+            const VkMemoryPropertyFlags f = dev.memory.memoryTypes[i].propertyFlags;
+            const int hi = (int)dev.memory.memoryTypes[i].heapIndex;
+            if ((f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) && (f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
+                (best < 0 || dev.memory.memoryHeaps[hi].size > dev.memory.memoryHeaps[best].size))
+                best = hi;
+        }
+        return best;
+    }();
+    return h;
+}
+uint64_t bar_heap_size() {
+    const int h = bar_heap_index();
+    return h < 0 ? 0 : dev.memory.memoryHeaps[h].size;
+}
+bool bar_heap_budgeted() {
+    return bar_heap_index() >= 0 && dev.memory_budget;
+}
+bool bar_heap_fits(uint64_t bytes) {
+    const int h = bar_heap_index();
+    if (h < 0 || !dev.memory_budget) return false;
+    vmaSetCurrentFrameIndex(vma, ++budget_frame);
+    VmaBudget b[VK_MAX_MEMORY_HEAPS]{};
+    vmaGetHeapBudgets(vma, b);
+    return b[h].usage + bytes + (32ull << 20) <= b[h].budget;
+}
+bool bar_heap_over() {
+    const int h = bar_heap_index();
+    if (h < 0 || !dev.memory_budget) return false;
+    vmaSetCurrentFrameIndex(vma, ++budget_frame);
+    VmaBudget b[VK_MAX_MEMORY_HEAPS]{};
+    vmaGetHeapBudgets(vma, b);
+    return b[h].usage > b[h].budget;
 }
 
 } // namespace mkwvk
