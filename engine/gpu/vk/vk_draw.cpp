@@ -2373,7 +2373,7 @@ bool program_occ_lean_ok(const Program& p) {
     thread_local std::unordered_map<uint64_t, bool> known;
     const uint64_t id = p.key ^ (p.variant * 0x9E3779B97F4A7C15ull);
     if (const auto it = known.find(id); it != known.end()) return it->second;
-    bool has_fs = false, has_other = false, ok = !p.compute && !p.mesh && !p.fallback && p.stages.size() >= 2;
+    bool has_fs = false, has_other = false, ok = !p.compute && !p.fallback && p.stages.size() >= 2;
     if (ok) {
         for (const Stage& st : p.stages) {
             if (st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) {
@@ -3471,7 +3471,8 @@ struct BankCache {
     VkBuffer buf = VK_NULL_HANDLE;   // (the stream it is in: a recording may have moved to a bigger one since)
     uint64_t bind_gen = ~0ull;   // (the bindings it was made for: the same and no new grid, the same bank)
     uint32_t grid[3]{};
-    std::vector<uint8_t> bytes;
+    uint32_t valid_bytes = 0;
+    uint8_t bytes[0xA00]{};
 };
 TLS_OBJECT(bank_cache, std::array<std::array<BankCache, kNvnStages>, 2>)   // [c0 or c2][NVN stage]: the last upload (draws in a row share most of it)
 // (AyyBeeDee20738, PR 252) An indirect dispatch's grid as its program reads it from c0+0..0xc. dispatch() fills it from guest
@@ -3577,23 +3578,22 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
             FINE_N(FC_BANK_GEN, 1);
             return {c.buf, c.at, n};
         }
-        static thread_local std::vector<uint8_t> tmp;
-        tmp.resize(n);
+        uint8_t tmp[0xA00];
         FINE_N(FC_BANK_FILLS, 1);
         FINE_N(FC_BANK_FILL_BYTES, n);
-        driver_bank_fill(s, (int)index, st.nvn_stage, tmp.data(), n);
+        driver_bank_fill(s, (int)index, st.nvn_stage, tmp, n);
         static const bool check = getenv("RX_VK_CHECK_BANKS") != nullptr;   // (the fill against the word path)
         if (check)
             for (uint32_t off = 0; off < n; off += 4) {
                 const uint32_t w = driver_bank_word(s, (int)index, st.nvn_stage, off);
                 static int bad;
-                if (std::memcmp(&w, tmp.data() + off, 4) && bad++ < 20)
+                if (std::memcmp(&w, tmp + off, 4) && bad++ < 20)
                     logf("vk: bank c%u stage %d word %#x: fill %#x, word path %#x", index, st.nvn_stage, off,
-                         *(const uint32_t*)(tmp.data() + off), w);
+                         *(const uint32_t*)(tmp + off), w);
             }
         c.bind_gen = gen;
         std::memcpy(c.grid, s.grid, sizeof c.grid);
-        if (c.at != UINT64_MAX && c.size >= n && c.bytes.size() >= n && !std::memcmp(c.bytes.data(), tmp.data(), n) &&
+        if (c.at != UINT64_MAX && c.size >= n && c.valid_bytes >= n && !std::memcmp(c.bytes, tmp, n) &&
             c.prog != nullptr) {
             FINE_N(FC_BANK_SAME, 1);
             return {c.buf, c.at, n};
@@ -3602,8 +3602,9 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         if (at == UINT64_MAX) return bi;
         FINE_N(FC_BANK_NEW, 1);
         FINE_N(FC_BANK_NEW_BYTES, n);
-        std::memcpy(cur->mapped + at, tmp.data(), n);
-        c.prog = (const Program*)1, c.at = at, c.buf = cur->stream, c.size = n, c.bytes = tmp;
+        std::memcpy(cur->mapped + at, tmp, n);
+        std::memcpy(c.bytes, tmp, n);
+        c.prog = (const Program*)1, c.at = at, c.buf = cur->stream, c.size = n, c.valid_bytes = n;
         return {cur->stream, at, n};
     }
     if (index == Shader::Optimization::PsychoV35::kSettingsBank) {   // the renderer's own: PsychoV35's grading, as the menu has it
@@ -4111,7 +4112,10 @@ bool program_partial_ok(const Program& p) {
     bool ok = !p.fallback && !p.stages.empty();
     for (const Stage& st : p.stages) {
         const Shader::Info& i = st.info;
-        ok = ok && i.storage_buffers_descriptors.empty() && !i.uses_global_memory && !i.stores_global_memory;
+        ok = ok && !i.uses_global_memory && !i.stores_global_memory && !i.native_global_bounds;
+        for (const auto& d : i.storage_buffers_descriptors)
+            ok = ok && d.count == 1 && d.cbuf_index < 3 && !d.is_written &&
+                 !(d.cbuf_index == 0 && d.cbuf_offset == 0x880);
         for (const auto& d : i.texture_descriptors) ok = ok && desc_handle_plain(d);
         for (const auto& d : i.texture_buffer_descriptors) ok = ok && desc_handle_plain(d);
         for (const auto& d : i.image_descriptors) ok = ok && desc_handle_plain(d);
@@ -4126,9 +4130,11 @@ void rebuild_uniform_slots(const NvnState& s, const Program& p) {
     DescWriter& out = dw();
     ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
     size_t at = 0;
-    for (const Stage& st : p.stages)
+    for (const Stage& st : p.stages) {
         for (const auto& d : st.info.constant_buffer_descriptors)
             for (uint32_t k = 0; k < d.count; k++) out.bufs[at++] = uniform_range(s, st, d.index + k);
+        for (const auto& d : st.info.storage_buffers_descriptors) at += d.count;
+    }
 }
 
 
@@ -6480,11 +6486,32 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     vkCmdDraw(cmd, 3, 1, 0, 0);
 }
 
+int shadow_rate_count() {
+    static const int r = [] {
+        if (const char* e = getenv("RX_VK_SHADOW_RATE")) return std::clamp(atoi(e), 0, 16);
+        const uint64_t vram = device_vram_bytes();
+        const int def = (vram && vram <= (4ull << 30) + (768ull << 20)) ? 2 : 0;
+        if (def > 1)
+            logf("vk: large square depth-only shadow maps (>=2048px) rendered every %d frames (RX_VK_SHADOW_RATE=0: every frame)", def);
+        return def;
+    }();
+    return r;
+}
+bool shadow_rate_skip(const Targets& at) {
+    const int rate = shadow_rate_count();
+    if (rate <= 1 || dump_on() || at.n != 0 || !at.depth || at.width < 2048 || at.width != at.height) return false;
+    const uint64_t f = texture_frame_no();
+    if (f < 180) return false;
+    const uint64_t phase = ((uint64_t)at.depth->id ^ (uint64_t)at.depth_layer);
+    return ((f + phase) % (uint64_t)rate) != 0;
+}
+
 void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool depth_mask, uint32_t stencil,
                          uint32_t stencil_mask) {
     ParLock lk;
     const Targets at = targets(s);
     if (!at.depth) return;
+    if (shadow_rate_skip(at)) return;
     VkImageAspectFlags aspect = 0;
     if (depth_mask && depth_aspect(at.depth_format)) aspect |= VK_IMAGE_ASPECT_DEPTH_BIT;
     if (stencil_mask && has_stencil(at.depth_format)) aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -9688,6 +9715,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             }
         }
     }
+    if (shadow_rate_skip(at) && !writes_memory(p)) return;
     if (!d.mesh && occ_proxy_skip_on() && !dump_on() && program_inert(p) && draw_writes_nothing(p, s, at)) {   // (TICK-061, F2)
         {
             // (draw_hazards is not called: for this draw it does nothing. Its writes are 0 by draw_writes_nothing, and what it

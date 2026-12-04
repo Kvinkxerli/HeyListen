@@ -684,8 +684,10 @@ Staging staging(uint64_t n, uint64_t align = 256) {
     static const int staging_mode = [] {   // (0 as before, 1 always system memory, 2 budget-aware)
         const char* e = getenv("RX_VK_STAGING_HOST");
         const uint64_t bar = bar_heap_size();
+        const uint64_t vram = device_vram_bytes();
+        const bool small_card = vram && vram <= (4ull << 30) + (768ull << 20);
         const bool small_bar = bar && bar <= (512ull << 20);
-        const int m = e ? (atoi(e) != 0 ? 1 : 0) : (small_bar && bar_heap_budgeted() ? 2 : 0);
+        const int m = e ? (atoi(e) != 0 ? 1 : 0) : small_card ? 1 : (small_bar && bar_heap_budgeted() ? 2 : 0);
         if (m) logf("vk: staging arenas: %s (RX_VK_STAGING_HOST; the device-local host-visible heap is %llu MB)",
                     m == 1 ? "in system memory" : "in system memory when the device-local host-visible heap has no room", (unsigned long long)(bar >> 20));
         return m;

@@ -220,7 +220,9 @@ bool vma_init(PFN_vkGetInstanceProcAddr gipa) {
     ci.instance = dev.instance;
     ci.vulkanApiVersion = VK_API_VERSION_1_3;
     ci.pVulkanFunctions = &f;
-    ci.preferredLargeHeapBlockSize = 64ull << 20;   // (64 MB blocks: Eglantine found 256 MB ones wasted VRAM)
+    const uint64_t vram = device_vram_bytes();
+    const bool small_vram = vram != 0 && vram <= (4ull << 30) + (768ull << 20);
+    ci.preferredLargeHeapBlockSize = small_vram ? (16ull << 20) : (64ull << 20);   // (16 MB blocks on <=4.5 GB to curb buffer block slack)
     const bool made = vmaCreateAllocator(&ci, &vma) == VK_SUCCESS;
     if (made) vk_trace_sampler();
     return made;
@@ -239,7 +241,15 @@ uint64_t image_block_bytes() {
     static const uint64_t sz = [] {
         if (const char* e = getenv("RX_VK_IMAGE_BLOCK_MB")) return (uint64_t)std::max(16, atoi(e)) << 20;
         const uint64_t vram = device_vram_bytes();
-        return (vram && vram <= (4ull << 30) + (768ull << 20) ? 32ull : 128ull) << 20;
+        return (vram && vram <= (4ull << 30) + (768ull << 20) ? 16ull : 128ull) << 20;
+    }();
+    return sz;
+}
+uint64_t target_image_block_bytes() {
+    static const uint64_t sz = [] {
+        if (const char* e = getenv("RX_VK_IMAGE_BLOCK_MB")) return (uint64_t)std::max(8, atoi(e)) << 20;
+        const uint64_t vram = device_vram_bytes();
+        return (vram && vram <= (4ull << 30) + (768ull << 20) ? 8ull : image_block_bytes() >> 20) << 20;
     }();
     return sz;
 }
@@ -270,7 +280,7 @@ VmaPool target_images_pool() {
     if (vmaFindMemoryTypeIndexForImageInfo(vma, &rep, &ai, &type) != VK_SUCCESS) return VK_NULL_HANDLE;
     VmaPoolCreateInfo pi{};
     pi.memoryTypeIndex = type;
-    const uint64_t block_sz = image_block_bytes();
+    const uint64_t block_sz = target_image_block_bytes();
     pi.blockSize = block_sz;
     if (vmaCreatePool(vma, &pi, &target_image_pool) != VK_SUCCESS) target_image_pool = VK_NULL_HANDLE;
     logf("vk: render targets' images from blocks of their own (%llu MB, memory type %u)%s", (unsigned long long)(block_sz >> 20),
@@ -295,7 +305,7 @@ VmaPool images_pool() {
     if (vmaFindMemoryTypeIndexForImageInfo(vma, &rep, &ai, &type) != VK_SUCCESS) return VK_NULL_HANDLE;
     VmaPoolCreateInfo pi{};
     pi.memoryTypeIndex = type;
-    const uint64_t block_sz = image_block_bytes();
+    const uint64_t block_sz = target_image_block_bytes();
     pi.blockSize = block_sz;
     image_type = type;
     if (vmaCreatePool(vma, &pi, &image_pool) != VK_SUCCESS) image_pool = VK_NULL_HANDLE;

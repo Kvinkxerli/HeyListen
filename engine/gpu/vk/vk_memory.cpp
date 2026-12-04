@@ -5291,7 +5291,7 @@ uint64_t mirror_budget() {
         const uint64_t vram = device_vram_bytes();
         // (cards of 6 GB or less only: on 8 GB ones, a 3070 or a 4060, the game's memory read over PCIe instead left the GPU at a few
         // percent and the frame stuttering)
-        if (vram && vram <= (6ull << 30) + (512ull << 20)) return std::min<uint64_t>(vram / 5, 592ull << 20);
+        if (vram && vram <= (6ull << 30) + (512ull << 20)) return std::min<uint64_t>(vram / 5, 640ull << 20);
         return vram ? std::min<uint64_t>(vram / 4, 3072ull << 20) : (uint64_t)(3072ull << 20);
     }();
     // (the Insert menu's quality preset sets one, 256 MB at Minimum (4GB): it was never read, and an 8 GB card kept ~2 GB of
@@ -8985,15 +8985,19 @@ void retire_stress() {   // (pools_mu held)
 // idle ones are: done on the GPU, not GPU-only or GPU-written data, no inheritance pending (read in system memory after, slower,
 // not wrong). Every 64 submissions, the hottest wanted pool first. On by default (see mirror_heat_on); RX_VK_MIRROR_HEAT=0 turns
 // it off, on any card
-uint64_t mirror_hot_bytes() {   // (RX_VK_MIRROR_HOT_MB, 64: a pool's heat, bound bytes decayed, from which it is hot)
-    static const uint64_t hot = (uint64_t)(getenv("RX_VK_MIRROR_HOT_MB") ? std::max(1, atoi(getenv("RX_VK_MIRROR_HOT_MB"))) : 64) << 20;
+uint64_t mirror_hot_bytes() {   // (RX_VK_MIRROR_HOT_MB, 64 (16 on <=4.5GB): a pool's heat, bound bytes decayed, from which it is hot)
+    static const uint64_t hot = [] {
+        if (const char* e = getenv("RX_VK_MIRROR_HOT_MB")) return (uint64_t)std::max(1, atoi(e)) << 20;
+        const uint64_t vram = device_vram_bytes();
+        return (vram && vram <= (4ull << 30) + (768ull << 20) ? 16ull : 64ull) << 20;
+    }();
     return hot;
 }
-uint64_t mirror_small_cap() {   // (RX_VK_MIRROR_SMALL_PCT, 70 (45 on <=6.5GB): the share of the budget pools that are not hot may fill)
+uint64_t mirror_small_cap() {   // (RX_VK_MIRROR_SMALL_PCT, 70 (40 on <=6.5GB): the share of the budget pools that are not hot may fill)
     static const uint64_t pct = [] {
         const char* e = getenv("RX_VK_MIRROR_SMALL_PCT");
         const uint64_t vram = device_vram_bytes();
-        const int def_pct = (vram && vram <= (6ull << 30) + (512ull << 20)) ? 30 : 70;
+        const int def_pct = (vram && vram <= (6ull << 30) + (512ull << 20)) ? 40 : 70;
         const int v = e ? atoi(e) : def_pct;
         return (uint64_t)(v > 0 && v < 100 ? v : 100);
     }();
@@ -9442,8 +9446,9 @@ bool shadow_room(uint64_t n) {   // (the shadows' budget, and VRAM 85% full at m
     }();
     if (shadow_bytes + n > cap) return false;
     uint64_t used = 0, allowed = 0;
-    const uint64_t pct = (allowed && allowed <= (4ull << 30) + (512ull << 20)) ? 82 : 85;
-    return !(vram_usage(&used, &allowed) && allowed && used + n > allowed / 100 * pct);
+    if (!(vram_usage(&used, &allowed) && allowed)) return true;
+    const uint64_t pct = allowed <= (4ull << 30) + (512ull << 20) ? 90 : 85;
+    return used + n <= allowed / 100 * pct;
 }
 bool shadow_make(Pool& p) {
     const uint64_t n = p.hi - p.lo;
@@ -9468,7 +9473,7 @@ void shadows_check_room() {
     static int64_t n;
     if (!shadow_bytes || ++n % 120) return;
     uint64_t used = 0, allowed = 0;
-    const uint64_t line = (vram_usage(&used, &allowed) && allowed && allowed <= (4ull << 30) + (512ull << 20)) ? 86 : 95;
+    const uint64_t line = (vram_usage(&used, &allowed) && allowed && allowed <= (4ull << 30) + (512ull << 20)) ? 94 : 95;
     if (!allowed || used <= allowed / 100 * line) return;
     const uint64_t had = shadow_bytes;
     for (auto& [lo, p] : imported) shadow_free(p);

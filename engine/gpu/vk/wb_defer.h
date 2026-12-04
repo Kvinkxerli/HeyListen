@@ -85,18 +85,18 @@ inline uint64_t period(const char* env) {
     return 30;
 }
 
-/// RX_VK_WB_LAZY_QUIET (default 120 frames, 0 allowed)
+/// RX_VK_WB_LAZY_QUIET (default 60 frames, 0 allowed)
 inline uint64_t quiet(const char* env) {
     if (env && *env) {
         const long v = std::atol(env);
         return v < 0 ? 0u : (uint64_t)v;
     }
-    return 120;
+    return 60;
 }
 
-/// RX_VK_WB_LAZY_MIN_KB (default 128, at least 8): runs under it are written back as before
+/// RX_VK_WB_LAZY_MIN_KB (default 32, at least 8): runs under it are written back as before
 inline uint64_t min_run_bytes(const char* env) {
-    uint64_t kb = 128;
+    uint64_t kb = 32;
     if (env && *env) {
         const long v = std::atol(env);
         kb = v < 8 ? 8u : (uint64_t)v;
