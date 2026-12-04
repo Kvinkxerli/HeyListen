@@ -5734,7 +5734,7 @@ struct LoadClear {
 };
 thread_local LoadClear load_clear;
 bool load_clear_on() {
-    static const bool v = getenv("RX_VK_LOAD_CLEAR") && atoi(getenv("RX_VK_LOAD_CLEAR")) != 0;
+    static const bool v = !getenv("RX_VK_LOAD_CLEAR") || atoi(getenv("RX_VK_LOAD_CLEAR")) != 0;
     return v;
 }
 /// Whether begin_pass would go on with the pass that is open (the same targets)
@@ -6492,14 +6492,14 @@ int shadow_rate_count() {
         const uint64_t vram = device_vram_bytes();
         const int def = (vram && vram <= (4ull << 30) + (768ull << 20)) ? 2 : 0;
         if (def > 1)
-            logf("vk: large square depth-only shadow maps (>=2048px) rendered every %d frames (RX_VK_SHADOW_RATE=0: every frame)", def);
+            logf("vk: large square depth-only shadow maps (>=1024px) rendered every %d frames (RX_VK_SHADOW_RATE=0: every frame)", def);
         return def;
     }();
     return r;
 }
 bool shadow_rate_skip(const Targets& at) {
     const int rate = shadow_rate_count();
-    if (rate <= 1 || dump_on() || at.n != 0 || !at.depth || at.width < 2048 || at.width != at.height) return false;
+    if (rate <= 1 || dump_on() || at.n != 0 || !at.depth || at.width < 1024 || at.width != at.height) return false;
     const uint64_t f = texture_frame_no();
     if (f < 180) return false;
     const uint64_t phase = ((uint64_t)at.depth->id ^ (uint64_t)at.depth_layer);
@@ -9655,6 +9655,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (exposure_log_on() && cp) exposure_note(s, *cp);
     if (cp->failed) SKIP_HERE();
     Program& p = const_cast<Program&>(*cp);
+    if (shadow_rate_skip(at) && !writes_memory(p)) return;
     if (p.fallback) topo = p.fallback_topology;   // (the mesh program's points, lines or triangles)
     PipeEntry* pe;
     {
@@ -9715,7 +9716,6 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             }
         }
     }
-    if (shadow_rate_skip(at) && !writes_memory(p)) return;
     if (!d.mesh && occ_proxy_skip_on() && !dump_on() && program_inert(p) && draw_writes_nothing(p, s, at)) {   // (TICK-061, F2)
         {
             // (draw_hazards is not called: for this draw it does nothing. Its writes are 0 by draw_writes_nothing, and what it

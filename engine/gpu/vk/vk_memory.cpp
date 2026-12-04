@@ -5291,6 +5291,7 @@ uint64_t mirror_budget() {
         const uint64_t vram = device_vram_bytes();
         // (cards of 6 GB or less only: on 8 GB ones, a 3070 or a 4060, the game's memory read over PCIe instead left the GPU at a few
         // percent and the frame stuttering)
+        if (vram && vram <= (4ull << 30) + (768ull << 20)) return 512ull << 20;
         if (vram && vram <= (6ull << 30) + (512ull << 20)) return std::min<uint64_t>(vram / 5, 640ull << 20);
         return vram ? std::min<uint64_t>(vram / 4, 3072ull << 20) : (uint64_t)(3072ull << 20);
     }();
@@ -8985,19 +8986,20 @@ void retire_stress() {   // (pools_mu held)
 // idle ones are: done on the GPU, not GPU-only or GPU-written data, no inheritance pending (read in system memory after, slower,
 // not wrong). Every 64 submissions, the hottest wanted pool first. On by default (see mirror_heat_on); RX_VK_MIRROR_HEAT=0 turns
 // it off, on any card
-uint64_t mirror_hot_bytes() {   // (RX_VK_MIRROR_HOT_MB, 64 (16 on <=4.5GB): a pool's heat, bound bytes decayed, from which it is hot)
+uint64_t mirror_hot_bytes() {   // (RX_VK_MIRROR_HOT_MB, 64 (4 on <=4.5GB): a pool's heat, bound bytes decayed, from which it is hot)
     static const uint64_t hot = [] {
         if (const char* e = getenv("RX_VK_MIRROR_HOT_MB")) return (uint64_t)std::max(1, atoi(e)) << 20;
         const uint64_t vram = device_vram_bytes();
-        return (vram && vram <= (4ull << 30) + (768ull << 20) ? 16ull : 64ull) << 20;
+        return (vram && vram <= (4ull << 30) + (768ull << 20) ? 4ull : 64ull) << 20;
     }();
     return hot;
 }
-uint64_t mirror_small_cap() {   // (RX_VK_MIRROR_SMALL_PCT, 70 (40 on <=6.5GB): the share of the budget pools that are not hot may fill)
+uint64_t mirror_small_cap() {   // (RX_VK_MIRROR_SMALL_PCT, 70 (55 on <=4.5GB, 40 on <=6.5GB): the share of the budget pools that are not hot may fill)
     static const uint64_t pct = [] {
         const char* e = getenv("RX_VK_MIRROR_SMALL_PCT");
         const uint64_t vram = device_vram_bytes();
-        const int def_pct = (vram && vram <= (6ull << 30) + (512ull << 20)) ? 40 : 70;
+        const int def_pct = (vram && vram <= (4ull << 30) + (768ull << 20)) ? 55 :
+                            (vram && vram <= (6ull << 30) + (512ull << 20)) ? 40 : 70;
         const int v = e ? atoi(e) : def_pct;
         return (uint64_t)(v > 0 && v < 100 ? v : 100);
     }();
@@ -9012,31 +9014,37 @@ bool mirror_heat_on() {
 }
 void mirrors_by_heat() {   // (pools_mu held)
     std::vector<Pool*> wanted(mirror_wanted.begin(), mirror_wanted.end());
-    std::sort(wanted.begin(), wanted.end(), [](const Pool* a, const Pool* b) { return a->heat > b->heat; });
+    // Rank by heat density (binds/bytes per MB of VRAM) so tiny ultra-hot pools beat bloated cold mirrors.
+    std::sort(wanted.begin(), wanted.end(), [](const Pool* a, const Pool* b) {
+        const double da = (double)__atomic_load_n(&a->heat, __ATOMIC_RELAXED) / (double)std::max<uint64_t>(1ull << 20, a->hi - a->lo);
+        const double db = (double)__atomic_load_n(&b->heat, __ATOMIC_RELAXED) / (double)std::max<uint64_t>(1ull << 20, b->hi - b->lo);
+        return da > db;
+    });
     static int64_t logged, freed, made_room;
     for (Pool* w : wanted) {
         const uint64_t n = w->hi - w->lo, budget = mirror_budget(), wh = __atomic_load_n(&w->heat, __ATOMIC_RELAXED);
         if (!wh || n > budget || n > (1ull << 30) || mirror_bytes + n <= budget) continue;   // (fits already: mirror_make makes it)
-        // (not hot: room made up to the budget is past the small cap, which mirror_make keeps from it, and the mirrors freed for
-        // it would be made again at their next binding)
-        if (wh < mirror_hot_bytes() && mirror_small_cap() < budget) continue;
-        // (the room it needs from the mirrored pools that give the most room for the least heat, colder ones first by heat a
-        // MB: a few small pools bound every frame can each be hotter than it. They go only if all of their heat together is at
-        // most half of its own)
+        const bool dense_small = n <= (32ull << 20) && wh >= (1ull << 20);
+        if (wh < mirror_hot_bytes() && !dense_small && mirror_small_cap() < budget) continue;
+        const double w_dens = (double)wh / (double)std::max<uint64_t>(1ull << 20, n);
         std::vector<Pool*> cold;
-        for (auto& [lo, p] : imported)
-            if (p.mstate == Pool::MIRROR_ON && !p.gpu_written && !p.lazy_held && !p.inherit_pending && p.last_value <= mem_completed &&
-                __atomic_load_n(&p.heat, __ATOMIC_RELAXED) < wh / 2)
-                cold.push_back(&p);
+        for (auto& [lo, p] : imported) {
+            if (p.mstate != Pool::MIRROR_ON || p.gpu_written || p.lazy_held || p.inherit_pending || p.last_value > mem_completed) continue;
+            const uint64_t ph = __atomic_load_n(&p.heat, __ATOMIC_RELAXED);
+            const uint64_t pn = std::max<uint64_t>(1ull << 20, p.hi - p.lo);
+            const double p_dens = (double)ph / (double)pn;
+            if (p_dens < w_dens * 0.4) cold.push_back(&p);
+        }
         std::sort(cold.begin(), cold.end(), [](const Pool* a, const Pool* b) {   // (heat per MB of mirror given back)
-            return (double)a->heat / (double)std::max<uint64_t>(1, a->hi - a->lo) <
-                   (double)b->heat / (double)std::max<uint64_t>(1, b->hi - b->lo);
+            return (double)__atomic_load_n(&a->heat, __ATOMIC_RELAXED) / (double)std::max<uint64_t>(1ull << 20, a->hi - a->lo) <
+                   (double)__atomic_load_n(&b->heat, __ATOMIC_RELAXED) / (double)std::max<uint64_t>(1ull << 20, b->hi - b->lo);
         });
         uint64_t room = 0, cost = 0;
         size_t take = 0;
         while (take < cold.size() && mirror_bytes - std::min(room, mirror_bytes) + n > budget)
             room += cold[take]->hi - cold[take]->lo, cost += __atomic_load_n(&cold[take]->heat, __ATOMIC_RELAXED), take++;
-        if (mirror_bytes - std::min(room, mirror_bytes) + n > budget || cost > wh) {   // (not enough colder room: as before)
+        const double taken_dens = room ? (double)cost / (double)std::max<uint64_t>(1ull << 20, room) : 1e30;
+        if (mirror_bytes - std::min(room, mirror_bytes) + n > budget || taken_dens >= w_dens * 0.5) {   // (not enough colder room)
             static int told;
             if (n >= (32ull << 20) && told++ < 24)
                 logf("vk: mirrors by heat: pool %#llx (%llu MB, heat %llu KB) given no room: %zu colder mirrors, %llu MB of them taken "
@@ -9183,7 +9191,9 @@ bool mirror_make(Pool& pool) {
         // (longshot) the last RX_VK_MIRROR_SMALL_PCT (70) % of the budget only for a pool the GPU binds much (its heat, at least
         // RX_VK_MIRROR_HOT_MB (64) MB of bound bytes, decayed: mirror_hot_bytes). Holding only the pools under 32 MB to 70 %, pools of
         // 44 to 68 MB took the rest before the 132 MB one
-        const bool small_full = mirror_heat_on() && __atomic_load_n(&p->heat, __ATOMIC_RELAXED) < mirror_hot_bytes() &&
+        const uint64_t wh = __atomic_load_n(&p->heat, __ATOMIC_RELAXED);
+        const bool dense_small = n <= (32ull << 20) && wh >= (1ull << 20);
+        const bool small_full = mirror_heat_on() && wh < mirror_hot_bytes() && !dense_small &&
                                 mirror_bytes + n > mirror_small_cap();
         if (mirror_bytes + n > mirror_budget() || n > (1ull << 30) || tight || small_full) {
             p->mstate = n > (1ull << 30) ? Pool::MIRROR_REFUSED : Pool::MIRROR_NONE;
@@ -9439,7 +9449,7 @@ bool shadow_room(uint64_t n) {   // (the shadows' budget, and VRAM 85% full at m
     static const uint64_t cap = [] {
         if (const char* e = getenv("RX_VK_WB_SHADOW_MB")) return (uint64_t)atoll(e) << 20;
         uint64_t used = 0, allowed = 0;
-        if (vram_usage(&used, &allowed) && allowed && allowed <= (4ull << 30) + (512ull << 20)) return (uint64_t)96 << 20;
+        if (vram_usage(&used, &allowed) && allowed && allowed <= (4ull << 30) + (512ull << 20)) return (uint64_t)64 << 20;
         const uint64_t eighth = vram_usage(&used, &allowed) && allowed ? allowed / 8 : (uint64_t)512 << 20;   // (unsigned long on Linux)
         // (an integrated GPU's VRAM is the system's RAM: 512 MB at most there)
         return dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? std::min<uint64_t>(eighth, (uint64_t)512 << 20) : eighth;

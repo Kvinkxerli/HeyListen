@@ -150,7 +150,8 @@ static int output_mode(void) {
                     "5120x1440): the game's", env ? "HOS_OUTPUT_RES" : "output_res", text);
             v = 0;
         }
-        if (handheld()) v = 0;
+        /* Keep an explicit output_res (e.g. 1920x1080 on a 1080p laptop) while handheld() still selects lighter LODs/shadows. */
+        if (handheld() && (!text || v == 0)) v = 0;
         hos_log("oe: output resolution %s", names[v]);
     }
     return v;

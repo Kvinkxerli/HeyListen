@@ -443,7 +443,7 @@ size_t pool_trim() {
         getenv("RX_VK_POOL_IDLE") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_POOL_IDLE"))) : target_pool::kIdlePresents;
     std::lock_guard lk(pool_mu);
     const uint64_t full_cap = pool_cap();
-    const uint64_t cap = pool_pressure >= 2 ? 0 : pool_pressure == 1 ? full_cap / 2 : full_cap;
+    const uint64_t cap = pool_pressure >= 2 ? 0 : pool_pressure == 1 ? std::max<uint64_t>(full_cap / 2, 96ull << 20) : full_cap;
     const size_t most = pool_pressure ? 64 : 16;
     size_t n = 0;
     for (auto it = target_pool.begin(); it != target_pool.end() && n < most;) {
@@ -684,17 +684,15 @@ Staging staging(uint64_t n, uint64_t align = 256) {
     static const int staging_mode = [] {   // (0 as before, 1 always system memory, 2 budget-aware)
         const char* e = getenv("RX_VK_STAGING_HOST");
         const uint64_t bar = bar_heap_size();
-        const uint64_t vram = device_vram_bytes();
-        const bool small_card = vram && vram <= (4ull << 30) + (768ull << 20);
         const bool small_bar = bar && bar <= (512ull << 20);
-        const int m = e ? (atoi(e) != 0 ? 1 : 0) : small_card ? 1 : (small_bar && bar_heap_budgeted() ? 2 : 0);
+        const int m = e ? (atoi(e) != 0 ? 1 : 0) : (small_bar && bar_heap_budgeted() ? 2 : 0);
         if (m) logf("vk: staging arenas: %s (RX_VK_STAGING_HOST; the device-local host-visible heap is %llu MB)",
                     m == 1 ? "in system memory" : "in system memory when the device-local host-visible heap has no room", (unsigned long long)(bar >> 20));
         return m;
     }();
     uint64_t v_used = 0, v_allowed = 0;
     const bool vram_tight = vram_usage(&v_used, &v_allowed) && v_allowed && v_allowed <= (4ull << 30) + (512ull << 20) &&
-                            v_used + a.size > v_allowed / 4 * 3;
+                            v_used + a.size > v_allowed / 10 * 9;
     const bool staging_host = staging_mode == 1 || (staging_mode == 2 && !bar_heap_fits(a.size)) || vram_tight;
     if (!(staging_host ? create_buffer_host(a.size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, a.buffer, a.allocation, &m)
                        : create_buffer(a.size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, a.buffer,
@@ -1483,10 +1481,13 @@ std::vector<BcCacheEntry> bcc_dead;               // (bcc_mu; freed once the GPU
 uint64_t bcc_bytes = 0, bcc_tick = 0;
 std::atomic<int64_t> st_bcc_hits{0}, st_bcc_stores{0}, st_bcc_hit_bytes{0};
 uint64_t bcc_cap() {
-    // (MESH1: 512 on an integrated GPU without mesh shaders with less than 16 GB of RAM, texcache_pack.h bc_cache_mb_for)
+    // (MESH1: 512 on an integrated GPU without mesh shaders with less than 16 GB of RAM; 384 on <=4.5 GB VRAM + <=18 GB RAM laptops
+    // where Windows page trimming otherwise pauses playback)
     static const uint64_t v = [] {
-        const int def = (int)texcache::bc_cache_mb_for(dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, dev.mesh_shader,
-                                                       system_ram_bytes());
+        const uint64_t ram = system_ram_bytes();
+        const uint64_t vram = device_vram_bytes();
+        int def = (int)texcache::bc_cache_mb_for(dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, dev.mesh_shader, ram);
+        if (vram && vram <= (4ull << 30) + (768ull << 20) && ram && ram <= (18ull << 30)) def = std::min(def, 384);
         return (uint64_t)(getenv("RX_VK_BC_CACHE_MB") ? std::max(0, atoi(getenv("RX_VK_BC_CACHE_MB"))) : def) << 20;
     }();
     return v;
@@ -1607,7 +1608,11 @@ uint64_t bcd_pool_cap() {
 #ifdef _WIN32
         MEMORYSTATUSEX ms{};
         ms.dwLength = sizeof ms;
-        if (GlobalMemoryStatusEx(&ms)) def = (int)texcache::pool_mb_for_ram(ms.ullTotalPhys);
+        if (GlobalMemoryStatusEx(&ms)) {
+            def = (int)texcache::pool_mb_for_ram(ms.ullTotalPhys);
+            const uint64_t vram = device_vram_bytes();
+            if (vram && vram <= (4ull << 30) + (768ull << 20) && ms.ullTotalPhys <= (18ull << 30)) def = std::min(def, 192);
+        }
 #else
         def = 512;
 #endif
@@ -3810,7 +3815,8 @@ bool barrier_trust_on() {
 }
 bool game_barrier_narrow_on() {
     static const bool on = [] {
-        const bool v = env_on("RX_VK_GAME_BARRIER_NARROW");
+        const char* e = getenv("RX_VK_GAME_BARRIER_NARROW");
+        const bool v = e ? atoi(e) != 0 : dev.props.vendorID == 0x10de;
         logf("vk: the game's barriers: %s (RX_VK_GAME_BARRIER_NARROW)",
              v ? "ORDER_FRAGMENTS (+ INVALIDATE_TEXTURE) ones wait in the fragment stages only" : "full, as before");
         return v;
@@ -3858,7 +3864,8 @@ void game_fragment_barrier(VkCommandBuffer cmd) {
 // buffers of their own, submitted in order (vk_replay.cpp), so a thread's own window is the command buffer's window.
 int hazard_mode() {
     static const int v = [] {
-        const int e = getenv("RX_VK_BARRIER_HAZARD") ? atoi(getenv("RX_VK_BARRIER_HAZARD")) : 0;
+        const char* env = getenv("RX_VK_BARRIER_HAZARD");
+        const int e = env ? atoi(env) : 3;
         const int m = e == 1 ? 1 : e;
         if (m & 1)
             logf("vk: barriers with no hazard (RX_VK_BARRIER_HAZARD=%d): the game's own barriers folded into the next barrier of "
@@ -6711,14 +6718,14 @@ void texture_frame(uint64_t completed) {
     static const bool by_blocks = getenv("RX_VK_BUDGET_BY_BLOCKS") != nullptr;
     const bool small_card = known && allowed <= (4608ull << 20);
     const uint64_t pressure = by_blocks ? used : used - std::min(used, small_card ? block_free / 2 : block_free);
-    const uint64_t soft_line = small_card ? (allowed / 100 * 82) : (allowed / 10 * 9);
-    pool_pressure = !known ? 0 : used > allowed / 100 * (small_card ? 92 : 97) ? 2 : pressure > soft_line ? 1 : 0;
+    const uint64_t soft_line = small_card ? (allowed / 100 * 87) : (allowed / 10 * 9);
+    pool_pressure = !known ? 0 : used > allowed / 100 * (small_card ? 95 : 97) ? 2 : pressure > soft_line ? 1 : 0;
     if (known && pressure > soft_line) {
         const uint64_t over = pressure - soft_line;
         budget = std::min(budget, total_bytes > over ? total_bytes - over : 0);
     }
     static const uint64_t line_pct = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 90
-                                     : (device_vram_bytes() && device_vram_bytes() <= (4608ull << 20) ? 88 : 97);
+                                     : (device_vram_bytes() && device_vram_bytes() <= (4608ull << 20) ? 91 : 97);
     const uint64_t count_line = allowed / 100 * line_pct;
     if (known && !by_blocks && used > count_line) {
         const uint64_t over = used - count_line;
