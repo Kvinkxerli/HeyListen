@@ -9192,7 +9192,9 @@ void mirrors_by_heat() {   // (pools_mu held)
         const double w_dens = (double)wh / (double)std::max<uint64_t>(1ull << 20, n);
         std::vector<Pool*> cold;
         for (auto& [lo, p] : imported) {
-            if (p.mstate != Pool::MIRROR_ON || p.gpu_written || p.lazy_held || p.inherit_pending || p.last_value > mem_completed) continue;
+            if (p.mstate != Pool::MIRROR_ON || p.gpu_written || p.lazy_held || p.inherit_pending) continue;
+            // Only skip mirrors already bound inside the currently recording submission; dead_mirrors defers destruction until p.last_value completes.
+            if (p.last_value >= rec_value_of() && p.last_value > mem_completed) continue;
             const uint64_t ph = __atomic_load_n(&p.heat, __ATOMIC_RELAXED);
             const uint64_t pn = std::max<uint64_t>(1ull << 20, p.hi - p.lo);
             const double p_dens = (double)ph / (double)pn;
@@ -9612,7 +9614,7 @@ bool shadow_room(uint64_t n) {   // (the shadows' budget, and VRAM 85% full at m
     static const uint64_t cap = [] {
         if (const char* e = getenv("RX_VK_WB_SHADOW_MB")) return (uint64_t)atoll(e) << 20;
         uint64_t used = 0, allowed = 0;
-        if (vram_usage(&used, &allowed) && allowed && allowed <= (4ull << 30) + (512ull << 20)) return (uint64_t)64 << 20;
+        if (vram_usage(&used, &allowed) && allowed && allowed <= (4ull << 30) + (512ull << 20)) return (uint64_t)96 << 20;
         const uint64_t eighth = vram_usage(&used, &allowed) && allowed ? allowed / 8 : (uint64_t)512 << 20;   // (unsigned long on Linux)
         // (an integrated GPU's VRAM is the system's RAM: 512 MB at most there)
         return dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? std::min<uint64_t>(eighth, (uint64_t)512 << 20) : eighth;
