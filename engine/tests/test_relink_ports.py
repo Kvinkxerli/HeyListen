@@ -62,7 +62,7 @@ check("reap([m = std::move(it->memory)]" in loop, "and its own memory")
 check("destroyed++;" in loop and "pool_put(*it);" in loop[: loop.index("destroyed++;")], "only images destroyed count, not the pool's")
 check("vu > va / 100 * 95" in dead_list and "per_frame = INT_MAX;" in dead_list, "the cap is lifted with VRAM within 5% of the driver's allowance")
 check("dead.size() / 30" in dead_list, "and a backlog is worked off in about half a second")
-pd = block(tex, "void pool_destroy(Pooled& p)")
+pd = block(tex, "void pool_destroy(Pooled& p, int reason = 1)")
 check(pd.index("reap(") < pd.index("destroy_image("), "a pooled image's views go before it")
 
 # --- the probes ---

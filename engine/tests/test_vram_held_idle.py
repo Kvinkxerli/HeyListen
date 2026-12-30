@@ -45,14 +45,16 @@ class FramegenIdleTests(unittest.TestCase):
 
 
 class RecordingMemoryTests(unittest.TestCase):
-    """A recording slot's stream (1 MB, grown on demand) and descriptor pool (half, made whole after one ran out)."""
+    """A recording slot's stream (512 KB, grown on demand) and descriptor pool (half, made whole after one ran out)."""
     @classmethod
     def setUpClass(cls):
         cls.draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
 
-    def test_the_stream_starts_at_1_mb_and_still_grows(self):
-        # (here RX_VK_STREAM_GROW_OFF still exists: the streams grow unless it is set, which keeps its 24 MB)
-        self.assertIn('atoi(getenv("RX_VK_STREAM_MB"))) : stream_grow_off() ? 24u : 1u) << 20;', self.draw)
+    def test_the_stream_starts_at_512_kb_and_still_grows(self):
+        # (here RX_VK_STREAM_GROW_OFF still exists: the streams grow unless it is set, which keeps its 24 MB;
+        # RX_VK_STREAM_KB sets the size in KB; Longshot de091ae29: 512 KB, not 1 MB)
+        self.assertIn(': stream_grow_off() ? 24u << 20 : 512ull << 10;', self.draw)
+        self.assertIn('getenv("RX_VK_STREAM_KB")', self.draw)
 
     def test_a_pool_starts_at_half_and_is_made_whole_after_running_out(self):
         first = block(self.draw, "uint32_t pool_shift_first()")

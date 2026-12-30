@@ -14,13 +14,14 @@
     python -I -B tests/test_guest_locals.py
 """
 import os
+import re
 import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "nx2"))
 sys.path.insert(0, os.path.join(ROOT, "third_party", "a64-kit", "lift"))
-for _n in ("A64_LOCAL_REGS", "A64_LOCAL_FLAGS", "A64_PACKED_FLAGS", "A64_LOCAL_FUNCS", "A64_HOT_FUNCS"):
+for _n in ("A64_LOCAL_REGS", "A64_LOCAL_FLAGS", "A64_PACKED_FLAGS", "A64_LOCAL_FUNCS", "A64_HOT_FUNCS", "A64_HOT_LOCALS", "A64_HOT_FLAGS"):
     os.environ.pop(_n, None)
 import cmpflags  # noqa: E402
 import guest_locals as gl  # noqa: E402
@@ -98,6 +99,84 @@ def check_sets():
         L2 = Lifter(funcs)
         if gl.keep_hot(L2) != 2 or L2.no_local != {0x80000000, 0x80000300} or L2.plain1 != L2.no_local:
             fail("keep_hot: %s" % sorted(L2.no_local))
+        # (JOBS8) A64_HOT_LOCALS=1: the hot functions keep plain1 (the FP blocks' and the profile's text) but have locals, except the ones the
+        # edits and the splices named before: those stay in the context
+        for bad in ("2", "yes please"):
+            os.environ["A64_HOT_LOCALS"] = bad
+            try:
+                gl.hot_locals()
+                fail("A64_HOT_LOCALS=%s accepted" % bad)
+            except SystemExit:
+                pass
+        os.environ["A64_HOT_LOCALS"] = "1"
+        L4 = Lifter(funcs)
+        L4.no_local |= {0x80000300}   # (named by an edit: keep_mentioned put it there)
+        L4.plain0 |= {0x80000300}
+        if not gl.hot_locals() or gl.keep_hot(L4) != 2 or L4.no_local != {0x80000300} or L4.plain1 != {0x80000000}:
+            fail("keep_hot with A64_HOT_LOCALS=1: no_local %s plain1 %s" % (sorted(L4.no_local), sorted(L4.plain1)))
+        # (LIFTREG1) A64_HOT_LOCALS=leaf: only a hot function with no bl and no blr gets locals (4 registers unless A64_HOT_LOCALS_N), within
+        # A64_HOT_LOCALS_MAX instructions; 1 keeps the count of the lift's own
+        os.environ["A64_HOT_LOCALS"] = "leaf"
+        L5 = Lifter(funcs)
+        L5.funcs[0x80000000] = ({0x80000000: (("alu",), 0), 0x80000004: (("b", 0x80000000), 0)}, set())
+        L5.funcs[0x80000300] = ({0x80000300: (("bl", 0x80000100), 0), 0x80000304: (("ret",), 0)}, set())
+        if gl.hot_locals_mode() != "leaf" or gl.hot_locals_n() != 4 or gl.keep_hot(L5) != 2 or L5.no_local != {0x80000300} or L5.plain1 != {0x80000000, 0x80000300}:
+            fail("keep_hot with A64_HOT_LOCALS=leaf: no_local %s plain1 %s n %s" % (sorted(L5.no_local), sorted(L5.plain1), gl.hot_locals_n()))
+        L5.funcs[0x80000300] = ({0x80000300: (("blr", 3), 0)}, set())
+        if gl.hot_selected(L5, 0x80000300):
+            fail("a function with a blr is a leaf")
+        os.environ["A64_HOT_LOCALS_N"] = "3"
+        os.environ["A64_HOT_LOCALS_MAX"] = "1"
+        if gl.hot_locals_n() != 3 or gl.hot_selected(L5, 0x80000000):
+            fail("A64_HOT_LOCALS_N / A64_HOT_LOCALS_MAX: %s %s" % (gl.hot_locals_n(), gl.hot_selected(L5, 0x80000000)))
+        os.environ["A64_HOT_LOCALS"] = "1"
+        del os.environ["A64_HOT_LOCALS_N"]
+        L6 = Lifter(funcs)
+        gl.keep_hot(L6)
+        if gl.hot_locals_n() != 6 or L6.no_local != {0x80000000}:   # (a cap of 1 instruction: the 3-instruction function keeps the context, the 1-instruction one has locals)
+            fail("A64_HOT_LOCALS=1 with a cap: n %s no_local %s" % (gl.hot_locals_n(), sorted(L6.no_local)))
+        del os.environ["A64_HOT_LOCALS_MAX"]
+        # (LIFTREG1) A64_HOT_LOCALS_FUNCS: a file names the hot functions that may have locals; the others keep the context
+        os.environ["A64_HOT_LOCALS"] = "1"
+        names = os.path.join(tmp, "names.txt")
+        with open(names, "w") as f:
+            f.write("f_80000300 -120" + chr(10))
+        os.environ["A64_HOT_LOCALS_FUNCS"] = names
+        L7 = Lifter(funcs)
+        if gl.keep_hot(L7) != 2 or L7.no_local != {0x80000000}:
+            fail("A64_HOT_LOCALS_FUNCS: no_local %s" % sorted(L7.no_local))
+        os.environ["A64_HOT_LOCALS_FUNCS"] = os.path.join(tmp, "nothing.txt")
+        try:
+            gl.hot_locals_names()
+            fail("A64_HOT_LOCALS_FUNCS: a missing file was accepted")
+        except SystemExit:
+            pass
+        del os.environ["A64_HOT_LOCALS_FUNCS"]
+        os.environ["A64_HOT_LOCALS"] = "perhaps"
+        try:
+            gl.hot_locals()
+            fail("A64_HOT_LOCALS=perhaps accepted")
+        except SystemExit:
+            pass
+        os.environ["A64_HOT_LOCALS"] = "0"
+        if gl.hot_locals():
+            fail("A64_HOT_LOCALS=0 is on")
+        del os.environ["A64_HOT_LOCALS"]
+        # (LIFTREG1) unset: the listed hot functions (nx2/hot_locals_funcs.txt) get locals, the others keep the context; the list is addresses and
+        # a net count, the default count of registers is the lift's own
+        listed = gl.hot_locals_names()
+        if gl.hot_locals_mode() != "listed" or not gl.hot_locals() or not listed or not all(re.fullmatch(r"f_8[0-9a-f]{7}", n) for n in listed):
+            fail("A64_HOT_LOCALS unset: mode %s, %s names" % (gl.hot_locals_mode(), len(listed or ())))
+        if gl.hot_locals_n() != gl.local_regs() or gl.hot_locals_max() != 0:
+            fail("A64_HOT_LOCALS unset: %s registers, cap %s" % (gl.hot_locals_n(), gl.hot_locals_max()))
+        L8 = Lifter(funcs)
+        gl.keep_hot(L8)
+        if L8.no_local != {0x80000000, 0x80000300}:   # (neither is in the list: the context, as before)
+            fail("A64_HOT_LOCALS unset: a function of the test is not in the list but got locals: %s" % sorted(L8.no_local))
+        os.environ["A64_HOT_LOCALS"] = "1"
+        if gl.hot_locals_mode() != "all" or gl.hot_locals_names() is not None:
+            fail("A64_HOT_LOCALS=1 is not every hot function")
+        del os.environ["A64_HOT_LOCALS"]
         del os.environ["A64_HOT_FUNCS"]
         lst = os.path.join(tmp, "ran.txt")
         with open(lst, "w") as f:
@@ -162,7 +241,7 @@ def check_patched():
 
 def check_text_passes():
     """(LIFT2) the main texts are kept whenever a pass changes the text, the locals off too; all off, none"""
-    names = ("A64_LOCAL_REGS", "A64_LOCAL_FLAGS", "A64_SUB_V", "A64_VECFP", "A64_VBYTES", "A64_VMOVES", "A64_NATIVE_FP")
+    names = ("A64_LOCAL_REGS", "A64_LOCAL_FLAGS", "A64_SUB_V", "A64_VECFP", "A64_VBYTES", "A64_VMOVES", "A64_NATIVE_FP", "A64_SP_VSTORES")
     saved = {n: os.environ.get(n) for n in names}
     try:
         for n in names:
@@ -231,7 +310,75 @@ def check_vregs():
         os.environ.pop("A64_LOCAL_REGS", None)
 
 
+def check_hot_flags():
+    """(LIFT1) A64_HOT_FLAGS: the switch, keep_hot's hotflags set (the functions an edit names stay out), fuse_flags on the two helpers' texts"""
+    if not gl.hot_flags():
+        fail("hot_flags: off with the variable unset")
+    os.environ["A64_HOT_FLAGS"] = "0"
+    try:
+        if gl.hot_flags():
+            fail("hot_flags: A64_HOT_FLAGS=0 is on")
+        os.environ["A64_HOT_FLAGS"] = "2"
+        try:
+            gl.hot_flags()
+            fail("hot_flags: a bad value was accepted")
+        except SystemExit:
+            pass
+    finally:
+        os.environ.pop("A64_HOT_FLAGS", None)
+    exact = ("{ uint64_t _a=0,_b=0; memcpy(&_a,c->vreg[1],4); memcpy(&_b,c->vreg[2],4); const uint64_t _sign=0x80000000ULL, _x=1; "
+             "c->n=(uint8_t)_lt; c->z=(uint8_t)_eq; c->c=(uint8_t)!_lt; c->v=0; } }")
+    text = "    { if (!a64_fcmp32(c,c->vreg[1],c->vreg[2])) %s }\n    a64_bk_fcmp_commit(c, _bfl);\n" % exact
+    out, ok = gl.fuse_flags(text)
+    if not ok or "a64_fcmp32(" in out or "a64_bk_fcmp_commit" in out or "a64_fcmp32k(c,c->vreg[1],c->vreg[2])" not in out:
+        fail("hot_flags: fuse_flags: %r" % out)
+    if out.count("c->n") != 3 or exact not in out:
+        fail("hot_flags: the exact block or the commit lost: %r" % out)
+    if gl.fuse_flags("    a64_set_nzcv(c, 1, 2, 3, 4);")[1] or gl.fuse_flags("    a64_fcmp_set(c, 1, 0);")[1]:
+        fail("hot_flags: a flag helper left in the text was accepted")
+    # the renaming the lift does on such a text: every flag access a local, stored back at a tail exit's mark
+    import a64_lift
+    named = a64_lift.FLAG_REF.sub(lambda m: "f%s_" % m.group(1), out)
+    if a64_lift.FLAG_REF.search(named):
+        fail("hot_flags: a flag access of the fused text escaped the renaming: %r" % named)
+
+
+def check_hot_vlocals():
+    """(LIFT2) A64_HOT_VLOCALS: the switch, and the text localize_regs makes of a hot function with 128-bit vector locals"""
+    if gl.hot_vlocals():
+        fail("hot_vlocals: on with the variable unset")
+    os.environ["A64_HOT_VLOCALS"] = "2"
+    try:
+        gl.hot_vlocals()
+        fail("hot_vlocals: a bad value was accepted")
+    except SystemExit:
+        pass
+    finally:
+        os.environ.pop("A64_HOT_VLOCALS", None)
+    import nativefp
+    nativefp.WIDE[0], nativefp.NOGPR[0] = True, True
+    try:
+        m = chr(1)   # (the lift's marks: a call's store, the reload after it, a return's store)
+        text = ("void f_80000000(Ctx *__restrict A64_NOESC c) {" + chr(10) + "__m128i _b1 = a64_bk_ld(c->vreg[1]); a64_bk_st(c->vreg[2], _b1);" + chr(10) +
+                "a64_vset64(c->vreg[3], 5ULL); " + m + "C0" + m + " f_80000010(c); " + m + "B0" + m + " memcpy(&_a, c->vreg[3], 4);" + chr(10) +
+                m + "A0" + m + " return;" + chr(10) + "}")
+        allv = (0xFFFF << nativefp.VSHIFT)
+        out = nativefp.localize_regs(text, True, ([allv], [allv]))
+    finally:
+        nativefp.WIDE[0], nativefp.NOGPR[0] = False, False
+    for want in ("__m128i v1_ = a64_vl_ld(c->vreg[1]),", "= v1_;", "a64_vl_st(&v2_, _b1)", "a64_vset64(((uint64_t *)&v3_), 5ULL)",
+                 "a64_vl_put(c->vreg[3], v3_);", "v3_ = a64_vl_ld(c->vreg[3]);", "memcpy(&_a, ((uint64_t *)&v3_), 4)"):
+        if want not in out:
+            fail("hot_vlocals: %r missing from %r" % (want, out))
+    if "c->vreg" in out.replace("a64_vl_ld(c->vreg", "").replace("a64_vl_put(c->vreg", ""):
+        fail("hot_vlocals: a context access of a vector register is left: %r" % out)
+    if "x0_" in out or "c->x[" in out.replace("c->x[", "") and False:
+        fail("hot_vlocals: a general register became a local with NOGPR: %r" % out)
+
+
 def main():
+    check_hot_flags()
+    check_hot_vlocals()
     check_switches()
     check_sets()
     check_undo()

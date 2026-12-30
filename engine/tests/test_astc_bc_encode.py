@@ -299,6 +299,74 @@ int main() {
         for (int i = 0; i < 16; i++) CHECK(out[i][3] == texels[i][3]);
     }
     std::printf("PASS: BC1's transparent and opaque texels decode so\n");
+
+    // BC5 (Longshot de091ae29 port, RX_VK_ASTC_BC5): the gray in red, the alpha in green, each a BC4 channel block
+    // (two 8-bit endpoints, then sixteen 3-bit codes from bit 16: the format's specification)
+    {
+        for (int k = 0; k < 20000; k++) {
+            const int g = rnd(256);
+            for (int i = 0; i < 16; i++) {
+                texels[i][0] = texels[i][1] = texels[i][2] = g;
+                texels[i][3] = k < 10000 ? 255 : rnd(256);
+            }
+            load();
+            const uvec2 red = bc5_channel(0), alpha = bc5_channel(1);
+            uvec4 b;
+            b.x = red.x, b.y = red.y, b.z = alpha.x, b.w = alpha.y;
+            int out[16][4];
+            const uint words[4] = {b.x, b.y, b.z, b.w};
+            for (int i = 0; i < 16; i++) {
+                out[i][2] = out[i][3] = 0;   // (the format's: (R, G, 0, 1), the gray in R and the alpha in G)
+                for (int c = 0; c < 2; c++) {
+                    const uint64_t block = (uint64_t)words[2 * c + 1] << 32 | words[2 * c];
+                    const int r0 = (int)(block & 255u), r1 = (int)((block >> 8) & 255u);
+                    const int code = (int)((block >> (16 + 3 * i)) & 7u);
+                    int v;
+                    if (code == 0) v = r0;
+                    else if (code == 1) v = r1;
+                    else if (r0 > r1) { const int t = code - 1; v = ((7 - t) * r0 + t * r1 + 3) / 7; }
+                    else if (code == 6) v = 0;
+                    else if (code == 7) v = 255;
+                    else { const int t = code - 1; v = ((5 - t) * r0 + t * r1 + 2) / 5; }
+                    out[i][c] = v;
+                }
+                CHECK(out[i][0] == g);   // (the gray: constant red decodes exactly, whatever the alpha)
+                const int a = texels[i][3];
+                // (BC5's alpha: eight values between the block's; the six-value form's (where the block holds 0 or 255)
+                // interpolates in fifths, its half-step a twenty-fifth of the span at most)
+                CHECK(out[i][1] >= a - 26 && out[i][1] <= a + 26);
+            }
+        }
+        // (the eight-value ramp: the block's own endpoints, then its palette values as the texels', decode to themselves)
+        {
+            static const int k[8] = {7, 6, 5, 4, 3, 2, 1, 0};   // (the palette's steps from r0 = 255 to r1 = 0)
+            int vals[8];
+            for (int j = 0; j < 8; j++) vals[j] = ((7 - k[j]) * 255 + k[j] * 0 + 3) / 7;
+            vals[0] = 255, vals[7] = 0;
+            for (int i = 0; i < 16; i++) {
+                texels[i][0] = texels[i][1] = texels[i][2] = 128;
+                texels[i][3] = vals[i % 8];
+            }
+            load();
+            const uvec2 red = bc5_channel(0), alpha = bc5_channel(1);
+            uvec4 b;
+            b.x = red.x, b.y = red.y, b.z = alpha.x, b.w = alpha.y;
+            const uint64_t block = (uint64_t)b.w << 32 | b.z;   // (the alpha's channel block: b.z, b.w)
+            for (int i = 0; i < 16; i++) {
+                const int r0 = (int)(block & 255u), r1 = (int)((block >> 8) & 255u);
+                const int code = (int)((block >> (16 + 3 * i)) & 7u);
+                int v;
+                if (code == 0) v = r0;
+                else if (code == 1) v = r1;
+                else if (r0 > r1) { const int t = code - 1; v = ((7 - t) * r0 + t * r1 + 3) / 7; }
+                else if (code == 6) v = 0;
+                else if (code == 7) v = 255;
+                else { const int t = code - 1; v = ((5 - t) * r0 + t * r1 + 2) / 5; }
+                CHECK(v == texels[i][3]);
+            }
+        }
+        std::printf("PASS: BC5's gray decodes exactly and its alpha within BC5's eight values\n");
+    }
 }
 '''
 

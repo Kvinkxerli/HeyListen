@@ -10,9 +10,15 @@
 
 #include "hl/bridge/MathBridge.h"
 #include "hl/math/Bounds.h"
+#include "hl/math/Capsule.h"
+#include "hl/math/OccRaster.h"
 #include "hl/math/Cloth.h"
+#include "hl/math/Collide1.h"
+#include "hl/math/Deact.h"
 #include "hl/math/Exact.h"
 #include "hl/math/MotionStep.h"
+#include "hl/math/Sinf.h"
+#include "hl/math/Skin.h"
 #include "hl/math/Solver.h"
 #include "hl/math/SubStep.h"
 #include "hl/math/Support.h"
@@ -64,6 +70,55 @@ extern "C" int hl_math_model_sphere(const hl_guest_host* host, uint64_t bounds, 
 namespace {
 volatile int body_scalar_on = 0;
 }
+extern "C" int hl_math_deact(const hl_guest_host* host, const hl_math_deact_args* a, hl_math_deact_plan* plan) {
+    auto at = [host](uint64_t guest) { return static_cast<const uint8_t*>(host->ptr(host->user, guest)); };
+    math::DeactIn in;
+    std::memcpy(in.rec, at(a->rec), 16);
+    const uint8_t* m = at(a->motion);
+    std::memcpy(in.m0, m, 16);
+    std::memcpy(in.pos, m + 16, 24);
+    std::memcpy(in.m40, m + 40, 16);
+    std::memcpy(in.m48, m + 48, 16);
+    const uint8_t* p = at(a->params);
+    std::memcpy(&in.p4, p + 4, 4);
+    std::memcpy(&in.p8, p + 8, 4);
+    std::memcpy(&in.p12, p + 12, 4);
+    std::memcpy(&in.p16, p + 16, 2);
+    std::memcpy(&in.p18, p + 18, 2);
+    in.p20 = p[20], in.p21 = p[21], in.p22 = p[22], in.p23 = p[23], in.p24 = p[24];
+    std::memcpy(in.prev, at(a->prev), 16);
+    std::memcpy(in.sq, at(a->sq), 8);
+    const uint8_t* g = at(a->global);
+    std::memcpy(in.g96, g + 96, 8);
+    std::memcpy(in.g336, g + 336, 8);
+    // the guest's constant index vector, and the two function-local statics (a guard byte and a value, each reached through
+    // a pointer in the module's table); read where the guest reads them, never held here
+    static const uint64_t kIndex = 0x83e41000ull + 416, kStatics = 0x84cc1000ull;
+    std::memcpy(in.idx, at(kIndex), 16);
+    auto stat = [&](uint64_t guard_slot, uint64_t value_slot, float out_v[2]) {
+        uint64_t ga, va;
+        std::memcpy(&ga, at(kStatics + guard_slot), 8);
+        std::memcpy(&va, at(kStatics + value_slot), 8);
+        if (!ga || !va || !(*at(ga) & 1)) return false;
+        std::memcpy(out_v, at(va), 8);
+        return true;
+    };
+    in.guard1 = stat(792, 800, in.c1);
+    in.guard2 = stat(808, 816, in.c2);
+    math::DeactOut out;
+    math::DeactDecline why;
+    const bool ok = a->scalar ? math::deact_check_twin(in, out, why) : math::deact_check(in, out, why);
+    if (!ok) {
+        plan->decline = (int)why;
+        return 0;
+    }
+    std::memcpy(plan->rec, out.rec, 16);
+    plan->stored = out.stored;
+    plan->result = out.result;
+    plan->decline = 0;
+    return 1;
+}
+
 extern "C" void hl_math_set_body_scalar(int on) { body_scalar_on = on; }
 
 extern "C" int hl_math_body_box(const hl_guest_host* host, const hl_math_body_args* a, hl_math_body_plan* plan) {
@@ -469,6 +524,102 @@ extern "C" int hl_math_cloth_range(const hl_math_range* r, const hl_math_exact* 
     return math::range_apply(a) ? 1 : 0;
 }
 
+extern "C" int hl_math_cloth_capsule(const hl_math_capsule* c) {
+    const auto* g = static_cast<const uint8_t*>(c->global);
+    math::CapsuleArgs a;
+    a.count = c->count;
+    a.list = static_cast<const uint16_t*>(c->list);
+    a.first = static_cast<const float*>(c->first);
+    a.second = static_cast<const float*>(c->second);
+    a.data = static_cast<const uint8_t*>(c->data);
+    a.P = static_cast<float*>(c->particles);
+    a.Q = static_cast<float*>(c->previous);
+    std::memcpy(a.A, c->a, 16);
+    std::memcpy(a.B, c->b, 16);
+    a.radius = c->radius;
+    a.inv_l2 = c->inv_l2;
+    a.factor = c->factor;
+    std::memcpy(a.pivot, c->pivot, 16);
+    std::memcpy(a.vel, c->vel, 16);
+    std::memcpy(a.spin, c->spin, 16);
+    std::memcpy(a.clamp, g + 0x60, 16);
+    std::memcpy(a.bias, g + 0x270, 16);
+    a.fz = c->fz != 0;
+    return math::capsule_apply(a);
+}
+
+extern "C" int hl_math_collide1_apply(hl_math_collide1* c) {
+    math::Collide1Args a;
+    a.count = c->count;
+    a.list = static_cast<const uint16_t*>(c->list);
+    a.P = static_cast<uint8_t*>(c->particles);
+    a.data = static_cast<const uint8_t*>(c->data);
+    a.margin_scale = c->margin_scale;
+    std::memcpy(a.A, c->a, 16);
+    std::memcpy(a.B, c->b, 16);
+    a.radius = c->radius;
+    a.inv_l2 = c->inv_l2;
+    a.t310 = static_cast<const uint8_t*>(c->t310);
+    a.t2b0 = static_cast<const uint8_t*>(c->t2b0);
+    a.t2a0 = static_cast<const uint8_t*>(c->t2a0);
+    a.t270 = static_cast<const uint8_t*>(c->t270);
+    a.t260 = static_cast<const uint8_t*>(c->t260);
+    a.t300 = static_cast<const uint8_t*>(c->t300);
+    a.t290 = static_cast<const uint8_t*>(c->t290);
+    a.t280 = static_cast<const uint8_t*>(c->t280);
+    a.t250 = static_cast<const uint8_t*>(c->t250);
+    a.t240 = static_cast<const uint8_t*>(c->t240);
+    a.segments = c->segments != 0;
+    a.fz = c->fz != 0;
+    a.plain = c->plain != 0;
+    const int why = math::collide1_apply(a);
+    c->fast = a.fast ? 1 : 0;
+    c->fast_why = a.fast_why;
+    c->fast_word = a.fast_word;
+    c->flags = a.flags;
+    c->pushed = a.pushed;
+    c->changed = a.particles;
+    return why;
+}
+
+extern "C" const uint32_t* hl_math_collide1_changed(int32_t* n) { return math::collide1_changed(n); }
+
+extern "C" int hl_math_capsule_ends(const void* record20, const void* transform20, int fz, float* a, float* b) {
+    const auto* r = static_cast<const float*>(record20);
+    const auto* t = static_cast<const float*>(transform20);
+    return math::capsule_ends(r, r + 4, r + 8, r + 12, t, t + 4, fz != 0, a, b) ? 1 : 0;
+}
+
+extern "C" int hl_math_skin(int32_t count, const void* index, const void* in, const void* palette, const void* post, void* out, int fz) {
+    math::SkinArgs a;
+    a.count = count;
+    a.index = static_cast<const uint16_t*>(index);
+    a.in = static_cast<const float*>(in);
+    a.palette = static_cast<const float*>(palette);
+    a.post = static_cast<const float*>(post);
+    a.out = static_cast<float*>(out);
+    a.fz = fz != 0;
+    return math::skin_apply(a);
+}
+
+extern "C" int hl_math_sinf(const void* table, float y, float* out, int* inexact) {
+    bool ix = false;
+    const int k = math::sinf_fast(static_cast<const uint8_t*>(table), y, out, &ix);
+    *inexact = ix ? 1 : 0;
+    return k;
+}
+
+extern "C" int hl_math_capsule_box(const void* record20, const void* transform20, const void* start, float radius, float margin, int fz,
+                                   float* lo, float* hi) {
+    const auto* r = static_cast<const float*>(record20);
+    const auto* t = static_cast<const float*>(transform20);
+    return math::capsule_box(r, r + 4, r + 8, r + 12, t, t + 4, static_cast<const float*>(start), radius, margin, fz != 0, lo, hi) ? 1 : 0;
+}
+
+extern "C" int hl_math_capsule_frame(const float* a, const float* b, int fz, float* inv_l2) {
+    return math::capsule_frame(a, b, fz != 0, inv_l2) ? 1 : 0;
+}
+
 extern "C" int hl_math_cloth_stretch(int32_t count, void* particles, const void* constraints, float k,
                                      const hl_math_exact* ex) {
     math::StretchArgs a;
@@ -531,4 +682,29 @@ extern "C" int hl_math_relative_transform(const void* a, const void* b, void* ou
         return 0;
     std::memcpy(out, &r, sizeof r);
     return 1;
+}
+
+extern "C" int hl_math_occ_raster(hl_math_occ* o) {
+    math::OccArgs a;
+    a.grid_w = o->grid_w, a.grid_h = o->grid_h, a.tile_w = o->tile_w, a.tile_h = o->tile_h;
+    a.x_cnt = o->x_cnt, a.z_cnt = o->z_cnt, a.mip_cap = o->mip_cap, a.mip_desc_cnt = o->mip_desc_cnt;
+    a.full_mask = o->full_mask, a.flag_mask = o->flag_mask, a.flag_hi_bit = o->flag_hi_bit;
+    a.tile_dim = o->tile_dim, a.n_mips = o->n_mips, a.max_mip_cfg = o->max_mip_cfg, a.interior = o->interior != 0;
+    a.y_min = o->y_min, a.y_max = o->y_max, a.height_step = o->height_step, a.far_depth = o->far_depth;
+    a.far_scale = o->far_scale, a.cull_min_z = o->cull_min_z, a.clamp_depth_min = o->clamp_depth_min;
+    a.flag_depth_thresh = o->flag_depth_thresh, a.bias = o->bias;
+    a.sw = o->sw, a.sw_m1 = o->sw_m1, a.sh = o->sh, a.sh_m1 = o->sh_m1;
+    for (int i = 0; i < 4; i++) a.vx[i] = o->vx[i], a.vy[i] = o->vy[i], a.vz[i] = o->vz[i], a.vw[i] = o->vw[i];
+    a.screen_h = o->screen_h;
+    a.heights = o->heights, a.cell_flags = o->cell_flags, a.x_bounds = o->x_bounds, a.z_bounds = o->z_bounds;
+    a.mip_descs = o->mip_descs, a.tiles = o->tiles, a.mips = o->mips;
+    a.pixel_count = 0, a.global_min = a.global_max = 0.0f, a.global_flags = a.max_mip_out = 0, a.cells_kept = 0;
+    for (float& f : a.stats) f = 0.0f;
+    const int r = math::occ_apply(a);
+    if (r != 0) return r;
+    o->pixel_count = a.pixel_count;
+    for (int i = 0; i < 4; i++) o->stats[i] = a.stats[i];
+    o->global_min = a.global_min, o->global_max = a.global_max;
+    o->global_flags = a.global_flags, o->max_mip_out = a.max_mip_out, o->cells_kept = a.cells_kept;
+    return 0;
 }

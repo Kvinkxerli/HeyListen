@@ -164,6 +164,7 @@ static void discard_pages(uint64_t addr, uint64_t size) {
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
     extern int hos_large_pages;   /* (hos_main.c: large pages cannot be discarded) */
     if (hos_large_pages) return;
+    if (hos_gl_n && hos_gl_overlap(lo, hi)) return;   /* (HOS_GUEST_LARGE: a large page cannot be discarded in part; the pages stay) */
     typedef DWORD(WINAPI * DiscardFn)(PVOID, SIZE_T);
     static DiscardFn discard;
     static int looked;
@@ -537,7 +538,7 @@ HLE(_ZN2nn2os15FreeMemoryPagesEmm) {
         /* (pages the Vulkan back end imported, as part of a pool's 16 MB chunk, stay committed and are zeroed: the GPU
            still maps them, and decommitted pages under an import faulted the device. Read as zero, as freed pages) */
         extern int rx_guest_imported(uint64_t lo, uint64_t hi);
-        if (hi > lo && rx_guest_imported(lo, hi)) memset(GP(lo), 0, (size_t)(hi - lo));
+        if (hi > lo && (rx_guest_imported(lo, hi) || (hos_gl_n && hos_gl_overlap(lo, hi)))) memset(GP(lo), 0, (size_t)(hi - lo));   /* (HOS_GUEST_LARGE: zeroed, not decommitted) */
 #if defined(_WIN32)
         else if (hi > lo && hos_gp_ready() && hos_gp_touches(GP(lo), (size_t)(hi - lo))) hos_gp_decommit(GP(lo), (size_t)(hi - lo));
         else if (hi > lo) hos_gp_hold(1), VirtualFree(GP(lo), (SIZE_T)(hi - lo), MEM_DECOMMIT), hos_gp_hold(0);

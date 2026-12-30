@@ -38,7 +38,7 @@ def main():
     block = helpers.block
     nvn = (ROOT / "host/nvn_native.c").read_text(encoding="utf-8")
     hos = (ROOT / "host/hos.h").read_text(encoding="utf-8")
-    start = nvn.index("typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; uint64_t extra; } cmd_rec;")
+    start = nvn.index("typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; uint64_t extra; uint64_t ref_inl;")
     table_decls = nvn[start:nvn.index("static cmd_rec *cmd_slot(", start)]
     live_decls_start = nvn.index("static uint64_t *live_handles;")
     live_decls = nvn[live_decls_start:nvn.index("static void live_handle_add(", live_decls_start)]
@@ -51,6 +51,7 @@ def main():
         block(nvn, "static cmd_rec *cmd_adopt("),
         block(nvn, "static cmd_rec *cmd_host("),
         "static volatile LONG64 seg_bytes, seg_count;",
+        "static void refs_abandon(const uint64_t *r, uint32_t n) { (void)r; (void)n; }",
         block(nvn, "static void cmd_release("),
         live_decls,
         block(nvn, "static void live_handle_add("),

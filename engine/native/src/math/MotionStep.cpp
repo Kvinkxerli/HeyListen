@@ -154,7 +154,7 @@ template <class G> bool first(G& g, const MotionStepIn& in, MotionMid& o) {
         const float q0 = g.in(in.q0[k]), m1 = g.mul(g.in(in.q1[k]), s);
         o.nw[k] = g.mul(g.add(bw[k], g.mul(cw[k], q0)), m1);
         o.nv[k] = g.mul(g.add(g.mul(cv[k], q0), bv[k]), m1);
-        if (o.modifier) o.rq0[k] = g.mul(r[k & 1], q0);
+        if (o.modifier) o.rq0[k] = g.mul(r[k & 1], o.nw[k]);   // (the game multiplies r by the register that holds the new W by then, not Q0: issue 156, azy2)
     }
     std::memcpy(o.cv, cv, sizeof cv);
     std::memcpy(o.cw, cw, sizeof cw);

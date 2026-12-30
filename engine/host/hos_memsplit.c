@@ -107,6 +107,11 @@ static DWORD WINAPI split_main(void *p) {
     enum { BATCH = 4096 };
     static WsInfo info[BATCH];
     const int64_t t0 = hos_now_ns();
+    /* (GAMECPU3) HOS_MEM_SPLIT_MAP=1: where in the heap the resident pages are, by chunk of 2 MB: those in no GPU pool and those in
+       a pool. A line per 64 MB band; the choice of the ranges HOS_GUEST_LARGE puts in large pages rests on it */
+    static uint32_t map_free[4096], map_pool[4096];   /* (4 KB pages per 2 MB chunk of the heap, 512 at most) */
+    const char *map_env = getenv("HOS_MEM_SPLIT_MAP");
+    const int want_map = map_env && atoi(map_env) != 0;
     for (int pi = 0; pi < 4; pi++) {
         Part *part = &parts[pi];
         uint64_t a = part->lo;
@@ -128,6 +133,8 @@ static DWORD WINAPI split_main(void *p) {
                         if (res) part->resident += 0x1000;
                         const uint64_t g = (uint64_t)((uint8_t *)info[k].va - (uint8_t *)GP(0));
                         while (pool_at < n && snap[pool_at].addr + snap[pool_at].size <= g) pool_at++;
+                        if (want_map && pi == 2 && res && g >= HOS_HEAP_BASE && ((g - HOS_HEAP_BASE) >> 21) < 4096)
+                            ((pool_at < n && snap[pool_at].addr <= g) ? map_pool : map_free)[(g - HOS_HEAP_BASE) >> 21]++;
                         if (pool_at < n && snap[pool_at].addr <= g) {
                             if (res) part->in_pools += 0x1000;
                             for (int f = 0; f < nflags; f++)
@@ -163,6 +170,21 @@ static DWORD WINAPI split_main(void *p) {
         hos_log("memsplit: pools with flags %#06x: %4d, %6llu MB of storage, %6llu MB in RAM (%llu MB of it zeros; %llu MB committed)",
                 byflag[f].flags, byflag[f].count, (unsigned long long)(byflag[f].size >> 20), (unsigned long long)(byflag[f].resident >> 20),
                 (unsigned long long)(byflag[f].zero >> 20), (unsigned long long)(byflag[f].committed >> 20));
+    if (want_map) {
+        /* a band of 32 chunks of 2 MB (64 MB): MB resident outside pools / inside pools, and how many of its chunks hold no pool page
+           at all (pool-free chunks are the ones a large page can take without a reprotect ever meeting it) */
+        uint64_t cum_free = 0;
+        for (int b = 0; b < 128; b++) {
+            uint64_t f = 0, p = 0;
+            int pf = 0;
+            for (int c = b * 32; c < b * 32 + 32; c++) f += map_free[c], p += map_pool[c], pf += map_free[c] > 0 && !map_pool[c];
+            cum_free += f;
+            if (f || p)
+                hos_log("memsplit: map: heap +%5d MB: outside pools %4llu MB, inside pools %4llu MB, %2d of 32 chunks without a pool page "
+                        "(outside pools so far %llu MB)", b * 64, (unsigned long long)((f * 4096) >> 20),
+                        (unsigned long long)((p * 4096) >> 20), pf, (unsigned long long)((cum_free * 4096) >> 20));
+        }
+    }
     hos_log_flush();
     return 0;
 }
@@ -729,7 +751,9 @@ static DWORD WINAPI discard_main(void *unused) {
         AcquireSRWLockShared(&pools_lock);
         int n = 0;
         for (int i = 0; i < npools; i++)
-            if ((pools[i].flags & 0x1) && pools[i].addr >= HOS_HEAP_BASE && !(pools[i].addr & 0xFFF)) snap[n++] = pools[i];
+            if ((pools[i].flags & 0x1) && pools[i].addr >= HOS_HEAP_BASE && !(pools[i].addr & 0xFFF) &&
+                !hos_gl_overlap(pools[i].addr, pools[i].addr + pools[i].size))   /* (HOS_GUEST_LARGE: a large page is not decommitted in part) */
+                snap[n++] = pools[i];
         ReleaseSRWLockShared(&pools_lock);
         const int64_t t0 = hos_now_ns();
         int64_t got = 0;

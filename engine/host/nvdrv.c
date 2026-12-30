@@ -225,7 +225,40 @@ static int cmp_range(const void *a, const void *b) {
     const uint64_t x = ((const uint64_t *)a)[0], y = ((const uint64_t *)b)[0];
     return x < y ? -1 : x > y;
 }
+int hos_gpu_guest_ranges_exact(uint64_t (*out)[2], int max);
+/* (HeyListen, LIFTMARK1) HL_STACK_WATCH_CHECK=1: the guest stacks are never write-watched. The lifted code leaves out the page marks of
+   every store through SP or x29 (and, with A64_MARK_ALIAS, through a register that is SP plus a constant): that is right only while no
+   guest thread's or fiber's stack lies in a page the GPU can read (the renderer reads the marks of those pages only: this file's
+   hos_gpu_guest_ranges_exact, the GPU mappings and the native pools). This checks it, in both directions: whenever the mappings change
+   (the renderer's next collection) and whenever a thread is created or a fiber initialised (hos_thread.c). A hit is logged
+   ("STACKWATCH: ...", the first 16, and the count in the next lines). Off (unset): nothing runs. */
+void hos_stack_watch_check(const char *why) {
+    static int on = -1;
+    static volatile LONG hits;
+    if (on < 0) { const char *e = getenv("HL_STACK_WATCH_CHECK"); on = e && atoi(e) != 0; }
+    if (!on) return;
+    static uint64_t (*ranges)[2];
+    uint64_t stacks[1024][2];
+    if (!ranges) ranges = (uint64_t (*)[2])malloc(16384 * sizeof *ranges);
+    const int ns = hos_guest_stacks(stacks, 1024);
+    const int nr = hos_gpu_guest_ranges_exact(ranges, 16384);
+    if (nr < 0) { hos_log("STACKWATCH: more than 16384 GPU ranges, not checked (%s)", why); return; }
+    for (int i = 0; i < ns; i++) {
+        const uint64_t lo = stacks[i][0] & ~0xFFFULL, hi = (stacks[i][1] + 0xFFF) & ~0xFFFULL;   /* (page rounded: a mark is per page) */
+        for (int j = 0; j < nr; j++)
+            if (ranges[j][0] < hi && lo < ranges[j][1]) {
+                LONG n = InterlockedIncrement(&hits);
+                if (n <= 16)
+                    hos_log("STACKWATCH: stack %#llx..%#llx overlaps the GPU-visible range %#llx..%#llx (%s)", (unsigned long long)stacks[i][0],
+                            (unsigned long long)stacks[i][1], (unsigned long long)ranges[j][0], (unsigned long long)ranges[j][1], why);
+            }
+    }
+    static int logged;
+    if (!logged) { logged = 1; hos_log("STACKWATCH: checking %d stacks against %d GPU ranges (%s): %ld hits so far", ns, nr, why, (long)hits); }
+}
+
 int hos_gpu_guest_ranges(uint64_t (*out)[2], int max) {
+    static LONG maps_seen;
     static uint64_t (*merged)[2];
     static int nmerged, capmerged;
     LOCK();
@@ -257,7 +290,10 @@ int hos_gpu_guest_ranges(uint64_t (*out)[2], int max) {
     }
     int n = nmerged < max ? nmerged : max;
     memcpy(out, merged, (size_t)n * sizeof *merged);
+    const int was_changed = maps_seen != maps_generation;
+    maps_seen = maps_generation;
     UNLOCK();
+    if (was_changed) hos_stack_watch_check("mappings changed");
     return n;
 }
 /* (HeyListen, REFONTE, 1 Dec 2026) The same mappings and native pools, sorted, with only the ranges that touch or overlap made one

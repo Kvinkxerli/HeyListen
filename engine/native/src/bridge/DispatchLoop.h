@@ -11,9 +11,12 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <immintrin.h>
 
 #include "hl/bridge/Dispatcher.h"
 #include "hl/bridge/JobBridge.h"
+#include "hl/bridge/Stages.h"
+#include "JobLen.h"
 
 namespace hl::bridge::loop {
 
@@ -155,7 +158,16 @@ public:
         const GuestAddr self = object & ~(GuestAddr)1;
         const GuestAddr fn = ld(mem<GuestAddr>(ld(mem<GuestAddr>(self)) + 0x10));
         const JobFrame frame{s_at, job, frame_word, 0};
-        rt.call_with(as, fn, &self, 1, &frame, sizeof frame);
+        if (__builtin_expect(g_detached.load(std::memory_order_relaxed) != 0, 0)) detach_join_hook(as, fn, s_at);   // (SCHED1)
+        rt.job_mark(self, fn, s_at, 1);
+        if (JobLen::on()) {
+            const uint64_t t0 = JobLen::now_ns();
+            rt.call_with(as, fn, &self, 1, &frame, sizeof frame);
+            JobLen::note(self, JobLen::now_ns() - t0);
+        } else {
+            rt.call_with(as, fn, &self, 1, &frame, sizeof frame);
+        }
+        rt.job_mark(self, fn, s_at, 0);
         if (const GuestAddr o = ld(&c->observer)) {
             st(&c->shown_begin, (uint8_t)0);
             call(ld(mem<GuestAddr>(ld(mem<GuestAddr>(o)))), o, shown);
@@ -188,6 +200,7 @@ void run(Context& cx, Q& q, Stats& stats) {
     cx.lane_status(0xf, true);
     GuestAddr job = 0;
     int32_t idle = 0;   // rounds without a job since the last one ran
+    uint64_t hot_from = 0;   // (JOBS2, HL_JOB_HOT: when this context began looking for a job without sleeping)
     for (;;) {
         // Finish the job just run; leave when this context is not to run or the scheduler is over.
         if (job) {
@@ -211,12 +224,17 @@ void run(Context& cx, Q& q, Stats& stats) {
             if (t.what == Taken::Job) {
                 job = t.job;
                 n = t.wake;
+                hot_from = 0;
                 break;
             }
             int32_t next_idle = idle + 1;
             if (t.what == Taken::Nothing) {
                 if (q.poll_lane() == (uint32_t)ld(&c->lane)) {
                     q.poll();
+                } else if (const uint32_t hot = JobLen::hot_ns();
+                           hot && !q.over() && (hot_from ? JobLen::now_ns() - hot_from < hot : (hot_from = JobLen::now_ns()) != 0)) {
+                    _mm_pause();   // (HL_JOB_HOT: the next stage's first jobs come within microseconds; look again before sleeping)
+                    continue;
                 } else {
                     bool handed = false;
                     for (;;) {   // (asleep: 0 to 1, unless a job was handed meanwhile)
@@ -246,6 +264,7 @@ void run(Context& cx, Q& q, Stats& stats) {
             }
             if (q.over()) goto leave;
             idle = next_idle;
+            hot_from = 0;
         }
         // Run it, after waking contexts for the jobs left.
         if (n >= 1) cx.wake(stats, n, q.context_count(), q.contexts());

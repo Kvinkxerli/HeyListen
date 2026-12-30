@@ -241,3 +241,30 @@ static inline int oot_navi_turn(OotSoundGate *g, uint32_t *seconds_bits, uint32_
     *step_bits = 0x3f800000u;
     return 1;
 }
+
+/* The cloth's solve (f_81b47080, run by f_8016b620 once a frame for each cloth near the camera; HOS_FPS_CLOTH_60, off by default
+   here; Longshot 24e73f1f0 and 7c3c16f0a, by cfw34683 and Jeff Aigner, GPL-3.0): Havok cloth steps 1/60 s a solve whatever the frame
+   time, so above 60 fps running it every frame advances the cloth faster than the game clock. On a frame whose step is under 1 (a cap
+   above 60) the job solves only when the game clock (in 60ths, the double at +0xd58 of the frame function's object) has crossed a
+   whole 60th since the last frame seen; every job of one frame makes the same choice (the clock is the same). The first frame, a
+   clock that went back, a step of 1 or more, 0 or below, NaN, no clock, and a cap of 60 solve. `have` is cleared whenever the gate
+   stands aside, so the first frame after is a solving one. 1: solve, 0: hold (the job then returns 0 before it saves anything). */
+typedef struct {
+    double clock;   /* (the game clock of the last frame seen) */
+    int solve;      /* (that frame's choice, for its other jobs) */
+    int have;       /* (a frame was seen since the gate last stood aside) */
+} OotClothGate;
+#define OOT_CLOTH_GATE_INIT {0.0, 1, 0}
+
+static inline int oot_cloth_gate(OotClothGate *g, double clock, float step, int timed) {
+    if (!timed || !(step > 0.0f && step < 1.0f) || clock != clock) {
+        g->have = 0;
+        return 1;
+    }
+    if (g->have && clock == g->clock) return g->solve;
+    const int solve = !g->have || clock < g->clock || floor(clock) != floor(g->clock);
+    g->clock = clock;
+    g->solve = solve;
+    g->have = 1;
+    return solve;
+}

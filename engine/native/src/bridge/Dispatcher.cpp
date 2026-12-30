@@ -281,6 +281,7 @@ bool Dispatcher::ring_push(GuestThread as, GuestAddr r_at, GuestAddr job) {
 void Dispatcher::push(GuestThread as, GuestAddr s_at, GuestAddr job) {
     guest::Job* j = at<guest::Job>(job);
     if (ld(&j->hook)) {   // (0x8004fafc: the hook decides the runners, and may complete it at once: the guest's push)
+        runtime_.job_mark(ld(&j->object) & ~(GuestAddr)1, 0, s_at, 2);   // (the job trace: made ready now, JOBS2: hooked jobs too)
         call(as, kPush, s_at, job);
         stats_.hook_pushes.fetch_add(1, std::memory_order_relaxed);
         return;
@@ -289,6 +290,17 @@ void Dispatcher::push(GuestThread as, GuestAddr s_at, GuestAddr job) {
     int index = 3;   // (level 1 B)
     if (ld(&s->levels[2].b.cells) && (uint16_t)ld(&j->level) == 0) index = 5;
     else if (ld(&s->levels[0].b.cells) && ld(&j->level) == -2) index = 1;
+    const GuestAddr object = ld(&j->object) & ~(GuestAddr)1;
+    runtime_.job_mark(object, 0, s_at, 2);   // (the job trace: made ready now)
+    if (JobLen::promote() && (ld(&j->runners) & 0x7f) == 1 && ld(&j->lane) == kAnyLane && JobLen::predict(object) >= JobLen::promote_ns()) {
+        // (HL_JOB_LPT bit 1: a long job, one runner, any executor: its level's A ring, which every context looks at before the B ring.
+        // The take from an A ring runs a one-runner job as the B ring's take does; the lane test it skips is the one just made.)
+        if (ring_push(as, ring_at(s_at, index - 1), job)) {
+            stats_.readied.fetch_add(1, std::memory_order_relaxed);
+            stats_.promoted.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
     if (ring_push(as, ring_at(s_at, index), job)) stats_.readied.fetch_add(1, std::memory_order_relaxed);
     else stats_.full.fetch_add(1, std::memory_order_relaxed);
 }
@@ -340,9 +352,44 @@ void Dispatcher::finish(GuestThread as, GuestAddr s_at, GuestAddr job) {
     // Complete (0x8004ac28): each dependent waits for one job fewer; those that wait for none are pushed.
     stats_.completes.fetch_add(1, std::memory_order_relaxed);
     const GuestAddr list = job + offsetof(guest::Job, dep_node);
+    if (JobLen::sort_dependents()) {   // (HL_JOB_LPT: the dependents made ready now are pushed longest first)
+        GuestAddr ready[64];
+        uint32_t len[64];
+        unsigned n = 0;
+        for (GuestAddr node = ld(&j->dep_first); node != list; node = ld(&at<guest::DepNode>(node)->next)) {
+            const GuestAddr dep = ld(&at<guest::DepNode>(node)->job);
+            const int32_t was = __atomic_fetch_add(&at<guest::Job>(dep)->waiting, -1, __ATOMIC_SEQ_CST);
+            runtime_.job_mark(ld(&j->object) & ~(GuestAddr)1, ld(&at<guest::Job>(dep)->object) & ~(GuestAddr)1, s_at, 3);   // (the job trace: an edge)
+            if (options_.check && was <= 0) {
+                stats_.bad_count.fetch_add(1, std::memory_order_relaxed);
+                violation("a dependent's waiting count went below 0", dep);
+            }
+            if (was != 1) continue;
+            if (n == 64) {   // (more than the batch holds: push the batch as it is)
+                for (unsigned i = 0; i < n; i++) push(as, s_at, ready[i]);
+                n = 0;
+            }
+            ready[n] = dep;
+            len[n] = JobLen::predict(ld(&at<guest::Job>(dep)->object) & ~(GuestAddr)1);
+            n++;
+        }
+        for (unsigned i = 1; i < n; i++) {   // (insertion sort, stable: unknown lengths keep the game's order)
+            const GuestAddr d = ready[i];
+            const uint32_t l = len[i];
+            unsigned k = i;
+            while (k > 0 && len[k - 1] < l) ready[k] = ready[k - 1], len[k] = len[k - 1], k--;
+            ready[k] = d, len[k] = l;
+        }
+        for (unsigned i = 0; i < n; i++) push(as, s_at, ready[i]);
+        st(&j->dep_first, list);
+        st(&j->dep_last, list);
+        if (job == s_at + offsetof(guest::Scheduler, end_job)) stage_over(as, s_at);
+        return;
+    }
     for (GuestAddr node = ld(&j->dep_first); node != list; node = ld(&at<guest::DepNode>(node)->next)) {
         const GuestAddr dep = ld(&at<guest::DepNode>(node)->job);
         const int32_t was = __atomic_fetch_add(&at<guest::Job>(dep)->waiting, -1, __ATOMIC_SEQ_CST);
+        runtime_.job_mark(ld(&j->object) & ~(GuestAddr)1, ld(&at<guest::Job>(dep)->object) & ~(GuestAddr)1, s_at, 3);   // (the job trace: an edge)
         if (options_.check && was <= 0) {
             stats_.bad_count.fetch_add(1, std::memory_order_relaxed);
             violation("a dependent's waiting count went below 0", dep);
@@ -398,12 +445,12 @@ int Dispatcher::report(char* out, size_t cap) const {
                           "dispatch %s: stages %llu (translated %llu; through the gate %llu, let through %llu); pops A %llu B %llu, "
                           "handed %llu, runs %llu (from pops %llu), finishes %llu, completes %llu, readied %llu (hook %llu), "
                           "forwards %llu, drops %llu, requeues %llu, full %llu; sleeps %llu, polls %llu, wakes %llu, address "
-                          "waits %llu, stage ends %llu",
+                          "waits %llu, stage ends %llu, promoted %llu",
                           options_.native ? "native" : "translated", v(s.stages), v(s.translated), v(s.gated), v(s.bypassed),
                           v(s.pops_a), v(s.pops_b),
                           v(s.handed), v(s.runs), v(s.runs_from_pops), v(s.finishes), v(s.completes), v(s.readied),
                           v(s.hook_pushes), v(s.forwards), v(s.drops), v(s.requeues), v(s.full), v(s.sleeps), v(s.polls),
-                          v(s.wakes), v(s.waits), v(s.stage_ends));
+                          v(s.wakes), v(s.waits), v(s.stage_ends), v(s.promoted));
     if (n < 0) return 0;
     if ((size_t)n >= cap) return (int)cap - 1;
     if (!options_.check) return n;

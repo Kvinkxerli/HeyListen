@@ -327,3 +327,37 @@ void hos_oot_navi_result(uint64_t object, uint64_t x0) {
     navi_gates[at].last = x0, navi_gates[at].has = 1;
     ReleaseSRWLockExclusive(&navi_lock);
 }
+
+/* The cloth's solve job f_81b47080 (hl_math.c's gate of that address calls this first): HOS_FPS_CLOTH_60 (ON by default since 5 Dec 2026, the owner's order; =0 turns it off; it changes the
+   picture: the cloth sways at the game clock's pace above 60 fps; Longshot 24e73f1f0 / 7c3c16f0a, cfw34683 and Jeff Aigner). Above a cap
+   of 60 (the frame's seconds are published) and with the game clock readable, a job on a frame that crosses no whole 60th returns 0 at
+   once. 1: the job is answered (held), 0: the translation runs. HOS_FPS_LOG: the solves and the held jobs, every 600 jobs. */
+extern volatile uint64_t hos_step_probe;
+int hl_cloth60_on(void) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) v = !(getenv("HOS_FPS_CLOTH_60") && atoi(getenv("HOS_FPS_CLOTH_60")) == 0), __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    return v;
+}
+int hl_cloth60_hold(Ctx *c) {
+    const uint32_t bits = __atomic_load_n(&hos_frame_seconds_bits, __ATOMIC_RELAXED);
+    const uint64_t probe = __atomic_load_n(&hos_step_probe, __ATOMIC_RELAXED);
+    if (!bits || !probe || !hl_cloth60_on()) return 0;
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static OotClothGate gate = OOT_CLOTH_GATE_INIT;
+    static long long jobs, solved;
+    double clock;
+    memcpy(&clock, GP(probe + 0xd58), 8);
+    const float step = oot_bits_float(bits) * 60.0f;
+    AcquireSRWLockExclusive(&lock);
+    const int solve = oot_cloth_gate(&gate, clock, step, 1);
+    jobs++, solved += solve;
+    const long long j = jobs, s = solved;
+    if (j % 600 == 0) solved = 0;
+    ReleaseSRWLockExclusive(&lock);
+    if (fps_log() && j % 600 == 0)
+        hos_log("oot: cloth solved %lld of the last 600 solve jobs (step %.3f, HOS_FPS_CLOTH_60)", s, step);
+    if (solve) return 0;
+    c->x[0] = 0;
+    return 1;
+}

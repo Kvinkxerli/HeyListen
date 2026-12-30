@@ -111,6 +111,13 @@ NATIVE_HEAD = r"""
 /* (the FP blocks' gate: the same test, with RECOMP_FPX_OPEN's && kept for the PGO profile's shape) */
 #define A64_NAT_OPEN_BK(c) (1 && !((c)->fpcr & RECOMP_FPX_FPCR_MASK))
 /* the host's MXCSR follows FPCR.FZ from the start of the process (host/hos_thread.c): this lift calls it native */
+/* (LIFT2, A64_HOT_VLOCALS) a vector register held as one 128-bit local: assigned whole through A64_OPAQUE (as a64_bk_st stores), and
+   written to / read from the context as one 16-byte access, never as two words */
+#if RECOMP_FPX_HOST == 2
+static inline __attribute__((always_inline)) void a64_vl_st(__m128i *d, __m128i x) { A64_OPAQUE(x); *d = x; }
+static inline __attribute__((always_inline)) __m128i a64_vl_ld(const uint64_t *s) { return _mm_loadu_si128((const __m128i *)s); }
+static inline __attribute__((always_inline)) void a64_vl_put(uint64_t *d, __m128i x) { A64_OPAQUE(x); _mm_storeu_si128((__m128i *)d, x); }
+#endif
 #ifndef A64_NAT_NO_FOLLOW
 static void __attribute__((constructor, used)) a64_nat_follow(void) { extern void hos_fpcr_follow(void); hos_fpcr_follow(); }
 #endif
@@ -446,6 +453,14 @@ def easy_header(text, used):
 
 # ---- A64_LOCAL_VREGS (the kit's localize_regs, reg_writes and Lifter.dirty_regs as ReLink has them) ----------------------
 VREG_REF = re.compile(r"c->vreg\[(\d+)\]")
+# (LIFT2, A64_HOT_VLOCALS) set by nx2/guest_locals.py around its call of localize_regs for a hot function: WIDE the vector registers
+# become `__m128i vN_` (not `uint64_t vN_[2]`); NOGPR the general registers stay in the context (only the vector registers and the
+# flags are locals)
+WIDE = [False]
+NOGPR = [False]
+VK = [0]   # (A64_HOT_VLOCALS_K: how many vector registers a function holds as locals; 0 all)
+V_LD = re.compile(r"a64_bk_ld\(c->vreg\[(\d+)\]\)")
+V_ST = re.compile(r"a64_bk_st\(c->vreg\[(\d+)\],")
 VSHIFT = 32
 VLOW = 0xFFFF << VSHIFT          # v0-v15
 VSCRATCH = 0xFFFF0000 << VSHIFT  # v16-v31
@@ -486,21 +501,37 @@ def localize_regs(text, local, dirty):
         uses[int(n)] = uses.get(int(n), 0) + 1
     top = sorted((n for n in uses if n != 31), key=lambda n: (-uses[n], n))[:L.local_regs()]
     regs = sorted(top + ([31] if 31 in uses else []))
+    if NOGPR[0]:
+        regs = []
     chosen = set(regs)
     text = L.REG_REF.sub(lambda m: "x%s_" % m.group(1) if int(m.group(1)) in chosen else m.group(0), text)
-    vregs = sorted({int(n) for n in VREG_REF.findall(text)})
+    vuse = {}
+    for n in VREG_REF.findall(text):
+        vuse[int(n)] = vuse.get(int(n), 0) + 1
+    if WIDE[0] and VK[0]:   # (A64_HOT_VLOCALS_K: only the K most named vector registers are locals, the others stay in the context)
+        vregs = sorted(sorted(vuse, key=lambda n: (-vuse[n], n))[:VK[0]])
+    else:
+        vregs = sorted(vuse)
+    vchosen = set(vregs)
     if vregs:
-        text = VREG_REF.sub(r"v\1_", text)
+        if WIDE[0]:   # (a block's load is the local, its commit assigns it, any other use goes through the local's address)
+            text = V_LD.sub(lambda m: "v%s_" % m.group(1) if int(m.group(1)) in vchosen else m.group(0), text)
+            text = V_ST.sub(lambda m: "a64_vl_st(&v%s_," % m.group(1) if int(m.group(1)) in vchosen else m.group(0), text)
+            text = VREG_REF.sub(lambda m: "((uint64_t *)&v%s_)" % m.group(1) if int(m.group(1)) in vchosen else m.group(0), text)
+        else:
+            text = VREG_REF.sub(r"v\1_", text)
 
     def store(mask):
         return ("".join("c->x[%d] = x%d_; " % (n, n) for n in regs if mask >> n & 1) +
-                "".join("c->vreg[%d][0] = v%d_[0]; c->vreg[%d][1] = v%d_[1]; " % (n, n, n, n)
-                        for n in vregs if mask >> (VSHIFT + n) & 1))
+                ("".join("a64_vl_put(c->vreg[%d], v%d_); " % (n, n) for n in vregs if mask >> (VSHIFT + n) & 1) if WIDE[0] else
+                 "".join("c->vreg[%d][0] = v%d_[0]; c->vreg[%d][1] = v%d_[1]; " % (n, n, n, n)
+                         for n in vregs if mask >> (VSHIFT + n) & 1)))
 
     def load(mask):
         return ("".join("x%d_ = c->x[%d]; " % (n, n) for n in regs if mask >> n & 1) +
-                "".join("v%d_[0] = c->vreg[%d][0]; v%d_[1] = c->vreg[%d][1]; " % (n, n, n, n)
-                        for n in vregs if mask >> (VSHIFT + n) & 1))
+                ("".join("v%d_ = a64_vl_ld(c->vreg[%d]); " % (n, n) for n in vregs if mask >> (VSHIFT + n) & 1) if WIDE[0] else
+                 "".join("v%d_[0] = c->vreg[%d][0]; v%d_[1] = c->vreg[%d][1]; " % (n, n, n, n)
+                         for n in vregs if mask >> (VSHIFT + n) & 1)))
 
     def expand(m):
         kind, i = m.group(1), int(m.group(2))
@@ -520,7 +551,10 @@ def localize_regs(text, local, dirty):
     head, _, rest = text.partition("\n")
     decl = ("\n    uint64_t " + ", ".join("x%d_ = c->x[%d]" % (n, n) for n in regs) + ";") if regs else ""
     if vregs:
-        decl += "\n    uint64_t " + ", ".join("v%d_[2] = { c->vreg[%d][0], c->vreg[%d][1] }" % (n, n, n) for n in vregs) + ";"
+        if WIDE[0]:
+            decl += "\n    __m128i " + ", ".join("v%d_ = a64_vl_ld(c->vreg[%d])" % (n, n) for n in vregs) + ";"
+        else:
+            decl += "\n    uint64_t " + ", ".join("v%d_[2] = { c->vreg[%d][0], c->vreg[%d][1] }" % (n, n, n) for n in vregs) + ";"
     return head + decl + fdecl + "\n" + rest
 
 

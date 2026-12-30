@@ -29,6 +29,9 @@ typedef struct hl_guest_host {
     /* a host thread fit to run guest code (its host stack); returns a handle for thread_join */
     void *(*thread_start)(void *user, void (*entry)(void *), void *arg, unsigned index);
     void (*thread_join)(void *user, void *handle);
+    /* optional (NULL: none): a job body is about to run (begin 1) or has run (begin 0): its object, its function, the scheduler;
+       the job trace's marks (HOS_JOBTRACE) */
+    void (*job_mark)(void *user, uint64_t obj, uint64_t fn, uint64_t scheduler, int begin);
 } hl_guest_host;
 
 enum { HL_JOBS_OFF = 0, HL_JOBS_THROUGH = 1, HL_JOBS_POOL = 2 };

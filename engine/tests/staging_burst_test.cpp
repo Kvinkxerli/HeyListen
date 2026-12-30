@@ -58,6 +58,25 @@ struct MemKindScope { explicit MemKindScope(MemKind) {} };
 std::atomic<uint64_t> st_arena_makes{0};
 std::atomic<int64_t> st_arena_make_ns{0};
 
+// (staging()'s RX_VK_STAGING_HOST placement and texture_frame's give-back of the arenas in it: the fixture's device-local
+// host-visible heap. bar_heap 0: there is none, and every arena is made as before. The bar_* cases make it 256 MB (a card
+// without resizable BAR), say whether the driver tells its budget, and set what the rest of the game uses of it)
+uint64_t bar_heap = 0, bar_budget = 0, bar_other = 0;
+bool bar_budget_told = true;
+unsigned host_makes = 0, fits_asked = 0;
+uint64_t bar_used();   // (bar_other and the arenas placed in the heap: after ACTUAL, where Arena is)
+uint64_t bar_heap_size() { return bar_heap; }
+bool bar_heap_budgeted() { return bar_heap && bar_budget_told; }
+bool bar_heap_fits(uint64_t n) {   // (vk_vma.cpp's rule: room for n more with 32 MB to spare)
+    fits_asked++;
+    return bar_used() + n + (32ull << 20) <= bar_budget;
+}
+bool bar_heap_over() { return bar_used() > bar_budget; }
+bool create_buffer_host(uint64_t n, VkBufferUsageFlags u, VkBuffer& b, VmaAllocation& a, void** map) {
+    host_makes++;
+    return create_buffer(n, u, true, b, a, map);
+}
+
 /* ACTUAL */
 
 constexpr uint64_t MB = 1ull << 20;
@@ -70,6 +89,11 @@ void frame(const std::vector<uint64_t>& pieces, int64_t ms = 33) {
     completed_value = rec_value - 1;
     give_back(completed_value, keep);
     now_ns += ms * 1'000'000;
+}
+uint64_t bar_used() {
+    uint64_t n = bar_other;
+    for (const Arena& a : arenas) n += a.in_bar ? a.size : 0;
+    return n;
 }
 uint64_t held() {
     uint64_t n = 0;
@@ -131,6 +155,46 @@ int run(int argc, char** argv) {
         frame({60 * MB, 60 * MB, 60 * MB, 60 * MB, 60 * MB, 60 * MB});
         frame({});
         require(held() == 256 * MB, "room again: at most 256 MB of the arenas just used are kept");
+    } else if (test == "bar_room") {
+        // a 256 MB heap with 100 MB of it in use: a 64 MB arena fits with 32 MB to spare, and goes there
+        bar_heap = bar_budget = 256 * MB, bar_other = 100 * MB;
+        frame({1 * MB});
+        require(arenas.size() == 1 && arenas[0].in_bar && !host_makes, "an arena that fits is placed in the small heap");
+    } else if (test == "bar_full") {
+        // 200 MB of it in use: 64 MB more and 32 MB to spare do not fit, so the arena is made in system memory
+        bar_heap = bar_budget = 256 * MB, bar_other = 200 * MB;
+        frame({1 * MB});
+        require(arenas.size() == 1 && !arenas[0].in_bar && host_makes == 1, "an arena with no room goes to system memory");
+    } else if (test == "bar_flip") {
+        // the first arena fits; the second, made while the GPU still reads the first, does not (100 + 64 + 64 + 32 > 256)
+        bar_heap = bar_budget = 256 * MB, bar_other = 100 * MB;
+        frame({1 * MB});
+        frame({1 * MB});
+        require(arenas.size() == 2 && arenas[0].in_bar && !arenas[1].in_bar && host_makes == 1,
+                "the first arena in the small heap, the second in system memory");
+        // then the rest of the game's use grows past the budget (the Market's recording streams and page table): the idle
+        // arena in the heap is given back at the next present, though it was used a moment ago; the one in system memory stays
+        bar_other = 200 * MB;
+        frame({});
+        require(arenas.size() == 1 && !arenas[0].in_bar && destroys == 1, "over the budget: the idle arena in the small heap is given back");
+        // room again, and a burst needs a second arena: it goes back to the heap
+        bar_other = 100 * MB;
+        frame({1 * MB});
+        frame({1 * MB});
+        require(arenas.size() == 2 && !arenas[0].in_bar && arenas[1].in_bar && host_makes == 1, "room again: a new arena in the small heap");
+    } else if (test == "bar_untold") {
+        // the driver has no VK_EXT_memory_budget: nothing says when the heap is full, so every arena is placed as before
+        // (in it), not all in system memory
+        bar_heap = bar_budget = 256 * MB, bar_other = 200 * MB, bar_budget_told = false;
+        for (int i = 0; i < 4; i++) frame({60 * MB, 60 * MB});
+        require(makes >= 2 && !host_makes && !fits_asked, "no budget told: every arena made as before");
+        for (const Arena& a : arenas) require(!a.in_bar, "no budget told: no arena marked as in the small heap, none given back for it");
+    } else if (test == "bar_switch") {
+        // RX_VK_STAGING_HOST=1: always system memory, room or not; =0: always as before, no room or not
+        const bool on = getenv("RX_VK_STAGING_HOST") && atoi(getenv("RX_VK_STAGING_HOST")) != 0;
+        bar_heap = bar_budget = 256 * MB, bar_other = on ? 0 : 200 * MB;
+        frame({1 * MB});
+        require(host_makes == (on ? 1u : 0u) && !arenas[0].in_bar && !fits_asked, "the switch decides, not the heap's room");
     } else {
         require(false, "a known case");
     }

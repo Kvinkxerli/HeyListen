@@ -67,7 +67,7 @@ public:
         std::atomic<uint64_t> stages{0}, translated{0};   ///< native dispatches; dispatches left to the translated one
         std::atomic<uint64_t> gated{0}, bypassed{0};      ///< calls that came through the entry gate; of them, let through
         std::atomic<uint64_t> pops_a{0}, pops_b{0}, handed{0}, runs{0}, runs_from_pops{0}, finishes{0}, completes{0};
-        std::atomic<uint64_t> forwards{0}, drops{0}, requeues{0}, full{0}, readied{0}, hook_pushes{0};
+        std::atomic<uint64_t> forwards{0}, drops{0}, requeues{0}, full{0}, readied{0}, hook_pushes{0}, promoted{0};
         std::atomic<uint64_t> sleeps{0}, polls{0}, wakes{0}, waits{0}, stage_ends{0};
         std::atomic<uint64_t> bad_finish{0}, bad_count{0}, double_run{0}, violations_logged{0};
         std::atomic<uint64_t> end_checks{0}, end_left{0}, end_asleep{0};

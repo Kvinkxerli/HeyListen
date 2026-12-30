@@ -115,6 +115,11 @@ static void load_hookshot_env() { ++env_loads; }
     require(submit_decisions == 1, "driver environment chosen before the submit thread's decision");
     require(!loads && !inits && !windows && !threads, "driver environment chosen after display or thread start");
 }
+// (Linux) RADV_PERFTEST=nosam chosen after hookshot_env.txt, before SDL may load Vulkan or any thread starts.
+[[maybe_unused]] static void radv_sam_choose() {
+    require(env_loads == 1, "RADV_PERFTEST chosen before hookshot_env.txt");
+    require(!loads && !inits && !windows && !threads, "RADV_PERFTEST chosen after display or thread start");
+}
 #ifdef _WIN32
 // (Linux) the --fullscreen switch of POSIX main (host/hos_main.c): its cut is compiled here on Windows too, where
 // setenv is _putenv_s; applying it keeps the child's environment what the harness asked for.

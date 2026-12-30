@@ -159,7 +159,7 @@ def no_throttle(handle=None):
         pass
 
 def HOT_ORDER():
-    p = os.path.join(kit.WORK, "hot_order.txt")
+    p = os.environ.get("RX_HOT_ORDER") or os.path.join(kit.WORK, "hot_order.txt")   # (GAMECPU1: RX_HOT_ORDER=<file>: another order file)
     if not os.path.exists(p) or os.environ.get("RX_NO_ORDER"):
         return []
     if LINUX:
@@ -174,7 +174,7 @@ def HOT_ORDER():
 # hos_guestpages.c and hos_memsplit.c are Windows-only) is exported as nothing and still not found, as before
 HOST_EXPORTS = ("hos_posix_*", "hos_jt_mark_ext",
                 "hos_gpu_live_pools", "hos_gpu_write_live", "hos_gran_take", "hos_lag_sub", "hos_lag_frames", "hos_lag_counts",
-                "hos_mem_tag", "hos_mem_untag", "hos_gp_hold", "hos_gp_dropped_in", "hos_pool_trap_release", "hos_noaccess_import",
+                "hos_mem_tag", "hos_mem_untag", "hos_gp_hold", "hos_gl_overlap", "hos_gp_dropped_in", "hos_pool_trap_release", "hos_noaccess_import",
                 "hos_noaccess_unimport", "hos_mirror_held", "hos_drop_spill_bytes", "hos_hostsplit_totals", "hos_ledger_pages")
 HOST_LIBS = ["-lpthread", "-ldl", "-lm"] if LINUX else \
     ["-lwinhttp", "-lws2_32", "-luser32", "-lwinmm", "-ladvapi32", "-lole32", "-lshell32", "-lgdi32", "-ldbghelp"]
@@ -551,6 +551,11 @@ if WRITE_TRACK and os.environ.get("A64_GRAN") == "1":   # (HeyListen, sprint 5: 
 # group_marks: 155k shared marks for 689k stores) already removed the cost Longshot measured on an ungrouped build
 # (a 5600X: 40.4 -> 46.1 fps). With it off the bitmap is not built either: no 16 MB table, and map_add sets no bits
 MARK_BITMAP = ["-DA64_MARK_BITMAP"] if os.environ.get("RX_MARK_BITMAP", "").strip().lower() in ("1", "on", "true", "yes") else []
+# (LIFTMARK1) RX_MARK_ONE (on by default; =0 off): a one-byte store marks its page once, not twice (nx2/rtgen.py A64_MARK_ONE)
+MARK_ONE = [] if os.environ.get("RX_MARK_ONE", "1").strip().lower() in ("0", "off", "false", "no") else ["-DA64_MARK_ONE"]
+# (JOBS13) RX_STORE_LOG=1: a CHECK build whose store helpers log (address, size, old, new) while a host flag is set
+# (nx2/rtgen.py A64_STORE_LOG, host/hl_storelog.c). Off: the helpers and the lifted text are what they were.
+STORE_LOG = ["-DA64_STORE_LOG"] if os.environ.get("RX_STORE_LOG", "").strip().lower() in ("1", "on", "true", "yes") else []
 
 # (hookshot) the host CPU the lifted game and the runtime are built for: x86-64-v3 (AVX2, FMA, BMI1/2, LZCNT,
 # MOVBE; Haswell and Zen 1 on). With FMA the FPX1 fast paths cover double-precision FMA (RECOMP_FPX_FMA64; it took
@@ -571,7 +576,7 @@ def flags(gen, rt64, opt, polls):
         "-I" + rt64, "-I" + gen, "-I" + os.path.join(kit.KIT, "rt"), "-I" + NX2_RT, "-Wno-everything",
         "-fno-strict-aliasing", "-mcx16", "-" + opt, "-g0", "-mllvm", "-rotation-max-header-size=0",
         "-ffunction-sections", "-mllvm", "-capture-tracking-max-uses-to-explore=5000"] + \
-        (["-DA64_POLLING"] if polls else []) + WRITE_TRACK + MARK_BITMAP
+        (["-DA64_POLLING"] if polls else []) + WRITE_TRACK + MARK_BITMAP + MARK_ONE + STORE_LOG
 
 
 def write_info(out):
@@ -818,6 +823,12 @@ def main():
     # (HeyListen, sprint 5) RX_HOT_FLAGS=<flags, space separated>: more compiler flags for the hot pieces alone (a measurement:
     # a tuning target, inlining thresholds); they are in the objects' keys like the others
     hot_fl = hot_fl + os.environ.get("RX_HOT_FLAGS", "").split()
+    # (GAMECPU1) RX_HOT_CAPTURE=<n> (default 100000; 5000 is the old limit): how many uses of the context pointer the optimiser follows
+    # before it gives up that the pointer is not captured. The hot pieces' biggest functions use it 10,000 to 64,000 times: past the
+    # limit every store to guest memory ends the guest registers' lives in them (loads of the context a function had 2,134, 328
+    # without that). Compile time only: the same code, exact. docs/native-engine/game-cpu.md
+    _cap = "-capture-tracking-max-uses-to-explore=" + os.environ.get("RX_HOT_CAPTURE", "100000").strip()
+    hot_fl = [_cap if f.startswith("-capture-tracking-max-uses-to-explore=") else f for f in hot_fl]
     # (hookshot) RX_PGO=gen: code_hot.c counts its branches (host/pgo_rt.c writes them; -O1 builds much sooner, and the counters are
     # placed before the optimiser, so a profile from it fits the -O2 build). RX_PGO=<merged .prof>: built with that profile
     if PGO == "gen":
@@ -845,7 +856,7 @@ def main():
     # the runtime: ordinary C at -O2, with its own headers (any host/*.h change rebuilds all of it)
     host_fl = target() + CPU + (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) + \
         ["-I" + HOST, "-I" + rt64, "-I" + gen, "-I" + os.path.join(NATIVE, "include"),
-         "-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_POLLING"] + WRITE_TRACK + MARK_BITMAP
+         "-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_POLLING"] + WRITE_TRACK + MARK_BITMAP + MARK_ONE + STORE_LOG
     host_deps = deps + b"".join(open(os.path.join(HOST, f), "rb").read() for f in sorted(os.listdir(HOST))
                                 if f.endswith(".h"))
     # (the native engine's C surface, hl/c: what host/hl_*.c include)

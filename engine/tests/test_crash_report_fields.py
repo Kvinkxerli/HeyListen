@@ -77,6 +77,11 @@ def main():
     for line in ('"CRASH: diagnosis: a guest %s through a null pointer', '"CRASH: play: %.1f s since play began',
                  '"CRASH: memory: RAM %llu MB, %llu MB free; commit %llu of %llu MB', '"CRASH: last failed allocation: %s"'):
         need(line in glue, "the crash handler logs " + line)
+    # (CRASH0412) a null read in a driver's or an overlay's module is told as theirs, before "our own code used an object it did not get"
+    ctx = glue[glue.index("static void crash_context_lines("):]
+    need(ctx.index("crash_overlay_module(module)") < ctx.index("crash_driver_module(module)") < ctx.index("address < 0x10000"),
+         "the diagnosis tells an overlay's and a driver's fault before a host null read as ours")
+    need("graphics-hook" in glue and "rtsshooks" in glue, "the overlay list names we-graphics-hook64 and RTSSHooks64")
     report = glue[glue.index("static LONG WINAPI report_crash("):]
     need(report.index('CRASH: build %s, lifted code %s') < report.index("crash_context_lines(") < report.index("crash_backtrace("),
          "the context lines come right after the build's line")

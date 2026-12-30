@@ -169,7 +169,7 @@ static void insert_locked(Obj *o) {
         uint64_t ncap = cap ? cap * 2 : 1 << 16;
         if (!cap) tstride = getenv("HOS_OBJ_PACK") ? 2 : 1;
         const uint64_t ns = tstride;
-        Table *t = (Table *)calloc(1, sizeof(Table) + ncap * (sizeof(Obj *) + sizeof(uint64_t) + 1));
+        Table *t = (Table *)hos_xcalloc(1, sizeof(Table) + ncap * (sizeof(Obj *) + sizeof(uint64_t) + 1), "os: sync object table");   /* (CRASH0412: never NULL) */
         Obj **nt = t->slot;
         t->cap = ncap;
         t->stride = ns;
@@ -342,7 +342,10 @@ static Obj *obj_lookup(uint64_t key, int kind) {
             memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
             __atomic_store_n(&o->kind, 0, __ATOMIC_RELAXED);
         } else {
-            o = (Obj *)calloc(1, sizeof *o);
+            /* (CRASH0412: at the commit limit calloc answers NULL and InitializeSRWLock wrote through it, obj_lookup+0x478 on an
+               InitializeMutex, 1 report of v0.4.4 with the commit 34714 of 34719 MB: now the wait, the notice and the fatal of
+               hos_alloc_failed, as the NVN layer's allocations have) */
+            o = (Obj *)hos_xcalloc(1, sizeof *o, "os: sync object");
         }
         InitializeSRWLock(&o->lk);
         InitializeConditionVariable(&o->cv);
@@ -446,7 +449,7 @@ static int64_t spin_ns(void) {
     static int64_t ns = -1;
     if (ns < 0) {
         const char *e = getenv("HOS_SPIN_US");
-        ns = (e ? atoll(e) : 20) * 1000;
+        ns = (e ? atoll(e) : hos_spin_default_us()) * 1000;
     }
     return ns;
 }
@@ -1151,8 +1154,7 @@ HLE(_ZN2nn2os21ReleaseLightSemaphoreEPNS0_18LightSemaphoreTypeEi) { sema_release
 static void queue_init(uint64_t key, int capacity) {
     Obj *q = fresh(key, K_QUEUE);
     q->qcap = capacity > 0 ? capacity : 1;
-    q->q = (uint64_t *)calloc(q->qcap, 8);
-    if (!q->q) hos_fatal(NULL, "os: message queue of %d entries", q->qcap);   /* (hookshot: was written through NULL) */
+    q->q = (uint64_t *)hos_xcalloc((size_t)q->qcap, 8, "os: message queue");   /* (never NULL: waits at the commit limit, then says out of memory) */
 }
 /* (mkw-recomp) HOS_QUEUE_TRACE=1: the first 400 puts (thread, queue, value) */
 static void queue_trace(Obj *q, uint64_t v, const char *what) {
@@ -1356,7 +1358,7 @@ HLE(_ZN2nn2os19LinkMultiWaitHolderEPNS0_13MultiWaitTypeEPNS0_19MultiWaitHolderTy
     AcquireSRWLockExclusive(&mw_lock);
     if (mw->nlinks == mw->caplinks) {
         mw->caplinks = mw->caplinks ? mw->caplinks * 2 : 8;
-        mw->links = (Obj **)realloc(mw->links, mw->caplinks * sizeof *mw->links);
+        mw->links = (Obj **)hos_xrealloc(mw->links, mw->caplinks * sizeof *mw->links, "os: multi-wait links");
     }
     mw->links[mw->nlinks++] = h;
     h->mw = mw;
@@ -1422,7 +1424,7 @@ HLE(_ZN2nn2os22MoveAllMultiWaitHolderEPNS0_13MultiWaitTypeES2_) {
     for (int i = 0; i < from->nlinks; i++) {
         if (to->nlinks == to->caplinks) {
             to->caplinks = to->caplinks ? to->caplinks * 2 : 8;
-            to->links = (Obj **)realloc(to->links, to->caplinks * sizeof *to->links);
+            to->links = (Obj **)hos_xrealloc(to->links, to->caplinks * sizeof *to->links, "os: multi-wait links");
         }
         to->links[to->nlinks++] = from->links[i];
         from->links[i]->mw = to;

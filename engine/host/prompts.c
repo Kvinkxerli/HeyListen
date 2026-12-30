@@ -1003,14 +1003,38 @@ static volatile LONG pending_n;   /* (boxes rewritten at a change and not drawn 
 static volatile int64_t pending_until;   /* (hos_now_ns: the others are let go) */
 static volatile int64_t watch_at;   /* (hos_now_ns: when to say what the hooks saw since the last change) */   /* (hook calls, boxes with no text, with no codes: said at each change) */
 
-/* the box's text and length; NULL for a box without a readable text */
-static uint8_t *box_text(uint64_t box, uint64_t *at, uint32_t *n) {
-    const uint64_t *text = (const uint64_t *)hos_guest_range(box + 0xf0, 8);
-    const uint32_t *len = (const uint32_t *)hos_guest_range(box + 0x124, 4);
+/* (CRASH0412) hos_guest_range says only that a range lies inside the guest window, not that its pages are there: a box the game freed
+   (its page let go, or its memory taken by another object) answers with whatever it holds, a pointer field that is a small number
+   now, and a read through it faults (hos_prompts_live+0x395 and +0x352, 11 reports of v0.4.4, always in the boxes_dump a change
+   asks for 1.5 s after it, or the boxes' rewrite). The boxes the table of boxes seen keeps are not live pointers: the host's own
+   polls (boxes_dump, boxes_rewrite) read them with guest_peek, which answers NULL for a range with a page not committed and
+   readable. The game's own calls into the hooks hand a live box, and keep the plain range check (no query on each text drawn) */
+typedef void *(*GuestAt)(uint64_t a, uint64_t n);
+static int guest_committed(uint64_t a, uint64_t n) {
+    const uint8_t *q = (const uint8_t *)hos_guest_range(a, n);
+    if (!q) return 0;
+    for (uint64_t done = 0; done < n;) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery(q + done, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return 0;
+        done += (uint64_t)((const uint8_t *)mbi.BaseAddress + mbi.RegionSize - (q + done));
+    }
+    return 1;
+}
+static void *guest_peek(uint64_t a, uint64_t n) {
+    void *q = hos_guest_range(a, n);
+    return q && guest_committed(a, n) ? q : NULL;
+}
+static void *guest_plain(uint64_t a, uint64_t n) { return hos_guest_range(a, n); }
+
+/* the box's text and length; NULL for a box without a readable text (at_: how a guest range is taken, guest_plain or guest_peek) */
+static uint8_t *box_text_at(GuestAt at_, uint64_t box, uint64_t *at, uint32_t *n) {
+    const uint64_t *text = (const uint64_t *)at_(box + 0xf0, 8);
+    const uint32_t *len = (const uint32_t *)at_(box + 0x124, 4);
     if (!text || !len || !*text || *len < 3 || *len > 65536) return NULL;
     *at = *text, *n = *len;
-    return (uint8_t *)hos_guest_range(*text, *len);
+    return (uint8_t *)at_(*text, *len);
 }
+static uint8_t *box_text(uint64_t box, uint64_t *at, uint32_t *n) { return box_text_at(guest_plain, box, at, n); }
 
 static int is_code_at(const uint8_t *s) {   /* a 3-byte code of the private use area (UTF-8 1110xxxx 10xxxxxx 10xxxxxx) at s? */
     return (s[0] == 0xEE || s[0] == 0xEF) && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80;
@@ -1053,16 +1077,16 @@ static void box_note(uint64_t box, uint64_t text, uint32_t len, const uint8_t *s
 }
 
 /* 1 for a box whose text is drawn from a texture the game makes for it (+380 bit 2) */
-static int box_texture_text(uint64_t box) {
-    const uint32_t *flags = (const uint32_t *)hos_guest_range(box + 380, 4);
+static int box_texture_text_at(GuestAt at_, uint64_t box) {
+    const uint32_t *flags = (const uint32_t *)at_(box + 380, 4);
     return flags && (*flags & 4);
 }
 
 /* the box's codes for the buttons as they are now; 1 when it changed them. note: the box is put in the table of boxes seen */
-static int box_rewrite(uint64_t box, int note) {
+static int box_rewrite_at(GuestAt at_, uint64_t box, int note) {
     uint64_t at;
     uint32_t n;
-    uint8_t *s = box_text(box, &at, &n);
+    uint8_t *s = box_text_at(at_, box, &at, &n);
     if (!s) {
         InterlockedIncrement(&ret_text);
         return 0;
@@ -1097,17 +1121,19 @@ static int box_rewrite(uint64_t box, int note) {
     if (changed) InterlockedIncrement(&text_rewritten);
     return changed;
 }
+static int box_rewrite(uint64_t box, int note) { return box_rewrite_at(guest_plain, box, note); }
 
 static int text_rewrite(uint64_t box) {
     return box_rewrite(box, 1);
 }
 
 /* the box's status bits set (as the word after them allows) */
-static void mark_box(uint64_t box, uint32_t bits) {
-    const uint64_t *status = (const uint64_t *)hos_guest_range(box + 8, 8);
-    uint32_t *word = status && *status ? (uint32_t *)hos_guest_range(*status, 8) : NULL;
+static void mark_box_at(GuestAt at_, uint64_t box, uint32_t bits) {
+    const uint64_t *status = (const uint64_t *)at_(box + 8, 8);
+    uint32_t *word = status && *status ? (uint32_t *)at_(*status, 8) : NULL;
     if (word) *word |= bits & word[1];
 }
+static void mark_box(uint64_t box, uint32_t bits) { mark_box_at(guest_plain, box, bits); }
 
 /* (the boxes known, as they are 1.5 s after a change: their codes and the words that say whether the game draws them) */
 static void boxes_dump(void) {
@@ -1120,10 +1146,10 @@ static void boxes_dump(void) {
     for (int k = 0; k < n; k++) {
         uint64_t at;
         uint32_t len;
-        const uint8_t *s = box_text(copy[k].box, &at, &len);
-        const uint32_t *w = (const uint32_t *)hos_guest_range(copy[k].box + 380, 8);
-        const uint64_t *st = (const uint64_t *)hos_guest_range(copy[k].box + 8, 8);
-        const uint32_t *sw = st && *st ? (const uint32_t *)hos_guest_range(*st, 8) : NULL;
+        const uint8_t *s = box_text_at(guest_peek, copy[k].box, &at, &len);
+        const uint32_t *w = (const uint32_t *)guest_peek(copy[k].box + 380, 8);
+        const uint64_t *st = (const uint64_t *)guest_peek(copy[k].box + 8, 8);
+        const uint32_t *sw = st && *st ? (const uint32_t *)guest_peek(*st, 8) : NULL;
         hos_log("prompts: box %#llx: text %#llx %u bytes, code %s%02X%02X%02X, +380 %#x +384 %#x, status %#x of %#x", (unsigned long long)copy[k].box,
                 (unsigned long long)at, len, s && len >= 3 ? "" : "none ", s ? s[0] : 0, s ? s[1] : 0, s ? s[2] : 0, w ? w[0] : 0, w ? w[1] : 0, sw ? sw[0] : 0,
                 sw ? sw[1] : 0);
@@ -1161,20 +1187,20 @@ static int boxes_rewrite(int *looked) {
     for (int k = 0; k < n; k++) {
         uint64_t at;
         uint32_t len;
-        const uint64_t *st = (const uint64_t *)hos_guest_range(copy[k].box + 8, 8);
-        const uint64_t *vt = (const uint64_t *)hos_guest_range(copy[k].box, 8);
+        const uint64_t *st = (const uint64_t *)guest_peek(copy[k].box + 8, 8);
+        const uint64_t *vt = (const uint64_t *)guest_peek(copy[k].box, 8);
         /* (the same box: its class and its status as they were; its text may be another string since, with codes still: the
             game sets a bar's text again) */
-        if (!st || *st != copy[k].status || !vt || *vt != copy[k].vtable || !box_text(copy[k].box, &at, &len)) continue;   /* (gone, or another) */
+        if (!st || *st != copy[k].status || !vt || *vt != copy[k].vtable || !box_text_at(guest_peek, copy[k].box, &at, &len)) continue;   /* (gone, or another) */
         (*looked)++;
-        if (box_rewrite(copy[k].box, 0)) {
+        if (box_rewrite_at(guest_peek, copy[k].box, 0)) {
             done++;
             /* (a box whose text the game draws from a texture of its own, +380 bit 2: the hint bars' icons. The game lays one out by
                 setting its status bits and telling the boxes above and the thread that makes the texture, in one go; bits written here
                 alone lay it out and drop its glyphs for good, for a bar shown at the change and for one hidden then. Its codes are
                 rewritten, and the game's own layout when the bar is shown again makes the new icons: PROMPT4) */
-            if (box_texture_text(copy[k].box)) continue;
-            mark_box(copy[k].box, 0x20000 | 0x100000);
+            if (box_texture_text_at(guest_peek, copy[k].box)) continue;
+            mark_box_at(guest_peek, copy[k].box, 0x20000 | 0x100000);
             AcquireSRWLockExclusive(&seen_lock);   /* (laid out again when it is next drawn too: see box_drawn) */
             if (seen_box[k].box == copy[k].box) seen_box[k].pend = 1, seen_box[k].last = 0;
             ReleaseSRWLockExclusive(&seen_lock);

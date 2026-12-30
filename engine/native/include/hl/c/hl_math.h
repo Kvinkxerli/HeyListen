@@ -52,6 +52,23 @@ typedef struct {
     int decline;
 } hl_math_body_plan;
 int hl_math_body_box(const hl_guest_host *host, const hl_math_body_args *a, hl_math_body_plan *plan);
+/* 0x81830268, the deactivation check (hl/math/Deact.h; physics-loops.md 35), with its arguments as guest addresses read
+   through host->ptr: rec = x0 (16 bytes), motion = x1, params = x2, prev = x3, sq = x4, global = the physics module's
+   global object. Nothing is written to the game: plan holds the record as the function leaves it, which of its bytes the
+   function stores (bit i: byte i) and its result. Returns 1, or 0 with the reason in plan->decline
+   (hl::math::DeactDecline: 1 a value outside the rules, 2 a static of the guest not initialised, 3 a saturating narrow).
+   scalar 1: the named-scalar twin answers instead (A/B runs). */
+typedef struct {
+    uint64_t rec, motion, params, prev, sq, global;
+    int scalar;
+} hl_math_deact_args;
+typedef struct {
+    uint8_t rec[16];
+    uint16_t stored;
+    uint32_t result;
+    int decline;
+} hl_math_deact_plan;
+int hl_math_deact(const hl_guest_host *host, const hl_math_deact_args *a, hl_math_deact_plan *plan);
 /* 1: hl_math_body_box answers through the scalar function only (hl::math::body_box_update_scalar: every operation tested one
    at a time), the fast path's twin and the exact one; 0 (the default): the block form. For A/B runs. */
 void hl_math_set_body_scalar(int on);
@@ -189,6 +206,62 @@ typedef struct {
 } hl_math_range;
 int hl_math_cloth_range(const hl_math_range *r, const hl_math_exact *ex);
 
+/* 0x81b8c000's capsule contact (hl/math/Capsule.h CapsuleArgs): the candidates' index list (count entries), the two
+   float arrays and the particle data (16 bytes a particle), the particles and their previous positions (changed in
+   place), the capsule's end points a and b, radius, one over the squared length, the friction's factor, the collidable's
+   pivot, velocity and spin (float4 each), global the physics module's global object (its float4 at +0x60, the clamp, and
+   at +0x270, the bias), fz the guest's flush-to-zero. Returns 0 when answered, else why it was declined (1: the list is not
+   ascending, 2: a value outside the rules); nothing is written then. hl_math_capsule_ends: the end points from the
+   record's float4s at +0x20, +0x30, +0x40, +0x50 under the transform's float4s at +0x20 and +0x30 (1: done, 0: declined) */
+typedef struct {
+    int32_t count;
+    const void *list, *first, *second, *data;
+    void *particles, *previous;
+    float a[4], b[4];
+    float radius, inv_l2, factor;
+    float pivot[4], vel[4], spin[4];
+    const void *global;
+    int fz;
+} hl_math_capsule;
+int hl_math_cloth_capsule(const hl_math_capsule *c);
+int hl_math_capsule_ends(const void *record20, const void *transform20, int fz, float *a, float *b);
+/* the guest's single-precision sine (hl/math/Sinf.h) from the 232-byte table at its sign table: 0 declined, 1 *out is the
+   answer, 2 the guest returns its argument unchanged; inexact: the narrowing lost a bit */
+int hl_math_sinf(const void *table, float y, float *out, int *inexact);
+/* the candidate box 0x81b507e0 makes (hl/math/Capsule.h capsule_box): the record's float4s at +0x20 .. +0x50, the transform's at
+   +0x20 and +0x30, the 16-byte start vector, the transform's radius and the margin; lo and hi (float4 each) written; 1, or
+   0: declined, nothing written */
+int hl_math_capsule_box(const void *record20, const void *transform20, const void *start, float radius, float margin, int fz,
+                        float *lo, float *hi);
+/* one over the capsule's squared length as the guest's helper 0x81b50724 makes it from the end points a and b (1, or 0:
+   declined) */
+int hl_math_capsule_frame(const float *a, const float *b, int fz, float *inv_l2);
+
+/* Havok Cloth's collide step, second mode: the two push loops (hl/math/Collide1.h). The candidates' indices, the particles
+   (16 bytes each, changed in place), the cloth data's 16-byte records, the thickness scale, the capsule's ends, radius and
+   one over its squared length, the ten tables (edge family: t310 t2b0 t2a0 t270 t260; segment family: t300 t290 t280 t250 t240),
+   segments (run the segment family), fz. Returns 0 when answered (flags: the FPSR bits the guest raises; pushed; changed:
+   how many distinct particles changed), else why it was declined (1: a value outside the rules, 2: a degenerate triangle);
+   nothing is changed then. */
+typedef struct {
+    int32_t count;
+    const void *list;
+    void *particles;
+    const void *data;
+    float margin_scale;
+    float a[4], b[4], radius, inv_l2;
+    const void *t310, *t2b0, *t2a0, *t270, *t260, *t300, *t290, *t280, *t250, *t240;
+    int segments, fz;
+    int plain;   /* 1: only the plain form (every operation NaN-carrying), for A / B */
+    uint32_t flags;
+    int32_t pushed, changed;
+    int fast;    /* out: the clean-operation form answered */
+    uint32_t fast_why, fast_word;   /* out: when it did not, why (hl/math/Collide1.h) and the odd fourth-lane word */
+} hl_math_collide1;
+int hl_math_collide1_apply(hl_math_collide1 *c);
+/* the particles the last answered call changed (indices; n of them), valid until the next call on this thread */
+const uint32_t *hl_math_collide1_changed(int32_t *n);
+
 /* 0x81c88940's loop, one pass of a cloth's stretch link constraints (hl/math/Cloth.h), k the stiffness; returns as above */
 int hl_math_cloth_stretch(int32_t count, void *particles, const void *constraints, float k, const hl_math_exact *ex);
 
@@ -206,6 +279,37 @@ typedef struct {
     const void *global;
 } hl_math_bone;
 int hl_math_bone_deform(const hl_math_bone *b, const hl_math_exact *ex);
+
+/* the skinning matrix kernel 0x81cdff40 (hl/math/Skin.h): count matrices of 64 bytes at in, each times the palette matrix its 16-bit
+   index names, then times the post matrix, into out (which may be in itself). Returns 0 done, 1 the buffers overlap otherwise,
+   2 a value outside the rules; nothing is written for 1 and 2. */
+int hl_math_skin(int32_t count, const void *index, const void *in, const void *palette, const void *post, void *out, int fz);
+
+/* 0x808226e0's occlusion rasterizer, the cells' rectangles into tiles and the Hi-Z pyramid (hl/math/OccRaster.h OccArgs, field for
+   field; siantm's Longshot a5cae004d is the reference). Returns 0 done (tiles, mips and the out fields written), 1 a layout
+   or constant the kernel does not know, 2 a value outside the rules; nothing is written for 1 and 2. */
+typedef struct {
+    int32_t grid_w, grid_h, tile_w, tile_h;
+    uint32_t x_cnt, z_cnt, mip_cap, mip_desc_cnt, full_mask, flag_mask, flag_hi_bit;
+    uint8_t tile_dim, n_mips, max_mip_cfg, interior;
+    float y_min, y_max, height_step, far_depth, far_scale, cull_min_z, clamp_depth_min, flag_depth_thresh, bias;
+    float sw, sw_m1, sh, sh_m1;
+    float vx[4], vy[4], vz[4], vw[4];
+    int32_t screen_h;
+    const float *heights;
+    const uint8_t *cell_flags;
+    const uint8_t *x_bounds;
+    const uint8_t *z_bounds;
+    const uint8_t *mip_descs;
+    uint8_t *tiles;
+    uint8_t *mips;
+    uint32_t pixel_count;
+    float stats[4];
+    float global_min, global_max;
+    uint8_t global_flags, max_mip_out;
+    uint32_t cells_kept;
+} hl_math_occ;
+int hl_math_occ_raster(hl_math_occ *o);
 
 /* The calling thread's reason the last declining kernel gave up (hl::math::Why: 0 none; see hl/math/Exact.h), cleared
    by the call; values gets the operation's operands and result (bits). */

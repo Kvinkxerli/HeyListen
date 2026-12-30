@@ -61,6 +61,8 @@ static void renderer(uint64_t gpu, uint64_t size) {
 static void vulkan_invalidate(uint64_t gpu, uint64_t size) { vulkan_calls++; renderer(gpu, size); }
 static void wgr_nvn_invalidate(uint64_t gpu, uint64_t size) { fallback_calls++; renderer(gpu, size); }
 
+static int64_t hos_now_ns() { return 0; }   // (CULL: rx_nvn_invalidate times the call for host/hl_cull.c)
+void hl_cull_inval(uint64_t, int64_t, int64_t) {}
 #include "actual_invalidate.inc"
 
 int main(int argc, char** argv) {

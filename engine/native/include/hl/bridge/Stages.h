@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "hl/bridge/JobBridge.h"
 
@@ -34,6 +35,11 @@ namespace hl::bridge {
 
 class Dispatcher;
 class JobGroup;
+
+/// HL_SCHED_DETACH (SCHED1, off by default): non-zero while a last stage's workers have been started and not joined. The
+/// dispatch loop's job begin calls detach_join_hook (cheap when zero).
+extern std::atomic<int> g_detached;
+void detach_join_hook(GuestThread as, GuestAddr fn, GuestAddr scheduler);
 
 /// Guest functions and data the stage protocol uses (the supported build's; docs/native-engine/jobs-boundary.md).
 inline constexpr GuestAddr kStageRegister = 0x806b0260;   ///< answered: register_workers (worker set, send)
@@ -164,9 +170,14 @@ private:
     uint32_t core(GuestThread as);
     GuestAddr worker_at(GuestAddr set, int32_t index) const;
     void append(const ListAt& list, GuestAddr context);
+    /// HL_PHASE_OVERLAP (off by default; JOBS6): rewires the stage graph of scheduler `s` before its workers are started.
+    void overlap_graph(GuestAddr s);
     void write_registration(GuestThread as, GuestAddr set, bool module);
     void send_messages(GuestThread as, GuestAddr set);
     void end_last_stage(GuestAddr manager);
+    /// SCHED1: the join of the detached last stage(s): waits for each started worker's end, lowers the registered count, ends the stage.
+    void join_detached(GuestThread as, const char* why);
+    friend void detach_join_hook(GuestThread, GuestAddr, GuestAddr);
 
     // checking
     struct Record {   // a set's stage, as its registration made it
@@ -191,6 +202,10 @@ private:
     JobGroup* group_;
     Options options_;
     Stats stats_;
+    struct Pending { GuestAddr worker, set, manager; };
+    std::mutex join_mu_;
+    std::vector<Pending> pending_;
+    GuestAddr detached_sched_ = 0;
     std::mutex records_mu_;   // (checking only)
     std::unordered_map<GuestAddr, Record> records_;
 };

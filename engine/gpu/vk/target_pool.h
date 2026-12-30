@@ -21,6 +21,20 @@ inline constexpr uint64_t kMinMB = 256, kMaxMB = 768;
 // computes anew every frame (397, 439, 479 ...), each a pool key of its own. At 120 presents those filled the pool to its bound.
 inline constexpr uint64_t kIdlePresents = 8;
 
+// (REFONTE, RECRUN4, RX_VK_POOL_SMALL_MB, RX_VK_POOL_SMALL_IDLE) An image of kSmallBytes or less is kept longer, up to kSmallMB of them in all: creating
+// and destroying one costs the thread that does it about 0.2 ms (a Castle Town market run: create 111 us, destroy 90 us for
+// images of 1 MB and less) and the game makes the same few small shapes again after more than 8 presents (the 384 x 384 depth
+// target 3,150 times in 100 s). Offline, on the pool's own trace (RX_VK_POOL_TRACE) of that run, 64 MB kept for 200 presents
+// take 22,485 images made new to 17,804 for about 46 MB more VRAM on average. The reuse is the same: only an image of the
+// same create info, put into GENERAL and cleared as a new one.
+inline constexpr uint64_t kSmallBytes = 1ull << 20, kSmallIdlePresents = 200, kSmallMB = 64;
+
+/// The presents an image of `bytes` waits in the pool: the small ones' longer wait while the pool has room for them
+/// (`small_room`: the small images held are within the bound, else the oldest of them go first)
+inline uint64_t idle_for(uint64_t bytes, uint64_t idle, uint64_t small_idle, bool small_room) {
+    return small_room && bytes <= kSmallBytes ? std::max(idle, small_idle) : idle;
+}
+
 /// The default bound in MB for a driver allowance of `allowed` bytes (0: not known, the minimum)
 inline uint64_t default_mb(uint64_t allowed) {
     if (!allowed) return kMinMB;

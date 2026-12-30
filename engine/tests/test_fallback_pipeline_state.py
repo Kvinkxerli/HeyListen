@@ -195,6 +195,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBindPipeline(VkCommandBuffer, VkPipelineBindPoin
     if (found == stride_modes.end()) ++binding_errors;
     else if (found->second) model_stride_valid = false;
 }
+namespace vkx { using ::vkCmdBindPipeline; }   // (the bind goes through ::vkx (vk_draw.cpp): the stand-in above)
+inline void pushc_bind(const Program&) {}   // (RX_VK_PUSHC_DEDUP's layout note on a bind: not checked here)
 VKAPI_ATTR void VKAPI_CALL vkCmdBindVertexBuffers2(VkCommandBuffer, uint32_t first, uint32_t count,
     const VkBuffer* buffers, const VkDeviceSize* offsets, const VkDeviceSize* sizes, const VkDeviceSize* strides) {
     ++vertex_binds;

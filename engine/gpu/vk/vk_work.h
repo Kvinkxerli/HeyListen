@@ -64,8 +64,12 @@ inline void note_work() {
     // make the count equal the one a barrier was recorded at with work recorded since, and the next barrier is left out for it)
     work_epoch.fetch_add(1, std::memory_order_relaxed);
 }
+// (RX_VK_PUSHC_DEDUP, vk_draw.cpp) Bumped by every vkCmdPushConstants and vkCmdBindPipeline but draw()'s own: what push_constants set last may be gone
+inline thread_local uint64_t pushc_foreign_epoch = 0;
 } // namespace mkwvk
 
+#define vkCmdPushConstants(c_, ...) (++::mkwvk::pushc_foreign_epoch, ::vkx::vkCmdPushConstants(c_, __VA_ARGS__))
+#define vkCmdBindPipeline(c_, ...) (++::mkwvk::pushc_foreign_epoch, ::vkx::vkCmdBindPipeline(c_, __VA_ARGS__))
 #define vkBeginCommandBuffer(c_, ...) (::mkwvk::note_work_cmd(c_), ::vkx::vkBeginCommandBuffer(c_, __VA_ARGS__))
 #define vkCmdPipelineBarrier2(c_, ...) (::mkwvk::note_work_cmd(c_), ::vkx::vkCmdPipelineBarrier2(c_, __VA_ARGS__))
 #define vkCmdBeginRendering(c_, ...) (::mkwvk::note_work_cmd(c_), ::vkx::vkCmdBeginRendering(c_, __VA_ARGS__))

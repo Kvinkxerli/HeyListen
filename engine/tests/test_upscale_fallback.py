@@ -136,6 +136,15 @@ namespace fsr3_inputs { bool wanted() { return false; } }   // (FSR 3.1, off her
 static bool temporal_rejected_network(VkCommandBuffer, uint64_t, Texture *, const nvn_tex *, Texture *, const nvn_tex *) {
     return false;
 }
+// (FSR 3.1 chosen, issue 160: upscale_stub offers the left-out network to it after the temporal line)
+bool fsr3_wanted_now = false;
+bool fsr3_wanted() { return fsr3_wanted_now; }
+unsigned fsr3_calls = 0;
+bool fsr3_ok = false;
+static bool fsr3_rejected_network(VkCommandBuffer, uint64_t, Texture *, const nvn_tex *, Texture *, const nvn_tex *) {
+    fsr3_calls++;
+    return fsr3_ok;
+}
 thread_local Texture *stub_picture = nullptr;   // (vk_draw.cpp: the output upscale_stub notes for frame generation's HUD-less capture)
 void full_barrier(VkCommandBuffer) {}
 bool dump_on() { return false; }
@@ -255,6 +264,17 @@ int main(int argc, char **argv) {
         puts("PASS: same");
         return 0;
     }
+    if (mode == "fsr3" || mode == "fsr3-fail") {   // (issue 160: with FSR 3.1 chosen, the stub offers the left-out network to it first)
+        fsr3_wanted_now = true;
+        fsr3_ok = (mode == "fsr3");
+        assert(upscale_stub((VkCommandBuffer)5, state, key));
+        // (fsr3: FSR 3.1 drew the network and the stub stops there. fsr3-fail: the offer is refused, and this setup (source
+        // format 64 by Desc's default, as "captured") takes the generic RGB9E5 typed fallback instead: typed, two views, no blit)
+        assert(fsr3_calls == 1 && typed_calls == (mode == "fsr3" ? 0u : 1u) && views == (mode == "fsr3" ? 0u : 2u) &&
+               blits == 0 && writes == (mode == "fsr3" ? 0u : 1u));
+        printf("PASS: %s\n", mode.c_str());
+        return 0;
+    }
     assert(upscale_stub((VkCommandBuffer)5, state, key));
     if (mode == "captured" || mode == "fd" || mode == "9dc" || mode == "9dc-same" || mode == "off-fd" || mode == "off-9dc-same") {
         // (the gameplay networks reach this only when left out (no f16 shaders): their RGB9E5 input read as B10G11R11 by the
@@ -291,7 +311,7 @@ def main():
         source.write_text(PREFIX + body + SUFFIX, encoding='utf-8')
         subprocess.run([args.cxx, '-std=c++20', '-UNDEBUG', str(source), '-o', str(exe)], env=env, check=True)
         cases = ('captured', 'r11', 'movie', 'view', 'skip', 'mip', 'swizzle', 'fd', '9dc', '9dc-same', 'off-fd', 'off-9dc-same', 'same',
-                 'pipeline-failure', 'no-storage', 'no-e5-sample', 'no-e5-linear',
+                 'pipeline-failure', 'no-storage', 'no-e5-sample', 'no-e5-linear', 'fsr3', 'fsr3-fail',
                  'psycho', 'psycho-mixed', 'psycho-view', 'psycho-mip', 'psycho-swizzle', 'psycho-no-storage',
                  'psycho-pipeline-failure', 'psycho-null-input', 'psycho-null-output')
         for case in cases:

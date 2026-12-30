@@ -84,7 +84,9 @@ in [USER_GUIDE.md](USER_GUIDE.md#install-with-recomplauncher).
   scaling filter, `output_res` the Output resolution (see `ini_key` in `vk_menu.cpp`).
   `dlss_model` has no `defaults` on purpose: the schema calls them the game's values for keys the file does not have yet, which a
   launcher may write before the first run, and the game picks that one for the GPU (`menu_first_run_model`).
-- `saves`, `folders`, `actions`: saves are `HeyListen/user/save` on Windows and `~/.local/share/heylisten/save` on Linux. The
+- `saves`, `folders`, `actions`: saves are `{data}/save` (`RECOMPLAUNCHER_DATA/save`: `host/hos_main.c` makes the launcher's data folder the user
+  folder when no `--user` is given; without the launcher, `HeyListen/user/save` on Windows and `~/.local/share/heylisten/save` on
+  Linux, as before), with no entry for the old places (the launcher's DEVELOPERS.md, "Moving to {data}"). The
   launcher attaches the newest `.log` of the `logs` folder to a crash report (PR 91's second ask): on both systems the game
   (`host/hos_run_logs.h`, called from `hos_main.c` once it opens `hookshot_log.txt`, which it does whenever it is started with no
   terminal, as the launcher starts it) keeps `HeyListen/logs/hookshot.log` (this run) and `hookshot.1.log` to `hookshot.4.log`
@@ -106,7 +108,7 @@ points at ("where the file comes from doesn't decide it"): then the ticks the fi
 |---|---|
 | Easy Setup | `inputs`: `game` (the player's own copy, checked by build ID) and NVIDIA's own DLSS runtime; `prepare.options` (the two licenses and the two reports) |
 | Settings | `config` and `settings`, the menu's rows in `hookshot_options.ini` |
-| Save backups | `saves`: `HeyListen/user/save`, `~/.local/share/heylisten/save` and the options file |
+| Save backups | `saves`: `{data}/save` and the options file |
 | Setup step | `prepare`: the builder's `--cli --prepare`, `done` the built `image.bin` |
 
 The two the file does not claim:

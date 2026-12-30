@@ -79,8 +79,12 @@ struct Block {
     M4 nans(M4 a, M4 b, M4& t, M4 l) {
         using namespace vec_detail;
         const M4 n = _mm_or_si128(nan(a), nan(b));
-        if (carry_nan) t = sel(n, arm_nan(a, b), t);
-        else give_up(n, l);
+        if (carry_nan) {
+            // Arm's NaN only where a lane the kernel uses holds one (a NaN in a lane outside l keeps x86's result: the kernels
+            // never read those lanes), and the selection is skipped when there is none
+            const M4 nl = _mm_and_si128(n, l);
+            if (!_mm_testz_si128(nl, nl)) t = sel(nl, arm_nan(a, b), t);
+        } else give_up(n, l);
         return n;
     }
     M4 fz_operands(M4 a, M4 b) {
@@ -166,6 +170,13 @@ struct Block {
         for (int k = 0; k < 4; k++) v[k] = rsqrte_bits(v[k]);
         return fb(_mm_load_si128((const M4*)v));
     }
+    // FRSQRTE of a value broadcast to every lane (the lanes are equal: one table lookup, its result broadcast)
+    F4 rsqrte_b(F4 a, M4 l) {
+        using namespace vec_detail;
+        const M4 x = ib(a);
+        give_up(notm(ult(_mm_sub_epi32(x, _mm_set1_epi32(0x00800000)), 0x7f000000u)), l);
+        return fb(_mm_set1_epi32((int)rsqrte_bits((uint32_t)_mm_cvtsi128_si32(x))));
+    }
     // FRSQRTS: (3 - a b) / 2 rounded once: the fused 3 - a b (one rounding, the hardware's FMA) halved, exact while the
     // halved result is above the smallest normal; operands finite and, under FZ, not subnormal
     F4 rsqrts(F4 a, F4 b, M4 l) {
@@ -175,6 +186,14 @@ struct Block {
         const F4 h = _mm_mul_ps(f, _mm_set1_ps(0.5f));
         give_up(_mm_or_si128(_mm_or_si128(nonfin(x), nonfin(y)),
                              _mm_or_si128(notm(big(ib(h))), fz_operands(x, y))), l);
+        return h;
+    }
+    // FRSQRTS of clean operands (finite and, under FZ, not subnormal: chk() or results of the clean operations): the plain
+    // rsqrts' test of its operands goes, the result test stays
+    F4 rsqrtsc(F4 a, F4 b, M4 l) {
+        using namespace vec_detail;
+        const F4 h = _mm_mul_ps(_mm_fnmadd_ps(a, b, _mm_set1_ps(3.0f)), _mm_set1_ps(0.5f));
+        give_up(notm(big(ib(h))), l);
         return h;
     }
     // Arm's FMIN / FMAX by lane (NaN as above; zeros of both signs ordered; under FZ a subnormal operand gives up)

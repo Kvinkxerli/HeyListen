@@ -181,8 +181,11 @@ not replace the builder: it runs it for you, with no window.
    screen's shape: the HUD keeps its 16:9 size, its corners at the screen's edges, and the in-game menu's **HUD layout** row
    (Graphics) puts it back in the middle 16:9, either in RecompLauncher or in the game. Two Graphics rows apply at once, in
    play, with no restart: **Handheld profile** (the game is told the console was undocked or docked, as a real one tells it; the
-   size of its picture, set at the start, follows after a restart) and **Volumetric fog**. Your saves are in the game folder's
-   `user\save` (Windows) or `~/.local/share/heylisten/save` (Linux), and the launcher backs them up.
+   size of its picture, set at the start, follows after a restart) and **Volumetric fog**. Your saves are in the
+   `recompdata/save` folder of the folder RecompLauncher installed HeyListen in, on Windows and Linux, and the launcher backs
+   them up. Saves from a release before that stay in the old folder (`user\save` in the game folder, or
+   `~/.local/share/heylisten/save` on Linux), and a launcher backup made before then puts its saves back there too: copy the old
+   folder's contents into `recompdata/save` once, with the game closed.
 
 The game is made in the `HeyListen` folder inside the folder RecompLauncher installed HeyListen in (the install folder is
 RecompLauncher's own setting: HeyListen's profile cannot choose it; ask for it in the launcher). To build it again (after

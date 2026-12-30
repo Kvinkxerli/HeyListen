@@ -40,7 +40,7 @@ enum class MotionDecline : uint8_t { none, values, modifier, count };
 struct MotionMid {
     float cv[4], cw[4];      // the clamped differences (the damping's inputs)
     float nv[4], nw[4];      // the new velocities (the modifier gets them on the stack: nW at +0x190, nV at +0x180)
-    float rq0[4];            // r times Q0 (the modifier's third argument)
+    float rq0[4];            // r times the new W (the modifier's third argument; the name is from an earlier, wrong reading: issue 156)
     bool clamp_v, clamp_w;   // a clamp record of kind 0 / kind 1 is appended (in that order)
     bool modifier;           // A +24 set and the motion's +100 word & 0x7fff: the integration modifier is called
     uint8_t n_path;          // 0 no n; 1 within the threshold; 2 W scaled; 3 W zeroed (V kept); 4 W and V zeroed

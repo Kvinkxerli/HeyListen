@@ -57,6 +57,7 @@
 #include "spirv_polish.h"   // (SHADERQ: RX_VK_POLISH, run-time polish of the modules the driver gets)
 #include "vk_paths.h"
 #include "zstd.h"   // (third_party/zstd: the program cache's records are kept compressed)
+#include "shader_recompiler/backend/spirv/guest_page_fast32.h"
 #include "vk_internal.h"
 #include "vk_jobs.h"
 #include "vk_draw.h"
@@ -1554,6 +1555,10 @@ uint64_t disk_stamp() {
     // is no use to it, and only a fallback GPU wrote one)
     const uint32_t mesh = (dev.mesh_shader ? 1u : 0u) | (dev.mesh_fallback ? 0x12u : 0u) | (dev.task_mesh_fallback ? 4u : 0u) | (dev.mesh_only_fallback ? 8u : 0u);
     add(&mesh, sizeof mesh);
+    if (Shader::Backend::SPIRV::gp_fast32_on()) {   // (RX_VK_GP_FAST32: the lookup's code is in the programs; =0 keeps the stamp it had before the switch)
+        const uint32_t gp32 = 0x33327067u;   // ("gp32")
+        add(&gp32, sizeof gp32);
+    }
     if (dev.mesh_fallback && fallback_indexed_on()) {   // (LAPTOP1: only then, so every other stamp is what it was)
         const uint32_t indexed = 0x66696478u;   // ("fidx")
         add(&indexed, sizeof indexed);

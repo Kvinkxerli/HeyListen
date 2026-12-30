@@ -70,10 +70,10 @@ inline void vstore(float* P, uint32_t i, F4 x) {
     undo_log.push_back({i, load(P, i)});
     store4(P + 4 * (size_t)i, x);
 }
-// 1 / sqrt(L) in lane 0 (L broadcast): the estimate refined by one step where L is above the largest subnormal, else 0
+// 1 / sqrt(L) in lane 0 (L broadcast: every lane equal, so one lookup of the estimate): the estimate refined by one step where L is above the largest subnormal, else 0
 F4 vinv_sqrt(Block& b, F4 l) {
     const M4 above = _mm_and_si128(b.above_subnormal(l, kL1), kL1);
-    const F4 r = b.rsqrte(l, above);
+    const F4 r = b.rsqrte_b(l, above);
     const F4 inv = b.mul(r, b.rsqrts(l, b.mul(r, r, above), above), above);
     return select(_mm_shuffle_epi32(above, 0), inv, _mm_setzero_ps());
 }

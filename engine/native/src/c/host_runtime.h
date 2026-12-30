@@ -24,6 +24,9 @@ struct HostRuntime : hl::bridge::GuestRuntime {
         return host.call_with(host.user, as, fn, args, nargs, frame, frame_size);
     }
     void log(const char* line) override { host.log(host.user, line); }
+    void job_mark(hl::bridge::GuestAddr obj, hl::bridge::GuestAddr fn, hl::bridge::GuestAddr scheduler, int kind) override {
+        if (host.job_mark) host.job_mark(host.user, obj, fn, scheduler, kind);
+    }
 };
 
 /// Whether the OS layer filled in everything the adapter calls.

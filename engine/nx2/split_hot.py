@@ -20,6 +20,18 @@ import lifted_c  # noqa: E402
 HEAD = lifted_c.HEAD
 CALL = re.compile(r"\b(f_[0-9a-f]{8})\(c\)")
 
+# (the gate constructor the lift writes just above the function it gates belongs to that function, not to the one before it:
+# else a piece can end on the comment line instead of a closing brace, and lift.sh and make_game read that as cut short)
+GATE_ABOVE = re.compile(
+    r"(?:^__attribute__\(\(constructor\)\) static void hl_gate_in_[0-9a-f]+\(void\) \{[^\n]*\*/\r?\n)+", re.M)
+
+
+def _cut_before_gates(text, at):
+    """Where a function starts for splitting: at the gate constructor lines just above it (nothing sits between them and the
+    definition), so the lines travel with the function they gate."""
+    g = GATE_ABOVE.search(text, max(0, at - 640), at)
+    return g.start() if g and g.end() == at else at
+
 
 def split(gen, pieces):
     path = os.path.join(gen, "code_hot.c")
@@ -33,8 +45,9 @@ def split(gen, pieces):
     marks = list(HEAD.finditer(text))
     if not marks:
         raise SystemExit("split_hot: no functions in %s" % whole)
-    preamble = text[:marks[0].start()]
-    bodies = {m.group(1): text[m.start():(marks[i + 1].start() if i + 1 < len(marks) else len(text))] for i, m in enumerate(marks)}
+    starts = [_cut_before_gates(text, m.start()) for m in marks]
+    preamble = text[:starts[0]]
+    bodies = {m.group(1): text[starts[i]:(starts[i + 1] if i + 1 < len(marks) else len(text))] for i, m in enumerate(marks)}
 
     # (groups joined along the calls: small callees first, those are what the optimiser inlines)
     limit = sum(len(b) for b in bodies.values()) * 1.1 / pieces

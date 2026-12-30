@@ -40,6 +40,7 @@
 #include "vk_fsr3_inputs.h"   // (the camera jitter while AMD FSR 3.1 upscales)
 #include "status_line.h"
 #include "vk_reflex.h"
+#include "compat/hookshot_env.h"   // (env_value_off: RX_VK_UB_GAP8)
 #include "vk_draw.h"
 #include "mesh_conv.h"   // (RX_VK_MESH_CONV=2: the indirect mesh draws after a barrier of the game's, scanned there)
 #include "vk_dump.h"
@@ -2127,15 +2128,33 @@ struct UbGapCache {
     size_t first = 0, lim = 0;
     bool on = false;
 };
-thread_local UbGapCache ub_gap_cache;
+// (RX_VK_UB_GAP8, Longshot 018dd2ef4 by siantm "8-slot ub_gap_cache", rewritten for this tree; off by default, =1 on) The gaps
+// of the last eight ranges looked up, not one: draws that alternate between user uniform buffers each found the other's gap in the way and
+// walked the update list again. A gap is as good as it was found, whatever came between (the epoch and the list's window are compared)
+constexpr int kUbGaps = 8;
+thread_local UbGapCache ub_gap_cache[kUbGaps];
+thread_local uint32_t ub_gap_next = 0;
+bool ub_gap8_on() {
+    static const bool on = getenv("RX_VK_UB_GAP8") && !env_value_off(getenv("RX_VK_UB_GAP8"));   // (off by default: measured 32.3 -> 31.9 list walks a frame, the 8 compares cost more)
+    return on;
+}
 bool ub_gap_holds(uint64_t addr, uint64_t n, size_t first, size_t lim) {
-    return n && ub_gap_cache.on && ub_gap_cache.epoch == ub_list_epoch.load(std::memory_order_relaxed) &&
-           ub_gap_cache.first == first && ub_gap_cache.lim == lim && addr >= ub_gap_cache.lo &&
-           addr + n >= addr && addr + n <= ub_gap_cache.hi;
+    if (!n || addr + n < addr) return false;
+    const uint64_t epoch = ub_list_epoch.load(std::memory_order_relaxed);
+    const int cnt = ub_gap8_on() ? kUbGaps : 1;
+    for (int i = 0; i < cnt; i++) {
+        const UbGapCache& g = ub_gap_cache[i];
+        if (g.on && g.epoch == epoch && g.first == first && g.lim == lim && addr >= g.lo && addr + n <= g.hi) return true;
+    }
+    return false;
 }
 bool ub_try_gap(size_t first, size_t lim, uint64_t addr, uint64_t n) {
     if (first > lim) return false;
     const uint64_t epoch = ub_list_epoch.load(std::memory_order_relaxed);
+    static std::atomic<int64_t> tries{0};
+    if ((tries.fetch_add(1, std::memory_order_relaxed) & 0x3FFFF) == 0x3FFFF)
+        logf("vk: uniform update gaps: %lld lists walked so far (frame %llu; RX_VK_UB_GAP8)", (long long)tries.load(std::memory_order_relaxed),
+             (unsigned long long)texture_frame_no());
     static thread_local std::vector<uint64_t> dst, end;
     dst.clear();
     end.clear();
@@ -2148,7 +2167,8 @@ bool ub_try_gap(size_t first, size_t lim, uint64_t addr, uint64_t n) {
     uint64_t lo = 0, hi = 0;
     if (!ub_gap(dst.data(), end.data(), (int)dst.size(), addr, n, &lo, &hi)) return false;
     if (ub_list_epoch.load(std::memory_order_relaxed) != epoch) return false;   // (the list changed: do not keep the gap)
-    ub_gap_cache = {epoch, lo, hi, first, lim, true};
+    const int cnt = ub_gap8_on() ? kUbGaps : 1;
+    ub_gap_cache[cnt == 1 ? 0 : ub_gap_next++ % kUbGaps] = {epoch, lo, hi, first, lim, true};
     return true;
 }
 // (a draw reads the same uniform words as the draw before it. The gap is what says later updates missed the word:
@@ -2207,6 +2227,7 @@ uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, const std::functio
     const size_t lim = ub_limit ? std::min(ub_limit, ub_end()) : 0;
     static const bool cur_only = getenv("RX_VK_UB_CUR_ONLY") != nullptr;   // (A/B: this submission's updates only)
     const size_t first = cur_only ? std::min(ub_first_of_recording, lim) : ub_base;
+    if (first >= lim && ub_gap8_on()) return UINT64_MAX;   // (RX_VK_UB_GAP8, Longshot 1ce8f5899: no update in the window, so none overlaps: what the walk below would find)
     if (ub_gap_holds(addr, n, first, lim)) return UINT64_MAX;
     const uint64_t view = memory_capture_view();
     uint64_t kept = 0;
@@ -11377,7 +11398,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HL_OPT_PROMPTS) return opts.prompts;   // (host/prompts.c: the Button prompts row, live)
         if (id == HL_OPT_HANDHELD) return menu_handheld_now();   // (host/nn_applet.c: a dock or an undock while the game runs)
         if (id == HL_OPT_SPRINT) return opts.sprint;   // (host/nn_hid.c, host/oot_sprint.c)
-        if (id == HL_OPT_VOLUME) return std::clamp(opts.volume, 0, 100);   // (after Hookshot 2c87e357: host/nn_audio.c)
+        if (id == HL_OPT_VOLUME) return std::clamp(opts.volume, 0, 200);   // (after Hookshot 2c87e357: host/nn_audio.c; 200, issue #146)
         if (id == HL_OPT_HUD_LAYOUT) return opts.hud_layout;
         if (id == HL_OPT_VSYNC_MODE) return opts.vsync_mode;
         if (id == HL_OPT_FIRST_PERSON) return opts.first_person != 0;   // (host/hos_main.c, host/nn_hid.c)

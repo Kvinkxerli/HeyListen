@@ -71,7 +71,9 @@ int main() {
     return 0;
 }
 '''
-    work = Path(os.environ.get("RX_TEST_WORK", tempfile.gettempdir())) / "test_cap_read_copy"
+    # a unique directory per process: after-fix.sh runs this test on the fix and on main at the same time, and two
+    # instances in one fixed directory race on the executable ("Text file busy", 8 Dec 2026)
+    work = Path(os.environ.get("RX_TEST_WORK", tempfile.gettempdir())) / ("test_cap_read_copy-%d" % os.getpid())
     work.mkdir(parents=True, exist_ok=True)
     cpp = work / "t.cpp"
     exe = work / ("t.exe" if os.name == "nt" else "t")

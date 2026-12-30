@@ -54,7 +54,16 @@ static void hos_log(const char *fmt, ...) {
     fflush(stdout);
     if (getchar() == EOF) abort();
 }
+/* (HL_REC_LOCK_STAT's timing, off here: the stat lines the publication section carries) */
+enum { RS_ADD_WAIT, RS_ADD_HOLD, RS_END_WAIT, RS_END_HOLD, RS_ASK, RS_FREE, RS_SWEEP, RS_ADD_N, RS_END_N, RS_ASK_N,
+       RS_FLAT_NS, RS_FLAT_B, RS_CALL_NS, RS_CALL_B, RS_CALL_N, RS_EXP_NS, RS_EXP_B, RS_EXP_N, RS_RES_NS, RS_NSTAT };
+static long long rs_ns[RS_NSTAT];
+static long long rs_now(void) { return 0; }
+static void InterlockedAdd64(long long *p, long long v) { *p += v; }
+static void InterlockedIncrement64(long long *p) { ++*p; }
 static void publish(rec_node *n, void *copy) {
+    const int st = 0;
+    const long long rs0 = 0;
     /* PUBLISH */
 }
 int main(int argc, char **argv) {

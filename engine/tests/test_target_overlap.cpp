@@ -21,5 +21,15 @@ int main() {
     CHECK("less than an eighth is not", !shifted_over(a, a + 8 * 4096, 100, a + 7 * 4096 + 1, a + 20 * 4096, 101));
     CHECK("apart is not", !shifted_over(a, a + size, 100, a + size, a + 2 * size, 101));
     CHECK("empty ranges are not", !shifted_over(a, a, 100, a - 1, a + size, 101) && !shifted_over(a, a + size, 100, b, b, 101));
+    // (RX_VK_TARGET_LAYERS_OVER, Longshot de091ae29: the game's 3072 x 3072 x 3 D16 shadow cascades, 54 MB each, made again a
+    // few KB along in their heap: one of several layers needs seven eighths of one, its other layers' texels then left where
+    // they were. A layered target's whole storage is one eighth of a layer here)
+    const uint64_t c = 8 * 4096;
+    CHECK("layered: the whole from another start is gone", shifted_over(a, a + c, 100, a - 4096, a + c, 101, true));
+    CHECK("layered: seven eighths of it is enough", shifted_over(a, a + c, 100, a - 4096, a + 7 * 4096, 101, true));
+    CHECK("layered: less than seven eighths is not", !shifted_over(a, a + c, 100, a - 4096, a + 7 * 4096 - 1, 101, true));
+    CHECK("layered: one layer's third drawn over is not", !shifted_over(a, a + c, 100, a - 4096, a + c / 3, 101, true));
+    CHECK("layered: not when written before its last use", !shifted_over(a, a + c, 100, a - 4096, a + 7 * 4096, 100, true));
+    CHECK("layered off: one of one layer still goes at an eighth", shifted_over(a, a + c, 100, a + 7 * 4096, a + 20 * 4096, 101));
     std::puts("target overlap: all checks passed");
 }

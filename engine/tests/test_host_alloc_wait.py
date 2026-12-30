@@ -76,6 +76,9 @@ def check_sites():
     leftover = re.findall(r"if \(!\w+\) die\(\"(?:command buffer table|recording|texture copies)[^\n]*", nvn)
     if leftover:
         raise SystemExit("FAIL: an allocation in nvn_native.c still dies on NULL: " + leftover[0])
+    sync = (ROOT / "host/nn_os_sync.c").read_text(encoding="utf-8")   # (CRASH0412: obj_lookup+0x478, InitializeSRWLock on a NULL calloc)
+    if re.search(r"(?<![\w])calloc\(", sync) or sync.count("hos_xcalloc(") < 3:
+        raise SystemExit("FAIL: nn_os_sync.c's sync objects, table and queues do not allocate through hos_xcalloc")
     video = (ROOT / "host/nn_video.c").read_text(encoding="utf-8")
     if "hos_fatal(NULL, \"video: out of memory" in video or video.count("hos_x") < 2:
         raise SystemExit("FAIL: nn_video.c's decoder table and image pool do not use the helpers")

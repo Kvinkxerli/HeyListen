@@ -211,6 +211,33 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
     *pages = out;
     return (int64_t)n;
 }
+/* (RECRUN4, RX_VK_COLLECT_PEEK) 1 when any mark within the ranges is set, 0 when none: the pages collect_in reads, read only (clears
+   nothing, no cold-watch bookkeeping: a mark in a block collect_in would skip as cold counts as set here, and the caller then
+   takes the marks as it always did). 256 marks a load pair, then 32, then one */
+static int host_collect_peek_in(const uint64_t (*ranges)[2], int nranges) {
+    for (int r = 0; r < nranges; r++) {
+        const uint64_t lo = ranges[r][0], hi = ranges[r][1] < hos_guest_size() ? ranges[r][1] : hos_guest_size();
+        uint64_t p1 = (hi + 4095) >> 12;
+        if (p1 > A64_DIRTY_PAGES) p1 = A64_DIRTY_PAGES;
+        uint64_t p = lo >> 12;
+        while (p + 256 <= p1) {
+            uint64_t w[32], any = 0;
+            memcpy(w, &a64_dirty[p], 256);
+            for (int k = 0; k < 32; k++) any |= w[k];
+            if (any) return 1;
+            p += 256;
+        }
+        while (p + 32 <= p1) {
+            uint64_t w[4];
+            memcpy(w, &a64_dirty[p], 32);
+            if (w[0] | w[1] | w[2] | w[3]) return 1;
+            p += 32;
+        }
+        for (; p < p1; p++)
+            if (__atomic_load_n(&a64_dirty[p], __ATOMIC_RELAXED)) return 1;
+    }
+    return 0;
+}
 static int64_t host_collect(uint32_t **pages) {
     static uint64_t (*ranges)[2];
     if (!ranges) ranges = hos_xmalloc(sizeof *ranges * 4096, "the GPU ranges' list");
@@ -258,6 +285,7 @@ static int64_t host_collect(uint32_t **pages) {
     return n;
 }
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { (void)ranges, (void)n; *pages = 0; return 0; }
+static int host_collect_peek_in(const uint64_t (*ranges)[2], int n) { (void)ranges, (void)n; return 1; }
 #endif
 static void host_free_pages(uint32_t *pages) { free(pages); }
 static void host_mark_written(const void *p, uint64_t n) {
@@ -341,7 +369,7 @@ static MkwVkHost vk_host = {   /* (not const: trace_gpu set when HL_TRACE is on)
     host_watch_guest_writes, hos_pad_raw, hos_binding, hos_bind, host_aspect_ratio, host_take_key_press,
     hos_mouse_pointer, hos_mic_count, hos_mic_name, hos_mic_select, hos_sdl_gyro_status, hos_log_flush, hos_prompts_face,
     host_romfs_dir, NULL, hos_perf_info, host_out_of_memory, host_no_usable_gpu, hos_profile_pc, hos_profile_build_id, hos_profile_threads, hos_oot_player_seen,
-    hos_out_count, hos_out_name, hos_out_id, hos_out_select, hos_bare_head_live, hos_gpu_wrote, hos_gpu_guest_ranges_exact,
+    hos_out_count, hos_out_name, hos_out_id, hos_out_select, hos_bare_head_live, hos_gpu_wrote, hos_gpu_guest_ranges_exact, host_collect_peek_in,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
@@ -703,7 +731,10 @@ void rx_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, cons
 void rx_nvn_invalidate(uint64_t gpu, uint64_t size) {
     /* The callback can wait for replay or GPU write-back: let another guest thread use this core meanwhile. */
     const int away = hos_vcore_away();
+    extern void hl_cull_inval(uint64_t, int64_t, int64_t);   /* (host/hl_cull.c: HL_CULL_LOG's window times it) */
+    const int64_t t0 = hos_now_ns();
     vk ? vk->nvn_invalidate(gpu, size) : wgr_nvn_invalidate(gpu, size);
+    hl_cull_inval(size, t0, hos_now_ns());
     if (away) hos_vcore_back();
 }
 int rx_guest_imported(uint64_t lo, uint64_t hi) {

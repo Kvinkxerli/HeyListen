@@ -44,6 +44,8 @@ struct GuestRuntime {
     /// Tells the layer that `n` bytes of guest memory at `at` were written from native code (its write tracking, which
     /// lifted code feeds on its own stores). Nothing by default.
     virtual void written(GuestAddr at, uint64_t n) { (void)at, (void)n; }
+    /// A job body is about to run (begin) or has run: for the job trace. Nothing by default.
+    virtual void job_mark(GuestAddr obj, GuestAddr fn, GuestAddr scheduler, int kind) { (void)obj, (void)fn, (void)scheduler, (void)kind; }   // kind: 1 begin, 0 end, 2 made ready, 3 an edge (obj finished, fn = the dependent's object)
 };
 
 // ---- the game's structures, in place -------------------------------------------------------------------------------

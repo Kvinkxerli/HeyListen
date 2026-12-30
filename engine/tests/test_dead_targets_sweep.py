@@ -99,16 +99,21 @@ def wiring():
         need(frame.index("pool_trim();") < gate, "the pool is trimmed before the gate, every present")
     sweep = block(tex, "void dead_targets_sweep(uint64_t completed)")
     for part in ("dead_min_unused_presents()", "dead_targets::candidate(frame_no, tex->last_frame, need, tex->last_value, completed,",
-                 "tex->levels == 1 && tex->layers == 1 && tex->depth <= 1", "target_overlap::shifted_over(lo, hi, tex->last_frame,",
+                 "tex->levels == 1 && (tex->layers == 1 || target_layers_over_on()) &&", "target_overlap::shifted_over(lo, hi, tex->last_frame,",
                  "(*it)->last_written", "destroy_later(*tex);", "forget_gpu(tex);", "remade.erase(tex);", "textures.erase(it)"):
         need(part in sweep, "the sweep: " + part)
+    need("target_layers_over_on() && tex->layers > 1" in sweep, "the sweep asks shifted_over for seven eighths of a layered target")
+    # (Longshot de091ae29: the two new switches, on unless =0)
+    for name, envname in (("target_layers_over_on", "RX_VK_TARGET_LAYERS_OVER"), ("stale_alias_on", "RX_VK_STALE_ALIAS")):
+        blk = block(tex, "bool " + name + "()")
+        need('getenv("' + envname + '")' in blk and "!= 0" in blk, name + " reads " + envname + ", on unless =0")
     for part in ("flush_textures", "flush_texture(", "readback"):
         need(part not in sweep, "the sweep writes nothing back (%s)" % part)
     every = block(tex, "uint64_t dead_every_presents()")
     need('getenv("RX_VK_DEAD_EVERY")' in every and ": 1;" in every, "RX_VK_DEAD_EVERY defaults to 1")
     trim = block(tex, "size_t pool_trim()")
     need('getenv("RX_VK_POOL_IDLE")' in trim and "target_pool::kIdlePresents" in trim, "RX_VK_POOL_IDLE defaults to target_pool.h's")
-    need("!target_pool::idle_out(frame_no, v[i].since, idle)" in trim, "the trim uses target_pool::idle_out")
+    need("!target_pool::idle_out(frame_no, v[i].since," in trim and "target_pool::idle_for(v[i].bytes, idle, small_idle," in trim, "the trim uses target_pool::idle_out")
     return fails
 
 

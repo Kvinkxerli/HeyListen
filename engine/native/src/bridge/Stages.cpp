@@ -11,14 +11,36 @@
 #include "hl/bridge/Stages.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
+#include <vector>
 
 #include "hl/bridge/Dispatcher.h"
 #include "hl/bridge/JobGroup.h"
 
 namespace hl::bridge {
 
+std::atomic<int> g_detached{0};
+static Stages* g_stages_for_join = nullptr;
+
 namespace {
+// HL_SCHED_DETACH (SCHED1, ON by default since 5 Dec 2026, =0 turns it off): the frame's last stage (the 9-fence graph, run by the module job 0x83b001c0) is not
+// waited for by the thread that starts its worker: the worker runs on, and the wait, the registered count's decrement and the stage's
+// end are done by a JOIN, called (a) at the next registration of a stage (the actors' or the module system's), (b) at the begin of a
+// job whose function is in HL_SCHED_JOIN_FNS (hex, comma separated; module-group jobs on non-executor threads only: a join on an
+// executor can wait for its own core's worker). HL_SCHED_JOIN_MODULE=0 leaves the module registration out of (a).
+const bool detach_on = !(std::getenv("HL_SCHED_DETACH") && std::atoi(std::getenv("HL_SCHED_DETACH")) == 0);
+const bool join_at_module = !(std::getenv("HL_SCHED_JOIN_MODULE") && std::atoi(std::getenv("HL_SCHED_JOIN_MODULE")) == 0);
+const std::vector<GuestAddr>& join_fns() {
+    static const std::vector<GuestAddr> v = [] {
+        std::vector<GuestAddr> r;
+        if (const char* e = std::getenv("HL_SCHED_JOIN_FNS"))
+            for (const char* p = e; *p;) { char* q; const unsigned long x = std::strtoul(p, &q, 16); if (q == p) break; r.push_back(x); p = *q == ',' ? q + 1 : q; }
+        return r;
+    }();
+    return v;
+}
 
 // The guest's plain loads and stores are relaxed; its read-modify-writes (ldset, ldclr, ldadd, cas) one sequentially
 // consistent atomic operation each; its `dmb ish` a full fence.
@@ -190,8 +212,104 @@ bool Stages::register_gate(GuestThread as, GuestAddr set, uint64_t send) {
     return true;
 }
 
+namespace {
+// HL_PHASE_OVERLAP=a>b,c>d (JOBS6, off by default): in the actors' stage graph the game chains its phases with sync jobs (fences:
+// the job function 0x83ad04e0): every job of a phase is a dependent of the fence before it, and a dependency of the fence after.
+// The fences are numbered by their record's address (the graph is laid out the same every frame). "a>b": the jobs that depend on
+// fence b (the fences themselves excepted) depend on fence a instead, so the phase after b starts together with the phase after
+// a, and the phase between them overlaps it. The fences' own chain is kept, so the stage's end still waits for every job.
+// HL_PHASE_LOG=1 prints each rewired graph's fence list once. NOT a proof of independence: see game-cpu.md, eighth session.
+struct Overlap { int a, b; };
+const std::vector<Overlap>& overlap_spec() {
+    static const std::vector<Overlap> spec = [] {
+        std::vector<Overlap> v;
+        if (const char* e = std::getenv("HL_PHASE_OVERLAP")) {
+            for (const char* p = e; *p;) {
+                int a = 0, b = 0, n = 0;
+                if (std::sscanf(p, "%d>%d%n", &a, &b, &n) == 2 && n > 0) { v.push_back({a, b}); p += n; }
+                else break;
+                if (*p == ',') p++;
+            }
+        }
+        return v;
+    }();
+    return spec;
+}
+}   // namespace
+
+void Stages::overlap_graph(GuestAddr s_at) {
+    const auto& spec = overlap_spec();
+    static const bool wset = std::getenv("HL_PHASE_WSET") != nullptr;   // (JOBS9: the write-set tool needs to know the frame graph)
+    if (spec.empty() && !std::getenv("HL_PHASE_LOG") && !wset) return;
+    constexpr GuestAddr kFence = 0x83ad04e0;
+    const int32_t used = ld(at<int32_t>(s_at + 0x130));
+    const GuestAddr records = ld(at<GuestAddr>(s_at + 0x08));
+    if (!records || used <= 0 || used > 4096) return;
+    auto fn_of = [&](GuestAddr job) -> GuestAddr {
+        const GuestAddr o = ld(&at<guest::Job>(job)->object) & ~(GuestAddr)1;
+        if (!o) return 0;
+        return ld(at<GuestAddr>(ld(at<GuestAddr>(o)) + 0x10));
+    };
+    std::vector<GuestAddr> fences;
+    for (int32_t i = 0; i < used; i++) {
+        const GuestAddr j = records + (GuestAddr)i * 64;
+        if (fn_of(j) == kFence) fences.push_back(j);
+    }
+    std::sort(fences.begin(), fences.end());
+    static std::atomic<int> logged{0};
+    if (std::getenv("HL_PHASE_LOG") && fences.size() == 24 && used >= 150 && logged.fetch_add(1) < 2) {
+        std::fprintf(stderr, "phase overlap: scheduler %llx: %d jobs, %zu fences\n", (unsigned long long)s_at, (int)used, fences.size());
+        for (size_t k = 0; k < fences.size(); k++) {
+            int deps = 0, moved = 0; GuestAddr first_fn = 0;
+            guest::Job* f = at<guest::Job>(fences[k]);
+            const GuestAddr list = fences[k] + offsetof(guest::Job, dep_node);
+            for (GuestAddr n = ld(&f->dep_first); n != list && deps < 4096; n = ld(&at<guest::DepNode>(n)->next)) {
+                deps++;
+                if (fn_of(ld(&at<guest::DepNode>(n)->job)) != kFence) { moved++; if (!first_fn) first_fn = fn_of(ld(&at<guest::DepNode>(n)->job)); }
+            }
+            std::fprintf(stderr, "  fence %zu at %llx: waits %d, %d dependents (%d not fences)\n", k, (unsigned long long)fences[k], (int)ld(&f->waiting), deps, moved);
+        }
+    }
+    if (fences.size() != 24) return;   // (only the frame's long chain: the game also makes small graphs)
+    if (wset) {   // (JOBS9: this scheduler is the frame graph, and these are its fences' objects, by ordinal; hos_wset.c)
+        runtime_.job_mark(0, 0, s_at, 4);
+        for (size_t k = 0; k < fences.size(); k++) runtime_.job_mark(ld(&at<guest::Job>(fences[k])->object) & ~(GuestAddr)1, (GuestAddr)k, s_at, 5);
+    }
+    for (const Overlap& o : spec) {
+        if (o.a < 0 || o.b < 0 || (size_t)o.a >= fences.size() || (size_t)o.b >= fences.size() || o.a == o.b) continue;
+        guest::Job* from = at<guest::Job>(fences[o.b]);
+        guest::Job* to = at<guest::Job>(fences[o.a]);
+        const GuestAddr flist = fences[o.b] + offsetof(guest::Job, dep_node);
+        const GuestAddr tlist = fences[o.a] + offsetof(guest::Job, dep_node);
+        GuestAddr prev = flist;   // (the node before `n`; the head node's next is the list's first)
+        GuestAddr n = ld(&from->dep_first);
+        while (n != flist) {
+            guest::DepNode* node = at<guest::DepNode>(n);
+            const GuestAddr next = ld(&node->next);
+            if (fn_of(ld(&node->job)) != kFence) {
+                // unlink from b's list
+                if (prev == flist) st(&from->dep_first, next); else st(&at<guest::DepNode>(prev)->next, next);
+                if (ld(&from->dep_last) == n) st(&from->dep_last, prev);
+                // append to a's list
+                const GuestAddr last = ld(&to->dep_last);
+                if (last == tlist) st(&to->dep_first, n); else st(&at<guest::DepNode>(last)->next, n);
+                st(&node->next, tlist);
+                st(&to->dep_last, n);
+            } else {
+                prev = n;
+            }
+            n = next;
+        }
+    }
+}
+
 void Stages::register_workers(GuestThread as, GuestAddr set, uint64_t send) {
+    if (g_detached.load(std::memory_order_relaxed)) join_detached(as, "registration");
     stats_.registrations.fetch_add(1, std::memory_order_relaxed);
+    runtime_.job_mark(set, ld(&at<guest::WorkerSet>(set)->scheduler), 0, 9);   // (LAG1: the job trace's stage events)
+    if (!overlap_spec().empty() || std::getenv("HL_PHASE_LOG") || std::getenv("HL_PHASE_WSET")) {
+        if (const GuestAddr sch = ld(&at<guest::WorkerSet>(set)->scheduler)) overlap_graph(sch);
+    }
     if (!options_.check) {
         write_registration(as, set, false);
     } else {
@@ -226,9 +344,11 @@ bool Stages::register_module_gate(GuestThread as, GuestAddr set, GuestAddr group
 }
 
 void Stages::register_module(GuestThread as, GuestAddr set, GuestAddr g_at) {
+    if (join_at_module && g_detached.load(std::memory_order_relaxed)) join_detached(as, "module registration");
     stats_.mod_registrations.fetch_add(1, std::memory_order_relaxed);
     guest::WorkerSet* w = at<guest::WorkerSet>(set);
     guest::Group* g = at<guest::Group>(g_at);
+    runtime_.job_mark(set, g_at, 0, 10);
     // (0x800711d8) a graph that is made and has no job: no stage
     if ((ld(&g->flags) & 1) && !ld(&g->jobs)) {
         st(&w->scheduler, (GuestAddr)0);
@@ -400,6 +520,7 @@ void Stages::wait(GuestThread as, GuestAddr set, bool module) {
         return;
     }
     (module ? stats_.mod_waits : stats_.waits).fetch_add(1, std::memory_order_relaxed);
+    runtime_.job_mark(set, ld(&w->scheduler), 0, 11);
     const uint32_t c = core(as);
     if (ld(&w->flags) & kOwnerTakesPart) {
         // (0x806afdf8) the workers of the owner's core told not to run, the own context put on the owner's core, and the
@@ -420,6 +541,7 @@ void Stages::wait(GuestThread as, GuestAddr set, bool module) {
         if (!((ld(&w->registered_mask) >> (i & 31)) & 1)) continue;
         await_done(as, set, worker_at(set, i), c);
     }
+    runtime_.job_mark(set, ld(&w->scheduler), 0, 12);
     if (options_.check) check_stage_end(set, false, lane_byte(as, set));
 }
 
@@ -436,6 +558,7 @@ void Stages::last_stage(GuestThread as, GuestAddr manager) {
         return;
     }
     const uint32_t c = core(as);
+    if (detach_on) g_stages_for_join = this;
     // (0x83acfbd0) this core's registered worker not sent its message yet: the count, the mask and the array read once
     const int32_t n = (int32_t)ld(&w->count);
     const uint32_t mask = ld(&w->registered_mask);
@@ -455,6 +578,16 @@ void Stages::last_stage(GuestThread as, GuestAddr manager) {
         if (options_.check && !note_started(set, index)) violation("a worker started twice in one last stage", found);
         start(as, found);
         stats_.last_workers.fetch_add(1, std::memory_order_relaxed);
+        if (detach_on) {   // (SCHED1: the join does the wait, the decrement and the stage's end)
+            {
+                std::lock_guard lock(join_mu_);
+                pending_.push_back({found, set, manager});
+                detached_sched_ = ld(&w->scheduler);
+            }
+            g_detached.fetch_add(1, std::memory_order_seq_cst);
+            runtime_.job_mark(0, 0, 0, 8);
+            return;
+        }
         await_done(as, set, found, -1);
     } else {   // (0x83acfc20) else the own context, when the owner takes part and it is this core's and not started
         if (!(ld(&w->flags) & kOwnerTakesPart) || (ld(&w->own_context.flags) & kSentMessage) ||
@@ -477,6 +610,37 @@ void Stages::last_stage(GuestThread as, GuestAddr manager) {
     stats_.last_ends.fetch_add(1, std::memory_order_relaxed);
     if (options_.check) check_stage_end(set, true, 0);
     end_last_stage(manager);
+}
+
+// SCHED1: every detached worker's end waited for (the same wait, lane step and decrement as the last stage's own), the stage ended by
+// the one that brings the count to zero. One joiner at a time; the others wait on the mutex, so that nobody passes before the end.
+void Stages::join_detached(GuestThread as, const char* why) {
+    (void)why;
+    std::lock_guard lock(join_mu_);
+    if (pending_.empty()) return;
+    runtime_.job_mark(0, 0, 0, 6);
+    std::vector<Pending> v;
+    v.swap(pending_);
+    for (const Pending& p : v) {
+        await_done(as, p.set, p.worker, -1);
+        guest::WorkerSet* w = at<guest::WorkerSet>(p.set);
+        const uint32_t was = w->registered_count.fetch_sub(1, std::memory_order_seq_cst);
+        if (options_.check && (int32_t)was <= 0) stats_.below_zero.fetch_add(1, std::memory_order_relaxed);
+        if (was == 1) {
+            stats_.last_ends.fetch_add(1, std::memory_order_relaxed);
+            if (options_.check) check_stage_end(p.set, true, 0);
+            end_last_stage(p.manager);
+        }
+    }
+    g_detached.store(0, std::memory_order_seq_cst);
+    runtime_.job_mark(0, 0, 0, 7);
+}
+
+void detach_join_hook(GuestThread as, GuestAddr fn, GuestAddr scheduler) {
+    Stages* s = g_stages_for_join;
+    if (!s) return;
+    if (scheduler == s->detached_sched_) return;   // (the detached graph's own jobs)
+    for (GuestAddr f : join_fns()) if (f == fn) { s->join_detached(as, "job"); return; }
 }
 
 // (0x83acfd68) the low byte of the actor manager's state word set to 0.

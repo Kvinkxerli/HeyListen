@@ -47,6 +47,7 @@
 #include "retired_bound.h"    // (issues 131, 121: which retired imports go back once they pass a bound)
 #include "msync_diff.h"       // (TICK-048: the mirror syncs' diff)
 #include "wb_pool_eager.h"
+#include "wb_cpu_words_set.h"   // (RX_VK_WB_CPU_WORDS_FAST)
 #include "wb_guess.h"   // (issue 50: a CPU write makes a lazy pool eager, RX_VK_WB_POOL_EAGER)
 #include "wb_defer.h"        // (WBL1: the write-back put off to the frame's end, RX_VK_WB_LAZY; ProjectReLink, pixl27)
 #include "gone_ring.h"        // (TICK-052: the recording threads' pool table)
@@ -1107,8 +1108,10 @@ bool collect_gaps_on() {   // (REFONTE: memory_collect_written reads only the ma
 }
 /// (REFONTE, RX_VK_COLLECT_GAPS) memory_collect_written's read of the marks outside the captures' ranges (its comment there); false: not
 /// made (the switch off, a host without the ranges, no capture yet), the caller reads them all. Called with collect_mu held
-bool collect_by_gaps(uint32_t** pages_out, int64_t* n_out) {
-    bool by_gaps = false;
+/// (REFONTE, RECRUN4) the ranges of the GPU's reach outside the captures' ranges, as a flat list of {lo, hi}, for the collection's
+/// thread (made again when the mappings or the captures' ranges change); null when not to be had (the switch off, a host without the
+/// ranges, no capture yet). One list for the take (collect_by_gaps) and the peek (collect_peek_clean)
+const std::vector<uint64_t>* collect_gaps_list(uint64_t* all_bytes_out, uint64_t* gap_bytes_out) {
     if (collect_gaps_on() && host->gpu_ranges_exact && host->collect_written_in && host->maps_generation) {
         const auto& owned0 = capture_ranges_merged();
         if (!owned0.empty()) {
@@ -1145,19 +1148,47 @@ bool collect_by_gaps(uint32_t** pages_out, int64_t* n_out) {
                 }
             }
             if (usable) {
-                *n_out = host->collect_written_in(reinterpret_cast<const uint64_t(*)[2]>(gaps->data()), (int)(gaps->size() / 2), pages_out);
-                by_gaps = true;
-                static std::atomic<int64_t> st_calls{0}, st_pages{0};
-                st_pages.fetch_add(*n_out > 0 ? *n_out : 0, std::memory_order_relaxed);
-                if (st_calls.fetch_add(1, std::memory_order_relaxed) % 6000 == 5999)
-                    logf("vk: collection by gaps (RX_VK_COLLECT_GAPS): the marks read are of %llu MB in %zu ranges outside the captures' ranges, of %llu MB "
-                         "the GPU can reach; %.1f pages a call over 6000 calls",
-                         (unsigned long long)(gap_bytes >> 20), gaps->size() / 2, (unsigned long long)(all_bytes >> 20),
-                         st_pages.exchange(0, std::memory_order_relaxed) / 6000.0);
+                *all_bytes_out = all_bytes, *gap_bytes_out = gap_bytes;
+                return gaps;
             }
         }
     }
-    return by_gaps;
+    return nullptr;
+}
+bool collect_peek_on() {   // (RECRUN4: RX_VK_COLLECT_PEEK=0: the collection always takes collect_mu, as before)
+    static const bool v = !getenv("RX_VK_COLLECT_PEEK") || atoi(getenv("RX_VK_COLLECT_PEEK")) != 0;
+    return v;
+}
+/// (RECRUN4, RX_VK_COLLECT_PEEK) true when no write mark is set in the ranges the collection reads (the same gaps as collect_by_gaps):
+/// read only, outside collect_mu. A collection that takes nothing is the same with or without its lock: it clears no mark, stamps no
+/// page and has none to mark again, so there is no window for a capture to fall into (collect_mu's comment); the marks it would
+/// have taken are set after this read and are the next collection's, as a write after a take always was. false: not told (take as before)
+bool collect_peek_clean() {
+    if (!collect_peek_on() || !host->collect_peek_in) return false;
+    uint64_t all_bytes = 0, gap_bytes = 0;
+    const std::vector<uint64_t>* gaps = collect_gaps_list(&all_bytes, &gap_bytes);
+    if (!gaps) return false;
+    const bool clean = host->collect_peek_in(reinterpret_cast<const uint64_t(*)[2]>(gaps->data()), (int)(gaps->size() / 2)) == 0;
+    static std::atomic<int64_t> st_calls{0}, st_clean{0};
+    st_clean.fetch_add(clean, std::memory_order_relaxed);
+    if (st_calls.fetch_add(1, std::memory_order_relaxed) % 6000 == 5999)
+        logf("vk: collection peek (RX_VK_COLLECT_PEEK): %lld of 6000 collections found no mark outside the captures' ranges and took no lock",
+             (long long)st_clean.exchange(0, std::memory_order_relaxed));
+    return clean;
+}
+bool collect_by_gaps(uint32_t** pages_out, int64_t* n_out) {
+    uint64_t all_bytes = 0, gap_bytes = 0;
+    const std::vector<uint64_t>* gaps = collect_gaps_list(&all_bytes, &gap_bytes);
+    if (!gaps) return false;
+    *n_out = host->collect_written_in(reinterpret_cast<const uint64_t(*)[2]>(gaps->data()), (int)(gaps->size() / 2), pages_out);
+    static std::atomic<int64_t> st_calls{0}, st_pages{0};
+    st_pages.fetch_add(*n_out > 0 ? *n_out : 0, std::memory_order_relaxed);
+    if (st_calls.fetch_add(1, std::memory_order_relaxed) % 6000 == 5999)
+        logf("vk: collection by gaps (RX_VK_COLLECT_GAPS): the marks read are of %llu MB in %zu ranges outside the captures' ranges, of %llu MB "
+             "the GPU can reach; %.1f pages a call over 6000 calls",
+             (unsigned long long)(gap_bytes >> 20), gaps->size() / 2, (unsigned long long)(all_bytes >> 20),
+             st_pages.exchange(0, std::memory_order_relaxed) / 6000.0);
+    return true;
 }
 void memory_collect_written() {
     // (DEGRADE4, RX_VK_MEM_DIAG=1: log only, the parts of this call timed and counted; about 8 clock reads a call, ~0.3 us)
@@ -1177,7 +1208,10 @@ void memory_collect_written() {
     if (dg) t1 = DgClock::now();
     uint32_t* pages = nullptr;
     int64_t n = 0;
-    {   // (from taking the marks to marking the captured pages again: no capture scans in between, collect_mu)
+    // (RECRUN4, RX_VK_COLLECT_PEEK) nothing marked outside the captures' ranges: nothing to take, so no window and no lock (collect_peek_clean)
+    const bool peeked_clean = collect_peek_clean();
+    if (peeked_clean && dg) t2 = DgClock::now();
+    if (!peeked_clean) {   // (from taking the marks to marking the captured pages again: no capture scans in between, collect_mu)
         std::lock_guard lk(collect_mu);
         // (REFONTE, 1 Dec 2026; RX_VK_COLLECT_GAPS=0: off) The host's collection reads the marks of every
         // range the GPU can reach, made one when less than 16 MB apart (4.8 GB of pools in the Market: 1.2 M mark bytes read at each
@@ -2515,9 +2549,18 @@ bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
     if (memory_late_fix_pending()) replay_sub_complete_if_pending();   // (stream SUB1: a late slot's wait below may be for a submission whose end is not sent yet: sent first, outside pools_mu)
     static std::atomic<int64_t> reads{0}, pages_from{0};
     int64_t from = 0;
+    // (RX_VK_LATE_WAIT_OUT, on by default (=0: as before): the wait for a late slot's value below ran under pools_mu, 0.1-0.6 s at a time
+    // in the zone tour, while every thread that needs pools_mu (and the ParLock each took before it) stood behind it: ParLock holds of
+    // 100-2000 ms at gpu_buffer_bind_main. Now the read is given up where it finds one pending: pools_mu released, the value waited for and its
+    // fixes applied (memory_late_fix_apply: late_fix_mu alone orders it), the guest bytes read again, and the read starts over under the
+    // lock, as many as three times; a fourth waits under the lock as before. The same checks run under the lock on the state after the wait)
+    static const bool late_out = [] { const char* e = getenv("RX_VK_LATE_WAIT_OUT"); return !e || atoi(e) != 0; }();
     {
-        std::lock_guard lk(pools_mu);
+        std::unique_lock<SrwMutex> lk(pools_mu);
         bool late_read = false;
+        bool out_wait = false;
+        uint64_t out_lv = 0;
+        int out_tries = 0;
         auto overlay = [&](const uint64_t guest, uint8_t* const dst, const uint64_t n) {   // (the capture's pages over [guest, guest + n) of guest memory, into dst)
         bool stale = false;
         for (uint64_t page = guest >> kPageShift; page < (guest + n + 4095) >> kPageShift; page++) {
@@ -2532,6 +2575,10 @@ bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
             // (TICK-060m), so this read and the GPU take the same bytes, the slot's, as with the take's wait. Only past the wait's
             // timeouts (the value not reached in 2 s) guest memory as it is, not kept for the next reads
             if (uint64_t lv = 0; late_fix_slot_pending(e.gen, e.slot, &lv)) {
+                if (late_out && out_tries < 3) {
+                    out_wait = true, out_lv = lv;
+                    return;
+                }
                 vk_timeline_wait_sent(lv);
                 memory_late_fix_apply(vk_timeline_completed());
                 st_late_reads.fetch_add(1, std::memory_order_relaxed);
@@ -2569,16 +2616,27 @@ bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
         // of the wrong one was laid over the live bytes the read had already made
         static const bool mapped_on = !getenv("RX_VK_READ_MAPPED") || atoi(getenv("RX_VK_READ_MAPPED")) != 0;
         const bool segmented = mapped_on && gpu >= (1ull << 40) && n > 4096 - (gpu & 4095);
-        if (segmented) {
-            const uint64_t limit = host->guest_size();
-            for (uint64_t at = 0; at < n;) {
-                const uint64_t bytes = std::min<uint64_t>(n - at, 4096 - ((gpu + at) & 4095));
-                const uint64_t physical = at ? host->gpu_guest(gpu + at) : guest;
-                if (physical && physical < limit && bytes <= limit - physical) overlay(physical, (uint8_t*)dst + at, bytes);
-                at += bytes;
+        for (;;) {
+            if (segmented) {
+                const uint64_t limit = host->guest_size();
+                for (uint64_t at = 0; at < n && !out_wait;) {
+                    const uint64_t bytes = std::min<uint64_t>(n - at, 4096 - ((gpu + at) & 4095));
+                    const uint64_t physical = at ? host->gpu_guest(gpu + at) : guest;
+                    if (physical && physical < limit && bytes <= limit - physical) overlay(physical, (uint8_t*)dst + at, bytes);
+                    at += bytes;
+                }
+            } else {
+                overlay(guest, (uint8_t*)dst, n);
             }
-        } else {
-            overlay(guest, (uint8_t*)dst, n);
+            if (!out_wait) break;
+            lk.unlock();   // (the wait outside pools_mu, then everything read again under it)
+            vk_timeline_wait_sent(out_lv);
+            memory_late_fix_apply(vk_timeline_completed());
+            st_late_reads.fetch_add(1, std::memory_order_relaxed);
+            host->gpu_read(gpu, dst, n);
+            lk.lock();
+            out_wait = false, late_read = false, from = 0;
+            out_tries++;
         }
         // (stream SUB1: not for a worker whose capture limit is behind the newest: its answer is for its submission's view only)
         const bool behind = tl_rec_set && tl_cap_limit && tl_cap_limit != cap_latest.load(std::memory_order_relaxed);
@@ -5291,7 +5349,7 @@ uint64_t mirror_budget() {
         const uint64_t vram = device_vram_bytes();
         // (cards of 6 GB or less only: on 8 GB ones, a 3070 or a 4060, the game's memory read over PCIe instead left the GPU at a few
         // percent and the frame stuttering)
-        if (vram && vram <= (4ull << 30) + (768ull << 20)) return 512ull << 20;
+        if (vram && vram <= (4ull << 30) + (768ull << 20)) return 640ull << 20;
         if (vram && vram <= (6ull << 30) + (512ull << 20)) return std::min<uint64_t>(vram / 5, 640ull << 20);
         return vram ? std::min<uint64_t>(vram / 4, 3072ull << 20) : (uint64_t)(3072ull << 20);
     }();
@@ -5773,6 +5831,10 @@ WbGuardPool* wbl_guard_pool(const Pool& p, bool make) {   // (pools_mu held)
 }
 /// (pools_mu held) the pages [first, last) of p, just put off: no access from now on
 void wbl_guard_arm(Pool& p, uint64_t first, uint64_t last) {
+    {   // (HOS_GUEST_LARGE: large pages cannot be reprotected by 4 KB; as a refused VirtualProtect below: the pages are not guarded)
+        static const auto overlap = (int (*)(uint64_t, uint64_t))(void*)GetProcAddress(GetModuleHandleA(nullptr), "hos_gl_overlap");
+        if (overlap && last > first && overlap(p.lo + (first << kPageShift), p.lo + (last << kPageShift))) return;
+    }
     WbGuardPool* gp = last > first ? wbl_guard_pool(p, true) : nullptr;
     if (!gp) return;
     std::atomic<uint64_t>* bits = gp->bits.load(std::memory_order_relaxed);
@@ -5999,6 +6061,22 @@ std::mutex cpu_words_mu;
 // once when it filled, ~4% of the replay thread in a Kokiri profile; one sorted vector with every write-back's new words
 // merged in moved the whole of it each time, ~2.4% on a 3900X there (11-08): report words come at new addresses all the time)
 std::vector<uint64_t> cpu_words, cpu_words_recent, cpu_words_new;
+// (RX_VK_WB_CPU_WORDS_FAST, Longshot 54877b1a4's idea: the words as a page-keyed bitset, wb_cpu_words_set.h. 0: the sorted vectors above; 1: the
+// bitset; check or 2: both, the sorted answer used, every cut compared. The bitset keeps the forgetting rule of the vectors: merged_n is the
+// words there were at the last merge (a cut, or a full set), pending_n the words noted since, duplicates counted, as cpu_words_new does)
+constexpr int kCpuwFastDefault = 1;
+int cpuw_fast_mode() {
+    static const int m = [] {
+        const char* v = getenv("RX_VK_WB_CPU_WORDS_FAST");
+        if (!v) return kCpuwFastDefault;
+        if (!strcmp(v, "check") || !strcmp(v, "2")) return 2;
+        return (!strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "false") || !strcmp(v, "no")) ? 0 : 1;
+    }();
+    return m;
+}
+mkwvk::CpuWordsSet cpu_set;
+size_t cpuw_merged_n = 0, cpuw_pending_n = 0;
+std::atomic<int64_t> cpuw_checks{0}, cpuw_bad{0};
 void sorted_merge(std::vector<uint64_t>& into, const uint64_t* b, const uint64_t* e) {
     const size_t mid = into.size();
     into.insert(into.end(), b, e);
@@ -6255,15 +6333,56 @@ void memory_cpu_reads(uint64_t guest, uint64_t size) {
     std::lock_guard lk(nvn_pools_mu);
     nvn_pools_eager(guest, guest + size, false);
 }
+// (RX_VK_CPUW_STATS=1, Longshot 54877b1a4's question: what the sorted cpu_words cost here. Time, calls and words of memory_cpu_owned and of
+// cut_cpu_words, logged every 2000 frames' worth of calls)
+struct CpuwStats {
+    std::atomic<int64_t> own_ns{0}, own_n{0}, own_words{0}, cut_ns{0}, cut_n{0}, cut_runs{0}, merge_ns{0}, merge_n{0}, merge_words{0};
+};
+CpuwStats cpuw_st;
+bool cpuw_stats_on() {
+    static const bool on = getenv("RX_VK_CPUW_STATS") != nullptr;
+    return on;
+}
+void cpuw_stats_log() {
+    static std::atomic<int64_t> last{0};
+    const int64_t n = cpuw_st.own_n.load(std::memory_order_relaxed);
+    if (n - last.load(std::memory_order_relaxed) < 100000) return;
+    last.store(n, std::memory_order_relaxed);
+    logf("vk: cpu words: memory_cpu_owned %lld calls %.1f ms (%lld words); cut_cpu_words %lld calls %.1f ms (%lld runs); merges %lld %.1f ms (%lld words) (frame %llu)",
+         (long long)n, cpuw_st.own_ns.load() / 1e6, (long long)cpuw_st.own_words.load(), (long long)cpuw_st.cut_n.load(), cpuw_st.cut_ns.load() / 1e6,
+         (long long)cpuw_st.cut_runs.load(), (long long)cpuw_st.merge_n.load(), cpuw_st.merge_ns.load() / 1e6, (long long)cpuw_st.merge_words.load(),
+         (unsigned long long)texture_frame_no());
+}
 void memory_cpu_owned(uint64_t guest, uint64_t size) {
     static const bool off = getenv("RX_VK_WB_REPORTS") != nullptr;
     if (off || !guest) return;
+    struct Timed {
+        std::chrono::steady_clock::time_point t0;
+        uint64_t size;
+        bool on = cpuw_stats_on();
+        Timed(uint64_t sz) : size(sz) { if (on) t0 = std::chrono::steady_clock::now(); }
+        ~Timed() {
+            if (!on) return;
+            cpuw_st.own_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
+            cpuw_st.own_words.fetch_add((int64_t)((size + 7) / 8), std::memory_order_relaxed);
+            cpuw_st.own_n.fetch_add(1, std::memory_order_relaxed);
+            cpuw_stats_log();
+        }
+    } timed(size);
     std::lock_guard lk(cpu_words_mu);
-    if (cpu_words.size() + cpu_words_recent.size() + cpu_words_new.size() > 65536) {   // (as before: forgotten when it gets this big)
+    const int fast = cpuw_fast_mode();
+    if (fast != 1 && cpu_words.size() + cpu_words_recent.size() + cpu_words_new.size() > 65536) {   // (as before: forgotten when it gets this big)
         cpu_words_merge();   // (which leaves cpu_words_new empty)
         if (cpu_words.size() + cpu_words_recent.size() > 65536) cpu_words.clear(), cpu_words_recent.clear();
     }
-    for (uint64_t a = guest & ~7ull; a < guest + size; a += 8) cpu_words_new.push_back(a);
+    if (fast && cpuw_merged_n + cpuw_pending_n > 65536) {   // (the same rule on the bitset)
+        cpuw_merged_n = cpu_set.size(), cpuw_pending_n = 0;
+        if (cpu_set.size() > 65536) cpu_set.clear(), cpuw_merged_n = 0;
+    }
+    for (uint64_t a = guest & ~7ull; a < guest + size; a += 8) {
+        if (fast != 1) cpu_words_new.push_back(a);
+        if (fast) cpu_set.insert(a), cpuw_pending_n++;
+    }
     // (written on the CPU: their pages unknown to the write-back diff's shadows)
     for (uint64_t pg = guest >> kPageShift; pg <= (guest + std::max<uint64_t>(size, 1) - 1) >> kPageShift; pg++) {
         const uint32_t page = (uint32_t)pg;
@@ -6272,11 +6391,49 @@ void memory_cpu_owned(uint64_t guest, uint64_t size) {
 }
 namespace {
 // (a write-back's runs with the replay's own words cut out of them: runs of p, offsets in the pool)
+void cut_cpu_words_set(const Pool& p, const std::vector<VkBufferCopy>& runs, std::vector<VkBufferCopy>& out) {   // (cpu_words_mu held)
+    for (const VkBufferCopy& r : runs) {
+        uint64_t at = r.srcOffset;
+        const uint64_t end = r.srcOffset + r.size;
+        cpu_set.for_each((p.lo + at) & ~7ull, p.lo + end, [&](uint64_t wa) {
+            const uint64_t w = wa - p.lo;
+            if (w > at) out.push_back({at, at, w - at});
+            at = std::max(at, w + 8);
+        });
+        if (end > at) out.push_back({at, at, end - at});
+    }
+}
 void cut_cpu_words(const Pool& p, std::vector<VkBufferCopy>& runs) {
+    const bool stats = cpuw_stats_on();
+    const auto t0 = stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    struct End {
+        bool on; std::chrono::steady_clock::time_point t0; size_t n;
+        ~End() { if (on) cpuw_st.cut_ns.fetch_add((int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed), cpuw_st.cut_n.fetch_add(1, std::memory_order_relaxed), cpuw_st.cut_runs.fetch_add((int64_t)n, std::memory_order_relaxed); }
+    } end_{stats, t0, runs.size()};
     std::lock_guard lk(cpu_words_mu);
+    const int fast = cpuw_fast_mode();
+    std::vector<VkBufferCopy> mine;
+    if (fast) {
+        cpuw_merged_n = cpu_set.size(), cpuw_pending_n = 0;
+        if (fast == 1) {
+            if (cpu_set.empty()) return;
+            cut_cpu_words_set(p, runs, mine);
+            runs.swap(mine);
+            return;
+        }
+        cut_cpu_words_set(p, runs, mine);   // (check: compared with the vectors' answer below, which is the one used)
+    }
     cpu_words_merge();
-    if (cpu_words.empty() && cpu_words_recent.empty()) return;
     std::vector<VkBufferCopy> out;
+    if (cpu_words.empty() && cpu_words_recent.empty()) {
+        if (fast == 2) {
+            const bool same = mine.size() == runs.size() && (mine.empty() || !memcmp(mine.data(), runs.data(), mine.size() * sizeof(VkBufferCopy)));
+            const int64_t n = cpuw_checks.fetch_add(1) + 1;
+            if (!same || !cpu_set.empty()) cpuw_bad.fetch_add(1);
+            if (!(n & 0x3FFF)) logf("vk: cpu words check: %lld cuts compared, %lld differing", (long long)n, (long long)cpuw_bad.load());
+        }
+        return;
+    }
     for (const VkBufferCopy& r : runs) {
         uint64_t at = r.srcOffset;
         const uint64_t end = r.srcOffset + r.size;
@@ -6292,6 +6449,12 @@ void cut_cpu_words(const Pool& p, std::vector<VkBufferCopy>& runs) {
             at = std::max(at, w + 8);
         }
         if (end > at) out.push_back({at, at, end - at});
+    }
+    if (fast == 2) {
+        const bool same = mine.size() == out.size() && (mine.empty() || !memcmp(mine.data(), out.data(), mine.size() * sizeof(VkBufferCopy)));
+        const int64_t n = cpuw_checks.fetch_add(1) + 1;
+        if (!same) cpuw_bad.fetch_add(1);
+        if (!(n & 0x3FFF)) logf("vk: cpu words check: %lld cuts compared, %lld differing", (long long)n, (long long)cpuw_bad.load());
     }
     runs.swap(out);
 }

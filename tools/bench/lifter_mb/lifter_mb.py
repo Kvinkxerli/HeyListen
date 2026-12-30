@@ -9,6 +9,16 @@ and once with them on, compiled with the hot pieces' flags against the build's g
 (TICK-063) Kernels written as assembly (KER_ASM) are assembled by llvm-mingw's clang for aarch64 (no game code: the NavMesh-style
 and vec3 kernels are the lifter test's synthetic sequences). `--switches A64_FPX_BLOCK` measures the speculative FP blocks.
 
+(JOBS8) `--locals` compares instead the hot text as it is (registers in the context) with the same text of a function whose
+general registers are C locals (A64_HOT_LOCALS: the hot passes first, then nx2/nativefp.py's localize_regs with the vector registers
+and the flags left in the context), written back at the end of the function; the whole Ctx and the guest memory must come out equal.
+
+(LIFT1) `--vlocals` compares the hot text with its vector registers in the context against the same text with every vector register
+it names held as one 128-bit local (`__m128i vN_`, TotK's vlocals.py idea: loaded at entry, read whole by the FP blocks, written back
+at the end), the general registers staying in the context in both; `--vcalls` puts a call of an external function (and, for the
+locals, the store of the vector registers v0-v15 before it and their reload after, as the lifter's marks do) between the 8 repeats,
+in both variants.
+
 Writes <out>/lifter_mb.exe (run it there or copy it to another PC: `lifter_mb.exe [calls]`). Each kernel repeats its words
 8 times in one function; the driver checks that both lowerings leave the same Ctx and guest memory, then times them
 interleaved (best of 41 runs of <calls> calls) and prints ns per guest instruction. The FPX gate is marked likely in
@@ -17,6 +27,7 @@ HOOKSHOT_MINGW (llvm-mingw).
 """
 import argparse
 import os
+import re
 import subprocess
 import sys
 
@@ -118,6 +129,9 @@ DRIVER = r"""
 #include "a64.h"
 uint8_t a64_dirty[A64_DIRTY_PAGES];
 void a64_poll(Ctx *c) { c->poll = 0; }
+void hos_fpcr_follow(void) {}
+void hos_fpcr_sync(Ctx *c) { (void)c; }
+__attribute__((noinline)) void a64_mb_call(Ctx *c) { c->x[9] += 1; }
 #define KER(n, k) void K_##n##_base(Ctx *); void K_##n##_new(Ctx *);
 #include "kernels.h"
 #undef KER
@@ -155,11 +169,42 @@ int main(int argc, char **argv) {
 """
 
 
+CALL = "a64_mb_call(c);"
+VL_LD = re.compile(r"a64_bk_ld\(c->vreg\[(\d+)\]\)")
+VL_ST = re.compile(r"a64_bk_st\(c->vreg\[(\d+)\],")
+VL_ANY = re.compile(r"c->vreg\[(\d+)\]")
+
+
+def vlocal_text(parts, call):
+    """(LIFT1) the repeats' texts (the hot text of one kernel pass each) joined, with the vector registers they name as 128-bit
+    locals: a block's load of c->vreg[N] is the local, its commit assigns it (kept whole by A64_OPAQUE as a64_bk_st does), any other
+    use (a helper's pointer, a word) goes through the local's address. With `call`, between two repeats the registers v0-v15 are
+    stored, an external function called and the registers read again."""
+    body = []
+    for i, t in enumerate(parts):
+        t = VL_LD.sub(lambda m: "v%s_" % m.group(1), t)
+        t = VL_ST.sub(lambda m: "a64_mb_stl(&v%s_," % m.group(1), t)
+        t = VL_ANY.sub(lambda m: "((uint64_t *)&v%s_)" % m.group(1), t)
+        body.append(t)
+    regs = sorted({int(n) for n in re.findall(r"\bv(\d+)_\b", "\n".join(body))})
+    sync = ""
+    if call:
+        sync = ("\n" + " ".join("_mm_storeu_si128((__m128i *)c->vreg[%d], v%d_);" % (n, n) for n in regs if n < 16) +
+                " a64_mb_call(c); " + " ".join("v%d_ = _mm_loadu_si128((const __m128i *)c->vreg[%d]);" % (n, n) for n in regs if n < 16) + "\n")
+    decl = " ".join("__m128i v%d_ = _mm_loadu_si128((const __m128i *)c->vreg[%d]);" % (n, n) for n in regs)
+    tail = " ".join("_mm_storeu_si128((__m128i *)c->vreg[%d], v%d_);" % (n, n) for n in regs)
+    return decl + "\n" + (sync or "\n").join(body) + "\n" + tail
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("out")
     p.add_argument("--switches", default="A64_FPX_XMM,A64_LR_SCALAR")
     p.add_argument("--build-only", action="store_true")
+    p.add_argument("--locals", action="store_true", help="the new variant is the hot text with general registers as locals (A64_HOT_LOCALS)")
+    p.add_argument("--vlocals", action="store_true", help="(LIFT1) the new variant keeps the vector registers as 128-bit locals")
+    p.add_argument("--vcalls", action="store_true", help="(LIFT1) with --vlocals: a call between the repeats, in both variants")
+    p.add_argument("--native", action="store_true", help="(LIFT1) install nx2/nativefp.py's A64_NATIVE_FP text and helpers, as the game's lift has them")
     a = p.parse_args()
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
@@ -172,6 +217,10 @@ def main():
     build_emit.build = lambda force=False: dll
     import a64emit
     import a64_lift
+    if a.native:   # (LIFT1) the game's hot text: A64_NATIVE_FP's helpers (nx2/nativefp.py), as the lift installs them
+        import fastvec
+        import nativefp
+        nativefp.install()
     import a64_rtgen
     import rtgen
     rtgen.write(out)
@@ -202,7 +251,32 @@ def main():
         for k, words in kernels.items():
             t, fl = a64emit.translate([(0x1000 + 4 * i, w) for i, w in enumerate(words)])
             assert not any(fl), (k, fl)
-            tx[k] = a64_lift.hot_text("\n".join(a64_lift.op_text(x, used) for x in t))   # (the whole kernel: the block pass joins statements)
+            raw = "\n".join(a64_lift.op_text(x, used) for x in t)
+            if a.locals and var == "new":   # (JOBS8) the hot passes, then the general registers as locals, all written back at the end
+                import nativefp
+                full = "void K_%s_new(Ctx *__restrict A64_NOESC c) {\n%s\n\x01A0\x01\n}\n" % (k, "\n".join([raw] * R))
+                full = a64_lift.hot_text(full)
+                saved = {n: os.environ.get(n) for n in ("A64_LOCAL_REGS", "A64_VBYTES", "A64_VMOVES")}
+                os.environ["A64_LOCAL_REGS"] = "6"
+                os.environ["A64_VBYTES"] = os.environ["A64_VMOVES"] = "0"
+                vref, nativefp.VREG_REF = nativefp.VREG_REF, re.compile(r"(?!)")
+                try:
+                    tx[k] = nativefp.localize_regs(full, True, ([0xFFFFFFFF | (0xFFFFFFFF << 32)], [0xFFFFFFFF | (0xFFFFFFFF << 32)]))
+                finally:
+                    nativefp.VREG_REF = vref
+                    for n, v in saved.items():
+                        if v is None:
+                            os.environ.pop(n, None)
+                        else:
+                            os.environ[n] = v
+            elif a.vlocals:   # (LIFT1) one hot text a repeat; the new variant holds the vector registers in 128-bit locals
+                part = a64_lift.hot_text(raw)
+                if var == "base":
+                    tx[k] = (("\n" + CALL + "\n") if a.vcalls else "\n").join([part] * R)
+                else:
+                    tx[k] = vlocal_text([part] * R, a.vcalls)
+            else:
+                tx[k] = a64_lift.hot_text(raw)   # (the whole kernel: the block pass joins statements)
         texts[var] = tx
     header = a64_lift.fpx_header(used)   # (the switches still on: the header with every helper)
     for s in switches:
@@ -210,9 +284,15 @@ def main():
     with open(os.path.join(out, "a64_fpx.h"), "w", newline="\n") as f:
         f.write(header)
     for var, tx in texts.items():
-        src = ["#include <math.h>", '#include "a64.h"']
+        src = ["#include <math.h>", '#include "a64.h"', "void a64_mb_call(Ctx *A64_NOESC c);",
+               "static inline __attribute__((always_inline)) void a64_mb_stl(__m128i *d, __m128i x) { A64_OPAQUE(x); *d = x; }"]
         for k, t in tx.items():
-            src.append("__attribute__((noinline)) void K_%s_%s(Ctx *__restrict A64_NOESC c) {\n%s\n}" % (k, var, "\n".join([t] * R)))
+            if a.locals and var == "new":
+                src.append("__attribute__((noinline)) " + t)
+            elif a.vlocals:
+                src.append("__attribute__((noinline)) void K_%s_%s(Ctx *__restrict A64_NOESC c) {\n%s\n}" % (k, var, t))
+            else:
+                src.append("__attribute__((noinline)) void K_%s_%s(Ctx *__restrict A64_NOESC c) {\n%s\n}" % (k, var, "\n".join([t] * R)))
         with open(os.path.join(out, "cases_%s.c" % var), "w", newline="\n") as f:
             f.write("\n".join(src) + "\n")
     with open(os.path.join(out, "kernels.h"), "w") as f:

@@ -22,7 +22,7 @@ layout(push_constant) uniform PushConstants {
     uint blocks_y;
     uint width;
     uint height;
-    uint mode;        // 1: BC1, 7: BC7
+    uint mode;        // 1: BC1, 2: BC5 (Longshot de091ae29 port), 7: BC7
     uint out_offset;  // (in blocks)
 } pc;
 
@@ -348,6 +348,65 @@ uvec4 bc7(float alo, float ahi) {
     return b6;
 }
 
+// ---- BC5 (Longshot de091ae29 port, mode 2, RX_VK_ASTC_BC5): one channel as a BC4 block: two 8-bit endpoints, then
+// sixteen 3-bit codes (LSB first, texel 0 in the lowest bits): the eight-value ramp between the endpoints, or, where the
+// channel holds 0 or 255, the six-value one between its other values (0 and 255 exact, codes 6 and 7) where that errs less ----
+uvec2 fit_channel(const uint v[16], uint a0, uint a1, out float err) {
+    const bool eight = a0 > a1;
+    const float f0 = float(a0), f1 = float(a1), steps = eight ? 7.0 : 5.0, span = f1 - f0;
+    uvec2 bits = uvec2(a0 | a1 << 8u, 0u);
+    err = 0.0;
+    for (uint i = 0u; i < 16u; i++) {
+        const float a = float(v[i]);
+        const float s = span == 0.0 ? 0.0 : clamp(round((a - f0) / span * steps), 0.0, steps);
+        uint code = s == 0.0 ? 0u : s == steps ? 1u : uint(s) + 1u;
+        float d = abs(a - (f0 + (f1 - f0) * (s / steps)));
+        if (!eight) {
+            if (a < d) d = a, code = 6u;
+            if (255.0 - a < d) d = 255.0 - a, code = 7u;
+        }
+        err += d * d;
+        const uint at = 16u + 3u * i;   // (texel i's three bits, from bit 16 of the 64-bit block)
+        if (at < 32u) {
+            bits.x |= code << at;
+            if (at > 29u) bits.y |= code >> (32u - at);
+        } else {
+            bits.y |= code << (at - 32u);
+        }
+    }
+    return bits;
+}
+/// `which`: 0 the red (the gray), 1 the alpha
+uvec2 bc5_channel(int which) {
+    uint v[16];
+    float lo = 255.0, hi = 0.0, lo_mid = 255.0, hi_mid = 0.0;
+    bool ends = false;
+    for (uint i = 0u; i < 16u; i++) {
+        const float a = which != 0 ? px[i].a : px[i].r;
+        v[i] = uint(round(a));
+        lo = min(lo, a), hi = max(hi, a);
+        if (a == 0.0 || a == 255.0) ends = true;
+        else lo_mid = min(lo_mid, a), hi_mid = max(hi_mid, a);
+    }
+    if (lo == hi) return uvec2(uint(lo) | uint(lo) << 8u, 0u);   // (one value: both endpoints it)
+    float err8;
+    uvec2 best = fit_channel(v, uint(hi), uint(lo), err8);
+    if (ends && err8 > 0.0) {
+        const bool mids = lo_mid <= hi_mid;
+        float err6;
+        const uvec2 six = fit_channel(v, mids ? uint(lo_mid) : 0u, mids ? uint(hi_mid) : 0u, err6);
+        if (err6 < err8) best = six;
+    }
+    return best;
+}
+/// The BC5 block: the gray's (red's) BC4 block, then the alpha's (its green channel's)
+uvec4 bc5() {
+    const uvec2 red = bc5_channel(0), alpha = bc5_channel(1);
+    uvec4 b;
+    b.x = red.x, b.y = red.y, b.z = alpha.x, b.w = alpha.y;
+    return b;
+}
+
 void main() {
     const uvec3 id = gl_GlobalInvocationID;
     if (id.x >= pc.blocks_x || id.y >= pc.blocks_y) return;
@@ -365,6 +424,14 @@ void main() {
         const uvec2 b = bc1();
         dst.words[block * 2u] = b.x;
         dst.words[block * 2u + 1u] = b.y;
+        return;
+    }
+    if (pc.mode == 2u) {   // (Longshot de091ae29 port, RX_VK_ASTC_BC5: the gray's block, then the alpha's)
+        const uvec4 b = bc5();
+        dst.words[block * 4u] = b.x;
+        dst.words[block * 4u + 1u] = b.y;
+        dst.words[block * 4u + 2u] = b.z;
+        dst.words[block * 4u + 3u] = b.w;
         return;
     }
     const uvec4 b = bc7(alo, ahi);

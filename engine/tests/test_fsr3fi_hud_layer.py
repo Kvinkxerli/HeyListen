@@ -17,12 +17,15 @@ Fixtures, each compiling the real code cut out of the sources, no GPU and no gam
     pictures (this frame's bound in its place when there is none), the frame before dropped by a present without the picture or
     a change of size, the fit's images made once, the pipelines failing leaving the HUD laid as presented, the switch off doing
     none of it;
-  - the headers are glslang's output for the shaders (--write makes them).
+  - the headers are glslang's output for the shaders (--write makes them). A header records the glslang
+    version that made it; a different glslang version (WSL and other machines) checks the shader's
+    sha256 and skips the byte comparison.
 
     python -I -B tests/test_fsr3fi_hud_layer.py --cxx g++ --headers <Vulkan-Headers/include> [--glslang glslangValidator] [--write]
 """
 import argparse
 import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -255,8 +258,28 @@ int main(int argc, char** argv) {
 '''
 
 
-def source_line(comp, var):
+def glslang_version(glslang):
+    """(the version a header is compared against) The version string glslangValidator reports, or None."""
+    try:
+        r = subprocess.run([glslang, "--version"], capture_output=True, text=True, timeout=60)
+        m = re.search(r"Glslang Version:\s*(\S+)", r.stdout)
+        return m.group(1) if m else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def recorded_version(line):
+    """(the version a header says made it) The glslang version in a header's first line, or None for a
+    header made before the version was recorded."""
+    m = re.search(rb"glslangValidator (\S+) -V", line)
+    return m.group(1).decode() if m else None
+
+
+def source_line(comp, var, version):
     digest = hashlib.sha256(comp.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    if version:
+        return ("// %s sha256 %s (tests/test_fsr3fi_hud_layer.py --write: glslangValidator %s -V --target-env %s --vn %s)\n"
+                % (comp.name, digest, version, ENV, var)).encode()
     return ("// %s sha256 %s (tests/test_fsr3fi_hud_layer.py --write: glslangValidator -V --target-env %s --vn %s)\n"
             % (comp.name, digest, ENV, var)).encode()
 
@@ -336,12 +359,21 @@ def main():
             if a.write:
                 if not a.glslang:
                     raise SystemExit("--write needs glslangValidator")
-                header.write_bytes(source_line(comp, var) + compile_header(a.glslang, comp, tmp / header_name, var))
+                header.write_bytes(source_line(comp, var, glslang_version(a.glslang)) + compile_header(a.glslang, comp, tmp / header_name, var))
             first, _, rest = header.read_bytes().partition(b"\n")
-            assert first + b"\n" == source_line(comp, var), "%s was not made from %s as it is (--write)" % (header_name, comp_name)
+            recorded = recorded_version(first)
+            assert first + b"\n" == source_line(comp, var, recorded), "%s was not made from %s as it is (--write)" % (header_name, comp_name)
             if a.glslang:
-                assert compile_header(a.glslang, comp, tmp / header_name, var) == rest, \
-                    "%s is not glslang's output for %s" % (header_name, comp_name)
+                mine = glslang_version(a.glslang)
+                if recorded and mine and mine != recorded:
+                    # (WSL and any machine with another glslang: the header records the version that made it, and
+                    # another version's bytes differ for the same shader. The shader's sha256 is still checked
+                    # above, so only the byte comparison is skipped.)
+                    print("%s was made with glslang %s; this one is %s - the shader's sha256 is checked, the bytes are not compared"
+                          % (header_name, recorded, mine))
+                else:
+                    assert compile_header(a.glslang, comp, tmp / header_name, var) == rest, \
+                        "%s is not glslang's output for %s" % (header_name, comp_name)
     print("fsr3fi hud layer: ok, headers %s" % ("compiled and compared" if a.glslang else "hashed (no glslang)"))
 
 

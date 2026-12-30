@@ -1,4 +1,4 @@
-// fg_hud_composite.comp sha256 a1fa86f3b10029030d92befca2a201cc6b3ee048f6d7b576222cc18f67c6b1d3 (tests/test_fsr3fi_hud_layer.py --write: glslangValidator -V --target-env vulkan1.3 --vn FG_HUD_COMPOSITE_COMP_SPV)
+// fg_hud_composite.comp sha256 a1fa86f3b10029030d92befca2a201cc6b3ee048f6d7b576222cc18f67c6b1d3 (tests/test_fsr3fi_hud_layer.py --write: glslangValidator 11:16.6.0 -V --target-env vulkan1.3 --vn FG_HUD_COMPOSITE_COMP_SPV)
 	// 1116.6.0
 	 #pragma once
 const uint32_t FG_HUD_COMPOSITE_COMP_SPV[] = {

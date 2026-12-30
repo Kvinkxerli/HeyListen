@@ -160,6 +160,7 @@ enum {
     NOP_CLEAR_BUF,                              /* (hookshot: nvnCommandBufferClearBuffer) */
     NOP_UBO_CHECK,                              /* (HeyListen, HL_UBO_CHECK: a uniform block's bytes at its bind, beside the bind) */
     NOP_UBO_INLINE,                             /* (HeyListen, HL_UBO_INLINE: a uniform bind with its block's bytes) */
+    NOP_CALL_REF,                               /* (HeyListen, HOS_NVN_CALL_REF: a called recording by reference; host/nvn_native.c expands it at the submit, the replay never sees one) */
     NOP_COUNT_
 };
 typedef struct { int32_t n; const nvn_tex *color[8]; nvn_view cview[8]; uint8_t has_cview[8]; const nvn_tex *depth; nvn_view dview; uint8_t has_dview; } nvn_p_set_rt;
@@ -210,6 +211,10 @@ typedef struct { int32_t stage, index; uint64_t addr, size; uint32_t flags, pad;
 /* (HeyListen, RX_VK_DRAW_CAPTURE_LISTS=1, refactor WP3 step 4) NOP_CALL: before the records of a called recording copied into the caller, uncounted:
    the recording's handle and the bytes of records that follow. The replay ignores it; the draw capture reads where a list begins and ends */
 typedef struct { uint64_t handle, bytes; } nvn_p_call_mark;
+/* (HeyListen, HOS_NVN_CALL_REF) NOP_CALL_REF: a called recording kept by reference in the caller. handle: the callee's copy; bytes: what an
+   inline copy of it would add (its records between BEGIN and END, the callee's own calls expanded); blob: 1 when those bytes follow this
+   record in the stream (HOS_NVN_CALL_REF=2, the check: the expansion at the submit must equal them), else 0 */
+typedef struct { uint64_t handle, bytes, blob; } nvn_p_call_ref;
 #define NVN_UBO_CHECK_END 1u
 #define NVN_UBO_CHECK_SUB 2u
 #define NVN_UBO_CHECK_UNREAD 4u

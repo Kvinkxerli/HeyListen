@@ -87,6 +87,40 @@ void hos_jt_rec(int type, uint64_t a, uint64_t b) {
     r->a = a;
     r->b = b;
 }
+/* (JOBS7) HOS_SAMPLE_ALL with HOS_SAMPLE_JOBS=1: the job each thread is running (function and object, the dispatcher's marks), kept for
+   the all-thread sampler, which appends it to a thread's line: the samples inside one job without a trace window (which holds
+   3 s at most). Only maintained while hos_sample_jobs is set */
+volatile int hos_sample_jobs;
+static struct { volatile DWORD tid; volatile int sp; volatile uint64_t obj[8], fn[8]; } jcur[128];
+static volatile LONG njcur;
+static _Thread_local int my_jc = -1;
+void hos_sample_job_mark(uint64_t obj, uint64_t fn, int begin) {
+    if (my_jc == -1) {
+        const LONG i = InterlockedIncrement(&njcur) - 1;
+        if (i >= 128) { my_jc = -2; return; }
+        jcur[i].tid = GetCurrentThreadId();
+        my_jc = (int)i;
+    }
+    if (my_jc < 0) return;
+    int sp = jcur[my_jc].sp;
+    if (begin) {
+        if (sp < 8) { jcur[my_jc].obj[sp] = obj; jcur[my_jc].fn[sp] = fn & 0xffffffffu; }
+        jcur[my_jc].sp = sp + 1;
+    } else if (sp > 0) jcur[my_jc].sp = sp - 1;
+}
+int hos_sample_job_of(unsigned long tid, uint64_t *fn, uint64_t *obj) {
+    const LONG m = njcur < 128 ? njcur : 128;
+    for (LONG i = 0; i < m; i++)
+        if (jcur[i].tid == tid) {
+            int sp = jcur[i].sp;
+            if (sp <= 0) return 0;
+            if (sp > 8) sp = 8;
+            *fn = jcur[i].fn[sp - 1];
+            *obj = jcur[i].obj[sp - 1];
+            return 1;
+        }
+    return 0;
+}
 void hos_jt_job(uint64_t obj, uint64_t target, uint64_t site, int begin) {
     HOS_JT(begin ? JT_JOB_B : JT_JOB_E, obj, (target & 0xffffffffu) | site << 32);
 }

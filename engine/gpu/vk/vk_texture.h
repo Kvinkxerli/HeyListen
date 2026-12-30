@@ -54,6 +54,8 @@ struct Texture {
     bool no_attach = false;   // (QUICK1, RX_VK_COMPUTE_ONLY_IMAGES: made without COLOR_ATTACHMENT usage; texture_get's need_attach makes it again)
     bool remake = false;      // (TICK-031: kept as BC1, and an upload brought alpha: made again as BC7 by texture_frame)
     bool bc_resized = false;  // (hookshot-amd: its BC3 image is a resized copy, uneven block levels on AMD; vk_texture.cpp)
+    bool image_empty = false;   // (Longshot de091ae29 port, RX_VK_ASTC_BC1/BC5: its image was made again and holds nothing: the next upload is whole)
+    VkImageCreateInfo ci{};       // (its image's create info as it was made: bc_remake makes it again of another BC format)
     int block_w = 1, block_h = 1, bpb = 0;   // the storage's blocks
     // the game's texture
     uint64_t gpu = 0, guest = 0, guest_size = 0;   // storage (GPU address, guest address, bytes)
@@ -137,6 +139,10 @@ void texture_upload_watch(std::atomic<bool>* flag);
 bool texture_copy_into_bc(VkCommandBuffer cmd, Texture* src, uint32_t src_level, uint32_t src_layer, int sx, int sy,
                           Texture* dst, uint32_t dst_level, uint32_t dst_layer, int dx, int dy, uint32_t w, uint32_t h,
                           uint32_t layers);
+/// (Longshot de091ae29 port, RX_VK_ASTC_BC1/BC5) a texture a copy writes, or reads into another BC image: one kept as BC1 or
+/// BC5 made BC7 first (its blocks are not BC's, or BC5's raw blit gives red and green, not its sampled views' gray), and
+/// uploaded whole; true when its image holds its storage's content now
+bool texture_for_copy(Texture* tex);
 /// A texture already found used again (its age, and its contents from guest memory when written since: texture_get's
 /// second half)
 Texture* texture_touch(Texture* tex, bool for_sampling);

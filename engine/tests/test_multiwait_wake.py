@@ -42,6 +42,8 @@ static void *test_realloc(void *p, size_t n) {
     return realloc(p, n);
 }
 #define realloc test_realloc
+#define hos_xrealloc(p, n, what) realloc(p, n)   /* (CRASH0412: the cut code allocates through the host helpers) */
+#define hos_xcalloc(c, n, what) calloc(c, n)
 static LONG InterlockedCompareExchange(volatile LONG *p, LONG x, LONG c) { LONG v = *p; if (v == c) *p = x; return v; }
 static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; lock_depth++; }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; lock_depth--; }

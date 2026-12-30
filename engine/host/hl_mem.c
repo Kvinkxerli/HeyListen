@@ -105,6 +105,7 @@ static ColdQueryFn cold_query;
 static void cold_slice(int kind, uint64_t a, uint64_t b) {
     enum { MAXP = 256 };
     ColdWs info[MAXP], again[MAXP];
+    if (hos_gl_n && hos_gl_overlap(a, b)) return;   /* (HOS_GUEST_LARGE: large pages are locked, never taken out of the working set) */
     const int m = (int)((b - a) >> 12);
     for (int k = 0; k < m; k++) info[k].va = GP(a + ((uint64_t)k << 12)), info[k].attr = 0;
     const int64_t q0 = hos_now_ns();

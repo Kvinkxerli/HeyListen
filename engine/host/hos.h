@@ -68,6 +68,22 @@ void hos_out_of_memory(int wait);
    first touched (mkw_glue.c commit_on_touch), instead of whole. A system call given a guest buffer needs hos_commit on
    it first: the kernel does not come through the handler. HOS_LAZY_COMMIT=0: committed whole, as before */
 int hos_lazy_commit(void);
+/* (HeyListen, GAMECPU3, hos_guestlarge.c) HOS_GUEST_LARGE=1 (off by default): parts of the window in Windows large pages when the
+   account holds "Lock pages in memory". hos_gl_reserve reserves the whole window [0, space) in pieces around them (1) or does
+   nothing (0: the caller reserves it as before); hos_gl_overlap(lo, hi) is 1 when a guest range takes in a page of a large part
+   (what reprotects, decommits or discards guest pages leaves such a range alone); hos_gl_commit commits [p, p + n) around them */
+extern int hos_gl_n;
+/* (GAMECPU3) the spin of a wait before it blocks (nn_os_sync.c spin_until_set / spin_until_free, hos_svc.c spin_for_release), in us when
+   HOS_SPIN_US is not set: 20, or with HOS_SPIN_AUTO=<n> (1 means 8; off by default) 0 on a PC whose physical cores, less the one kept
+   for the replay, are fewer than n: the spinners then share a core with a thread that works (hos_thread.c) */
+int64_t hos_spin_default_us(void);
+int hos_gl_wanted(void);
+int hos_gl_reserve(uint64_t space);
+#ifdef _WIN32
+__declspec(dllexport)   /* (the Vulkan back end finds it by name: vk_memory.cpp wbl_guard_arm) */
+#endif
+int hos_gl_overlap(uint64_t lo, uint64_t hi);
+int hos_gl_commit(void *p, size_t n);
 /* (HeyListen) hos_memsplit.c keeps the list of NVN memory pools with storage in guest memory: the ranges [lo, hi) of
    those with one of the flags given (flags NULL: every pool) that were made before `made_before_ns` (hos_now_ns), sorted,
    those that touch merged; 1 while HOS_POOL_TRAP has pages NOACCESS. hl_mem.c (HL_MEM_COLD) is told of pools made and of
@@ -230,11 +246,21 @@ enum {
     JT_Q_WAIT_B, JT_Q_WAIT_E, JT_Q_SIGNAL,                     /* message queue / semaphore (a object) */
     JT_K_WAIT_B, JT_K_WAIT_E, JT_K_WAKE,                       /* kernel wait (a address, b lr) / wake (a the HosThread woken) */
     JT_MARK,                                                    /* free use (a, b) */
-    JT_JOB_B, JT_JOB_E                                          /* (TICK-042) a job run by the dispatcher f_8004ab40 (a the job
+    JT_JOB_B, JT_JOB_E,                                         /* (TICK-042) a job run by the dispatcher f_8004ab40 (a the job
                                                                    object x0, b target | call site << 32), with a diagnostic lift */
+    JT_EDGE                                                     /* (JOBS6) a job completed and made one dependent's count go down: a the
+                                                                   finished job's object, b the dependent's object (the native dispatcher) */
 };
 /* (TICK-042) the job marks: called around f_8004ab40's indirect calls in a diagnostic build only (the patched lifted C); one
    load and a branch outside the trace window */
 void hos_jt_job(uint64_t obj, uint64_t target, uint64_t site, int begin);
+/* (JOBS9) HL_PHASE_WSET, hos_wset.c: the page write / read sets of the frame graph's phases; begin 4 = the 24-fence frame graph registered */
+extern int hos_wset_on;
+void hos_wset_job(uint64_t obj, uint64_t fn, uint64_t sched, int kind);
+void hos_wset_release(uint64_t addr, uint64_t size);
+void hos_wset_init(void);
+extern volatile int hos_sample_jobs;   /* (JOBS7: HOS_SAMPLE_JOBS) */
+void hos_sample_job_mark(uint64_t obj, uint64_t fn, int begin);
+int hos_sample_job_of(unsigned long tid, uint64_t *fn, uint64_t *obj);
 #define HOS_JT(t, a, b) do { if (__builtin_expect(hos_jt_on, 0)) hos_jt_rec((t), (uint64_t)(a), (uint64_t)(b)); } while (0)
 #endif

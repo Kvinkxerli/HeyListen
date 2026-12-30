@@ -54,7 +54,8 @@ struct Options {
     int show_fps = 0;
     int menu_shortcut = 0;   // 0 Insert or F1, 1 Insert only, 2 F1 only
     int menu_size = 0;   // (hookshot) the overlays' size: 0 Auto, 1 Small, 2 Medium, 3 Large (gpu/vk/vk_ui.h unit)
-    int fullscreen = 0;   // borderless, at the monitor's size: F11 is the same setting
+    int fullscreen = 0;   // Display mode: 0 Windowed, 1 Borderless (at the monitor's size), 2 Fullscreen (borderless popup that Windows can flip); F11 is the same toggle
+    int screen = 0;       // Screen / monitor: 0 Auto (current monitor), 1..N monitor index (saved as screen=)
     int gpu_device = 0;   // graphics card index: 0 Auto, 1..N device 0..N-1 (gpu/vk/vk_main.cpp; RX_VK_DEVICE)
     int vsync = 0;   // V-Sync (present_mode.h): 0 Off (mailbox, else immediate: as before), 1 On (FIFO, the count below); the swapchain made again at once (RX_VK_FIFO, RX_VK_IMMEDIATE over it)
     int vsync_mode = 1;   // V-Sync mode (present_mode.h), with V-Sync On: 0 FIFO (double buffering) (2 images: less delay, a missed refresh waits a whole one), 1 FIFO (triple buffering) (3: the default, today's On), 2 Mailbox (triple buffering) (MAILBOX, 3 or 4 with frame generation, where the surface lists it); saved as vsync_mode
@@ -90,7 +91,7 @@ struct Options {
     int preset = 0;       // quality preset: 0 Custom, 1 Lowest (integrated GPU), 2 Minimum (4GB), 3 Low (6GB), 4 Balanced (8GB), 5 High (12GB), 6 Ultra (16GB+)
     int vram_mb = 0;      // dynamic texture cache budget limit in MB
     int mirror_mb = 0;    // staging mirror limit in MB
-    int volume = 100;     // (hookshot, 2c87e357) the game's whole sound in percent, 0 to 100, heard at once (host/nn_audio.c, HL_OPT_VOLUME in vk_opt_ids.h)
+    int volume = 100;     // (hookshot, 2c87e357) the game's whole sound in percent, 0 to 200, heard at once (host/nn_audio.c, HL_OPT_VOLUME in vk_opt_ids.h; 200, issue #146)
     int audio_output = 0; // (hookshot) the speakers the game mixes for: 0 Auto (the default output's), 1 Stereo, 2 5.1; read once, at the start (host/nn_audio.c; HOS_AUDIO_CHANNELS)
     int first_person = 0;   // the view from Link's eyes, his head hidden (host/hos_main.c; HL_OPT_FIRST_PERSON)
     int skip_title = 0;   // (longshot) start with the most recent save, pressing through the title and its file list (host/oot_autoload.c); read at the start

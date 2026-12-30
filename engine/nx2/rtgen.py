@@ -62,6 +62,12 @@ extern uint8_t *a64_gran;
                         __atomic_store_n(&a64_gran[A64_GRAN_AT((a) + (n) - 1)], 1, __ATOMIC_RELEASE), \
                         __atomic_store_n(&a64_dirty[A64_DIRTY_AT(a)], 1, __ATOMIC_RELEASE), \
                         __atomic_store_n(&a64_dirty[A64_DIRTY_AT((a) + (n) - 1)], 1, __ATOMIC_RELEASE))
+#elif defined(A64_MARK_ONE)
+/* (HeyListen, LIFTMARK1, A64_MARK_ONE: build.py RX_MARK_ONE, on by default) a store of one byte has one page: the second mark of
+   (a, 1) is the first again, and the compiler leaves both atomic stores in (clang x86-64-v3: two identical `movb $1`). n is a
+   constant at every use that matters (the store helpers, the groups' spans): the conditional folds away. Same marks. */
+#define A64_MARK_BYTES(a, n) (__atomic_store_n(&a64_dirty[A64_DIRTY_AT(a)], 1, __ATOMIC_RELEASE), \
+                        (void)((n) > 1 ? __atomic_store_n(&a64_dirty[A64_DIRTY_AT((a) + (n) - 1)], 1, __ATOMIC_RELEASE) : 0))
 #else
 #define A64_MARK_BYTES(a, n) (__atomic_store_n(&a64_dirty[A64_DIRTY_AT(a)], 1, __ATOMIC_RELEASE), \
                         __atomic_store_n(&a64_dirty[A64_DIRTY_AT((a) + (n) - 1)], 1, __ATOMIC_RELEASE))
@@ -79,6 +85,38 @@ extern uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
 #define A64_MARK(a, n) A64_MARK_BYTES(a, n)
 #endif"""
 
+# A64_STORE_LOG (JOBS13, a CHECK build only: build.py RX_STORE_LOG=1 passes -DA64_STORE_LOG): the store helpers of the lifted
+# code call A64_SLOG(address, size, value) before they write, which keeps (address, size, old bytes, new bytes) in a
+# per-thread list while the host's flag a64_slog_on is set (host/hl_storelog.c reads it). Without the option the macro is
+# nothing: the lifted text is the lift's, untouched, and the helpers compile to what they were.
+SLOG_DECL = """#if defined(A64_STORE_LOG)
+extern _Thread_local uint32_t a64_slog_on;   /* (host/hl_storelog.c) non-zero: this thread's stores are logged */
+void a64_slog_rec(uint64_t a, uint32_t n, uint64_t v);
+#define A64_SLOG(a, n, v) do { if (__builtin_expect(a64_slog_on, 0)) a64_slog_rec((a), (n), (v)); } while (0)
+#else
+#define A64_SLOG(a, n, v) ((void)0)
+#endif
+A64_INLINE uint64_t recomp_load8("""
+STORES = [
+    ("A64_INLINE void recomp_store8(GuestContext *c, uint64_t a, uint64_t v) { (void)c; ",
+     "A64_INLINE void recomp_store8(GuestContext *c, uint64_t a, uint64_t v) { (void)c; A64_SLOG(a, 1, v); "),
+    ("A64_INLINE void recomp_store16(GuestContext *c, uint64_t a, uint64_t v) { uint16_t t = (uint16_t)v; (void)c; ",
+     "A64_INLINE void recomp_store16(GuestContext *c, uint64_t a, uint64_t v) { uint16_t t = (uint16_t)v; (void)c; A64_SLOG(a, 2, v); "),
+    ("A64_INLINE void recomp_store32(GuestContext *c, uint64_t a, uint64_t v) { uint32_t t = (uint32_t)v; (void)c; ",
+     "A64_INLINE void recomp_store32(GuestContext *c, uint64_t a, uint64_t v) { uint32_t t = (uint32_t)v; (void)c; A64_SLOG(a, 4, v); "),
+    ("A64_INLINE void recomp_store64(GuestContext *c, uint64_t a, uint64_t v) { (void)c; ",
+     "A64_INLINE void recomp_store64(GuestContext *c, uint64_t a, uint64_t v) { (void)c; A64_SLOG(a, 8, v); "),
+    ("A64_INLINE void recomp_store8_sp(GuestContext *c, uint64_t a, uint64_t v) { (void)c; ",
+     "A64_INLINE void recomp_store8_sp(GuestContext *c, uint64_t a, uint64_t v) { (void)c; A64_SLOG(a, 1, v); "),
+    ("A64_INLINE void recomp_store16_sp(GuestContext *c, uint64_t a, uint64_t v) { uint16_t t = (uint16_t)v; (void)c; ",
+     "A64_INLINE void recomp_store16_sp(GuestContext *c, uint64_t a, uint64_t v) { uint16_t t = (uint16_t)v; (void)c; A64_SLOG(a, 2, v); "),
+    ("A64_INLINE void recomp_store32_sp(GuestContext *c, uint64_t a, uint64_t v) { uint32_t t = (uint32_t)v; (void)c; ",
+     "A64_INLINE void recomp_store32_sp(GuestContext *c, uint64_t a, uint64_t v) { uint32_t t = (uint32_t)v; (void)c; A64_SLOG(a, 4, v); "),
+    ("A64_INLINE void recomp_store64_sp(GuestContext *c, uint64_t a, uint64_t v) { (void)c; ",
+     "A64_INLINE void recomp_store64_sp(GuestContext *c, uint64_t a, uint64_t v) { (void)c; A64_SLOG(a, 8, v); "),
+]
+
+
 SUBST = {
     "a64.h": [
         (THREAD, THREAD.replace("\n} GuestContext;", "\n    uint32_t poll;              "
@@ -86,7 +124,8 @@ SUBST = {
         (RET_MISMATCH, RET_MISMATCH + POLL_DECL),
         ("#define A64_PTR(a) (A64_MEM + (uint32_t)(a))", ADDR64),
         (MARK_NATIVE, MARK_NATIVE_64),
-    ],
+        ("A64_INLINE uint64_t recomp_load8(", SLOG_DECL),
+    ] + STORES,
     "a64_rt.c": [
         (LOOKUP, "#if A64_ADDR64\n    if (addr >> 32) return NULL;   /* (code lies below 4 GB: never a truncated match) */\n"
                  "#endif\n" + LOOKUP),
@@ -94,7 +133,6 @@ SUBST = {
          "uint8_t *a64_gran;   /* (nx2/rtgen.py: 8 marks a page, reserved and committed by host/hos_mem.c hos_gran_init) */\n#endif"),
     ],
 }
-
 
 def write(out_dir):
     os.makedirs(out_dir, exist_ok=True)

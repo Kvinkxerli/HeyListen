@@ -136,7 +136,7 @@ static int spin_for_release(uint64_t mutex, uint32_t held) {
     static int64_t limit = -1;
     if (limit < 0) {
         const char *e = getenv("HOS_SPIN_US");
-        limit = (e ? atoll(e) : 20) * 1000;
+        limit = (e ? atoll(e) : hos_spin_default_us()) * 1000;
     }
     static int misses[256], tries[256];
     const unsigned slot = (unsigned)(mutex >> 3 ^ mutex >> 11) & 255;
@@ -546,7 +546,7 @@ void a64_svc(Ctx *c, uint32_t imm) {
         }
         {   /* (pages under a Vulkan import stay committed, zeroed: hos_mem.c FreeMemoryPages) */
             extern int rx_guest_imported(uint64_t lo, uint64_t hi);
-            if (rx_guest_imported(c->x[0], c->x[0] + c->x[1])) memset(GP(c->x[0]), 0, (size_t)c->x[1]);
+            if (rx_guest_imported(c->x[0], c->x[0] + c->x[1]) || (hos_gl_n && hos_gl_overlap(c->x[0], c->x[0] + c->x[1]))) memset(GP(c->x[0]), 0, (size_t)c->x[1]);   /* (HOS_GUEST_LARGE: zeroed, not decommitted) */
             else if (hos_gp_ready() && hos_gp_touches(GP(c->x[0]), (size_t)c->x[1])) hos_gp_decommit(GP(c->x[0]), (size_t)c->x[1]);
             else hos_gp_hold(1), VirtualFree(GP(c->x[0]), (SIZE_T)c->x[1], MEM_DECOMMIT), hos_gp_hold(0);
         }

@@ -426,6 +426,10 @@ def read_default(win, name):
             return "on (unset = off)", "on/off"
         if re.search(v + r"\s*!=\s*(?:nullptr|NULL|0)", tail) or re.search(r"if\s*\(\s*" + v + r"\s*\)", tail):
             return "off (unset)", "on/off"
+        # (a value compared against the off words instead of env_on: the issue-160 switch's plain C read,
+        # Sacrappy's review of #172 - the name list keeps the text switches out, as below)
+        if re.search(r"(?:strcmp|strcasecmp|strncmp)\s*\(\s*" + v + r"\b", tail):
+            return "off (unset)", "on/off"
         if re.search(r"(?:atoi|atoll|atof|strtol|strtoull|strtod|strtoul)\s*\(\s*" + v, tail):
             return "0 (unset)", "integer"
     m = re.search(r"!\s*(?:getenv|env_flag|env_on)\s*\(\s*\"" + q + r"\"[^;]*\|\|", win)

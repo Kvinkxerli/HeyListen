@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 25
+#define MKWVK_API_VERSION 26
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA };
 /* (hookshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
    or off, the horizontal's and the vertical's sensitivity in percent, each turned around, and the deadzone (0 to 2) */
@@ -193,6 +193,10 @@ typedef struct MkwVkHost {
        touching ones made one: the count, or -1 when there are more than max. For the collection of the written pages outside
        the captures' ranges (RX_VK_COLLECT_GAPS). May be NULL (a host without it: the whole collection, as before) */
     int (*gpu_ranges_exact)(uint64_t (*out)[2], int max);
+    /* (version 26, RECRUN4) whether any write mark is set within [ranges[i][0], ranges[i][1]) (the pages collect_written_in would
+       read): 1 when one is (or it cannot be told), 0 when none is. Reads only, clears nothing, takes no lock of the caller's. For
+       the collection to skip its lock when there is nothing to take (RX_VK_COLLECT_PEEK). May be NULL (a host without it) */
+    int (*collect_peek_in)(const uint64_t (*ranges)[2], int n);
 } MkwVkHost;
 enum {
     MKWVK_TRACE_WRITEBACK = 1,     /* a mirror's GPU writes copied into guest memory (in a submission) */

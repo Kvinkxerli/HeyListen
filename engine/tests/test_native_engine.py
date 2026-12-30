@@ -59,7 +59,8 @@ def main():
             exe = Path(tmp) / (test.stem + ".exe")
             subprocess.run([args.cxx, "-std=c++20", "-O1", *GAME_FLAGS, "-Wall", "-Wextra", "-Werror", "-pthread",
                             "-I", str(NATIVE / "include"), str(test), *objects, "-o", str(exe)], check=True)
-            subprocess.run([str(exe)], check=True, timeout=600)
+            # (stages_test checks the waited last stage: HL_SCHED_DETACH, on by default in the game, off here)
+            subprocess.run([str(exe)], check=True, timeout=600, env={**os.environ, "HL_SCHED_DETACH": "0"})
 
 
 if __name__ == "__main__":

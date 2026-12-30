@@ -58,18 +58,20 @@ def build(names, hosts, recs):
             s = last_wake.get(th) if bty == W.K_WAIT_B else last_sig.get((W.SIGNAL_OF[bty], key))
             if s is not None and s[0] < t0:   # a signal from before the wait: not what ended it
                 s = None
+            if s is None and t <= t0:
+                continue                                               # (CRIT1: a zero-length wait without signaller)
             segs[th].append((t0, t, "w", s, lr, W.KIND[bty]))
         elif ty == W.SLEEP_B:
             open_s[th] = (t, b)
         elif ty == W.SLEEP_E:
             s = open_s.pop(th, None)
-            if s:
+            if s and t > s[0]:
                 segs[th].append((s[0], t, "p", None, s[1], "poll"))
         elif ty == W.VC_WAIT_B:
             open_v[th] = (t, a, hosts.get(b, -1) if b else -1)
         elif ty == W.VC_WAIT_E:
             s = open_v.pop(th, None)
-            if s is not None:
+            if s is not None and t > s[0]:   # (CRIT1: a zero-length wait would not move the walk)
                 vsegs[th].append((s[0], t, s[1], s[2]))
     for th in segs:
         segs[th].sort()
@@ -107,7 +109,7 @@ def vc_overlap(vs, b, e, who=None):
     return tot
 
 
-def walk(names, segs, vsegs, evs, fb, fe, th0, guest, work):
+def walk(names, segs, vsegs, evs, fb, fe, th0, guest, work, psetter=None):
     """work: (thread, b, e) of the path's work is appended to it"""
     events, stops = evs
     acc = collections.Counter()
@@ -164,10 +166,10 @@ def walk(names, segs, vsegs, evs, fb, fe, th0, guest, work):
         while k > 0 and sl[k - 1][2] == "p" and sl[k][0] - sl[k - 1][1] < 10000:
             k -= 1
         pb = sl[k][0]
-        setter = None
+        setter = psetter(th, pb, e) if psetter else None   # (CRIT1: a caller that knows who a poll waits for)
         # (a poll looks every ~20 us: what ended it happened within its last step; earlier, it was not traced)
         last_step = max(pb, sl[i][0] - 5000)
-        for lst in (stops, events):   # a job thread stopping work first, else a signal or job end
+        for lst in (() if setter else (stops, events)):   # a job thread stopping work first, else a signal or job end
             x = bisect.bisect_left(lst, (e, -1)) - 1
             while x >= 0 and lst[x][0] >= last_step:
                 if lst[x][1] != th and lst[x][1] in guest:

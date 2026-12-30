@@ -100,6 +100,12 @@ static uint64_t keep_resident(uint8_t *lo, uint8_t *hi) {
 void hos_keep_discard(uint64_t addr, uint64_t size);   /* (hos_mem.c: discard_pages; the test's own) */
 
 static void keep_discard_run(uint8_t *a, uint8_t *b) {
+#ifndef HK_TEST   /* (the game-free test has its own hos.h) */
+    if (hos_gl_n && hos_gl_overlap((uint64_t)(a - A64_MEM), (uint64_t)(b - A64_MEM))) {   /* (HOS_GUEST_LARGE: a large page cannot be discarded: zeroed) */
+        memset(a, 0, (size_t)(b - a));
+        return;
+    }
+#endif
     if (!discard_fn || discard_fn(a, (SIZE_T)(b - a)) != ERROR_SUCCESS) VirtualAlloc(a, (SIZE_T)(b - a), MEM_RESET, PAGE_READWRITE);
 }
 

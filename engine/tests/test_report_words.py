@@ -27,11 +27,19 @@ def main():
     parser.add_argument('--source', type=Path, default=ROOT / 'gpu/vk/vk_memory.cpp')
     args = parser.parse_args()
     text = args.source.read_text(encoding='utf-8')
-    helper = (block(text, 'void sorted_merge(') + chr(10) + block(text, 'void cpu_words_merge(') + chr(10) +
-              block(text, 'void memory_cpu_owned(') + chr(10) + block(text, 'void cut_cpu_words('))
+    # (RX_VK_WB_CPU_WORDS_FAST and RX_VK_CPUW_STATS: the mode, the bitset's counters and the stats the helpers use)
+    helper = (block(text, 'int cpuw_fast_mode(') + chr(10) + block(text, 'struct CpuwStats') + ';' + chr(10) +
+              'CpuwStats cpuw_st;' + chr(10) + block(text, 'bool cpuw_stats_on(') + chr(10) + block(text, 'void cpuw_stats_log(') +
+              chr(10) + block(text, 'void sorted_merge(') + chr(10) + block(text, 'void cpu_words_merge(') + chr(10) +
+              block(text, 'void memory_cpu_owned(') + chr(10) + block(text, 'void cut_cpu_words_set(') + chr(10) +
+              block(text, 'void cut_cpu_words('))
     fixture = r'''
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <cstring>
+#include "wb_cpu_words_set.h"
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
@@ -43,6 +51,12 @@ struct VkBufferCopy { uint64_t srcOffset, dstOffset, size; };
 std::mutex cpu_words_mu;
 std::vector<uint64_t> cpu_words, cpu_words_recent, cpu_words_new;   // (the big and the recent sorted sets, and noted since: vk_memory.cpp)
 constexpr int kPageShift = 12;
+constexpr int kCpuwFastDefault = 1;
+mkwvk::CpuWordsSet cpu_set;
+size_t cpuw_merged_n = 0, cpuw_pending_n = 0;
+std::atomic<int64_t> cpuw_checks{0}, cpuw_bad{0};
+void logf(const char*, ...) {}
+unsigned long long texture_frame_no() { return 0; }
 void shadow_written(const uint32_t*, int64_t) {}   // (memory_cpu_owned tells the write-back diff its pages: not checked here)
 #define CHECK(ok) do { if (!(ok)) { std::fprintf(stderr, "failed line %d\n", __LINE__); std::exit(1); } } while (0)
 ''' + helper + r'''
@@ -198,10 +212,12 @@ int main() {
         cpp = Path(tmp) / 'fixture.cpp'
         exe = Path(tmp) / 'fixture.exe'
         cpp.write_text(fixture, encoding='utf-8')
-        subprocess.run([args.cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', str(cpp), '-o', str(exe)], check=True)
+        subprocess.run([args.cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'gpu/vk'), str(cpp), '-o', str(exe)], check=True)
         # (memory_cpu_owned does nothing with RX_VK_WB_REPORTS set: not from the caller's environment)
         env = {k: v for k, v in os.environ.items() if k != 'RX_VK_WB_REPORTS'}
-        subprocess.run([str(exe)], check=True, env=env)
+        # (the checks read the sorted vectors: RX_VK_WB_CPU_WORDS_FAST=0 keeps them in use; the bitset has its own test,
+        # gpu/vk/tests/wb_cpu_words_set_test.cpp, and its check mode compares both in the game)
+        subprocess.run([str(exe)], check=True, env={**env, 'RX_VK_WB_CPU_WORDS_FAST': '0'})
 
 
 if __name__ == '__main__':

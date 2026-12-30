@@ -78,7 +78,7 @@ int hos_lazy_commit(void) {
 /* (HOS_GUEST_PAGES: not while a drop splits the reservation; the error kept for the caller) */
 static int hos_plain_commit(void *p, size_t n) {
     hos_gp_hold(1);
-    const int ok = VirtualAlloc(p, (SIZE_T)n, MEM_COMMIT, PAGE_READWRITE) != NULL;
+    const int ok = hos_gl_n ? hos_gl_commit(p, n) : VirtualAlloc(p, (SIZE_T)n, MEM_COMMIT, PAGE_READWRITE) != NULL;   /* (HOS_GUEST_LARGE: around the large parts) */
     const DWORD err = GetLastError();
     hos_gp_hold(0);
     SetLastError(err);
@@ -200,6 +200,7 @@ void hos_commit(uint64_t addr, uint64_t size) {
        below would make them read-write without the trap knowing. Nothing when the trap is off) */
     { void hos_pool_trap_release(uint64_t, uint64_t, const char *); hos_pool_trap_release(lo, hi - lo, "hos_commit"); }
     { void hos_cold_release(uint64_t, uint64_t); hos_cold_release(lo, hi - lo); }   /* (HOS_COLD_WATCH, hos_coldwatch.c: the kernel must not meet a read-only page) */
+    if (hos_wset_on) hos_wset_release(lo, hi - lo);   /* (JOBS9, HL_PHASE_WSET, hos_wset.c: the same) */
     /* (HL_MEM_DROP, hl_drop.c: a decision under way over these pages ends first, and they are not dropped for a while:
        the kernel must not meet a read-only page; a restore made from here is counted as the kernel's) */
     hl_drop_kernel_begin(lo, hi);
@@ -297,6 +298,7 @@ static int commit_refused_now(void) {
 }
 static int commit_try(uint8_t *a, SIZE_T n) {
     if (commit_refused_now()) return 0;
+    if (hos_gl_n) return hos_gl_commit(a, n);   /* (HOS_GUEST_LARGE: around the large parts) */
     return VirtualAlloc(a, n, MEM_COMMIT, PAGE_READWRITE) != NULL;
 }
 static int commit_retry(uint8_t *a, SIZE_T n, int held) {
@@ -676,9 +678,27 @@ static int crash_driver_module(const char *m) {   /* (the graphics drivers' own 
     }
     return 0;
 }
+/* (CRASH0412) a capture or overlay tool hooked into the game (OBS-like graphics hooks, RivaTuner, ReShade, the stores' overlays): a fault in its
+   own module is not ours, and the report said "our own code used an object it did not get" for a null read in it (4 reports of
+   we-graphics-hook64.dll+0xdfcd, 1 of RTSSHooks64.dll, v0.4.4) */
+static int crash_overlay_module(const char *m) {
+    static const char *const parts[] = {"graphics-hook", "rtsshooks", "gameoverlay", "overlay", "reshade", "nvspcap", "medal", "dxtory", "fraps"};
+    char low[64];
+    size_t n = 0;
+    for (; m[n] && n + 1 < sizeof low; n++) low[n] = (char)(m[n] >= 'A' && m[n] <= 'Z' ? m[n] | 0x20 : m[n]);
+    low[n] = 0;
+    for (size_t i = 0; i < sizeof parts / sizeof parts[0]; i++)
+        if (strstr(low, parts[i])) return 1;
+    return 0;
+}
 static void crash_context_lines(DWORD code, int write, uint64_t address, uint64_t guest, const char *module) {
     const char *how = write ? "write" : "read";
-    if (code == 0xc0000005u && address < 0x10000)
+    if (code == 0xc0000005u && crash_overlay_module(module))
+        hos_log("CRASH: diagnosis: a fault in an overlay or capture tool hooked into the game (%s), exception %#lx: not HeyListen's code; turn the tool off", module,
+                (unsigned long)code);
+    else if (code == 0xc0000005u && crash_driver_module(module))
+        hos_log("CRASH: diagnosis: a fault in the graphics driver (%s), exception %#lx", module, (unsigned long)code);
+    else if (code == 0xc0000005u && address < 0x10000)
         hos_log("CRASH: diagnosis: a host %s through a null pointer (+%#llx) in %s: our own code used an object it did not get", how,
                 (unsigned long long)address, module);
     else if (code == 0xc0000005u && guest < 0x10000)
@@ -896,6 +916,7 @@ void hos_commit_init(void) {
     if (after && atoi(after) > 0) CreateThread(NULL, 0, stats_after, (void *)(uintptr_t)atoi(after), 0, NULL);
     { void hos_memsplit_init(void); hos_memsplit_init(); }   /* (HOS_MEM_SPLIT, hos_memsplit.c) */
     { void hos_cold_init(void); hos_cold_init(); }   /* (HOS_COLD_WATCH, hos_coldwatch.c: after the pool trap's handler) */
+    hos_wset_init();   /* (JOBS9, HL_PHASE_WSET, hos_wset.c) */
     { void hos_hostsplit_init(void); hos_hostsplit_init(); }   /* (HOS_HOST_SPLIT, hos_hostsplit.c) */
     { void hl_trace_gates(void); hl_trace_gates(); }         /* (HL_TRACE, hl_trace.c) */
 }
@@ -1297,7 +1318,14 @@ static DWORD WINAPI sample_all_thread(void *p) {
     enum { MAXT = 128 };
     static HANDLE th[MAXT];
     static char tn[MAXT][64];
+    static DWORD ttid[MAXT];
     int nt = 0;
+    /* (JOBS7) HOS_SAMPLE_MS: the pause between two rounds (2); HOS_SAMPLE_ONLY=<text>: only threads whose name holds it;
+       HOS_SAMPLE_JOBS=1: each line ends with the job the thread runs, ";#<function>:<object>" */
+    const char *e_ms = getenv("HOS_SAMPLE_MS"), *e_only = getenv("HOS_SAMPLE_ONLY");
+    const int pause_ms = e_ms ? atoi(e_ms) : 2;
+    const int with_jobs = getenv("HOS_SAMPLE_JOBS") != NULL;
+    if (with_jobs) hos_sample_jobs = 1;
     int64_t t0 = 0;
     for (;;) {
         if (GetFileAttributesA(go) == INVALID_FILE_ATTRIBUTES) {
@@ -1331,6 +1359,8 @@ static DWORD WINAPI sample_all_thread(void *p) {
                 }
                 if (!name[0]) { CloseHandle(h); continue; }
                 for (char *q = name; *q; q++) if (*q == ' ' || *q == '|') *q = '_';
+                if (e_only && *e_only && !strstr(name, e_only)) { CloseHandle(h); continue; }
+                ttid[nt] = te.th32ThreadID;
                 th[nt] = h;
                 snprintf(tn[nt], sizeof tn[nt], "%s", name);
                 nt++;
@@ -1339,7 +1369,7 @@ static DWORD WINAPI sample_all_thread(void *p) {
             t0 = hos_now_ns();
             hos_log("prof: all-thread sampling of %d threads into %s (t0 %lld ns)", nt, path, (long long)t0);
         }
-        Sleep(2);
+        Sleep(pause_ms);
         const long ms = (long)((hos_now_ns() - t0) / 1000000);
         for (int i = 0; i < nt; i++) {
             if (SuspendThread(th[i]) == (DWORD)-1) continue;
@@ -1372,12 +1402,17 @@ static DWORD WINAPI sample_all_thread(void *p) {
                 DWORD64 frame;
                 RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, ctx.Rip, f, &ctx, &hd, &frame, NULL);
             }
-            ResumeThread(th[i]);
             /* (TICK-039) HOS_SAMPLE_NS=1: the instant of this thread's sample in ns (hos_now_ns, the clock of HOS_JOBTRACE)
                as a last ";@<ns>" frame, to match a sample to a trace's 50-200 us segments (the line's ms is 1 ms coarse) */
             static int at_ns = -1;
             if (at_ns < 0) at_ns = getenv("HOS_SAMPLE_NS") != NULL;
             if (at_ns && len < (int)sizeof line - 24) snprintf(line + len, sizeof line - len, ";@%lld", (long long)at);
+            if (with_jobs && len < (int)sizeof line - 48) {
+                uint64_t jf, jo;
+                len += (int)strlen(line + len);
+                if (hos_sample_job_of(ttid[i], &jf, &jo)) snprintf(line + len, sizeof line - len, ";#%llx:%llx", (unsigned long long)jf, (unsigned long long)jo);
+            }
+            ResumeThread(th[i]);   /* (JOBS7: after the job is read, which the thread changes once it runs) */
             fprintf(out, "%s\n", line);
         }
     }

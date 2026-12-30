@@ -64,6 +64,8 @@
 #include "vk_paths.h"
 #include "msync_diff.h"   // (TICK-051: the BC cache's content hash)
 #include "astc_bc_policy.h"
+#include "astc_kinds_file.h"   // (Longshot de091ae29 port: what the ASTC blocks of a content were found to be, between runs)
+#include "astc_block_kind.h"   // (Longshot de091ae29 port: which ASTC blocks are opaque or gray, read from their endpoints)
 #include "astc_cpu_policy.h"
 #include "tex_low.h"   // (HeyListen: the Texture resolution option's Low)
 #include "drawn_writeback.h"
@@ -292,24 +294,68 @@ struct Pooled {
     VkImage image;
     VmaAllocation allocation;
     std::unordered_map<uint64_t, VkImageView> views;
-    uint64_t bytes, since;
+    uint64_t bytes, since, key = 0;
 };
 std::mutex pool_mu;
 std::unordered_map<uint64_t, std::vector<Pooled>> target_pool;   // by pool_key_of
-uint64_t pool_bytes, pool_n, st_pool_reused, st_pool_made, st_pool_destroyed;
+uint64_t pool_bytes, pool_n, st_pool_reused, st_pool_made, st_pool_destroyed, pool_small_bytes;   // (pool_small_bytes: the images of target_pool::kSmallBytes and less held)
 // (REFONTE, RX_VK_POOL_SHAPES=1, a diagnosis) the render target images made new, by shape: which shapes the pool does not hand back
 struct PoolShape { uint32_t w, h, layers, format; uint64_t n; };
+// (RX_VK_POOL_SHAPES=2) why a made-new target image missed the pool: per key, the images in the pool / dead and waiting for the GPU
+struct PoolDiag { int64_t in_pool = 0, in_dead = 0; uint64_t last_destroy = 0, seen = 0; int last_reason = 0; };
+std::unordered_map<uint64_t, PoolDiag> pool_diag;
+uint64_t pd_miss_first, pd_miss_dead, pd_miss_destroyed[3], pd_miss_alive, pd_hist[3][7], pd_total_fixed;
+bool pool_diag_on();
+// (RX_VK_POOL_TRACE=<path>, a diagnosis) every need of a target image (N: taken from the pool or made new) and every release (R: into
+// the pool, the GPU done) as "<letter> <present> <key> <bytes>", to simulate other pool bounds offline
+std::mutex pool_trace_mu;
+FILE* pool_trace_file() {
+    static FILE* f = [] { const char* e = getenv("RX_VK_POOL_TRACE"); return e && *e ? fopen(e, "w") : nullptr; }();
+    return f;
+}
+void pool_trace(char c, uint64_t key, uint64_t bytes, bool hit = false) {
+    if (FILE* f = pool_trace_file()) {
+        std::lock_guard lk(pool_trace_mu);
+        fprintf(f, "%c%c %llu %llx %llu\n", c, hit ? 'h' : 'm', (unsigned long long)frame_no, (unsigned long long)key, (unsigned long long)bytes);
+        if (frame_no % 200 == 0) fflush(f);
+    }
+}
 std::mutex pool_shapes_mu;
 std::unordered_map<uint64_t, PoolShape> pool_shapes;
 bool pool_shapes_on() {
     static const bool v = getenv("RX_VK_POOL_SHAPES") && atoi(getenv("RX_VK_POOL_SHAPES")) != 0;
     return v;
 }
+bool pool_diag_on() {
+    static const bool v = getenv("RX_VK_POOL_SHAPES") && atoi(getenv("RX_VK_POOL_SHAPES")) >= 2;
+    return v;
+}
 void pool_made_note(uint64_t key, const Texture& x) {
+    if (key) pool_trace('N', key, 0);
     if (!key || !pool_shapes_on()) return;
     std::lock_guard lk(pool_shapes_mu);
     PoolShape& p = pool_shapes[key];
     p.w = x.width, p.h = x.height, p.layers = x.layers, p.format = (uint32_t)x.format, p.n++;
+    if (pool_diag_on()) {
+        PoolDiag& d = pool_diag[key];
+        if (!d.seen) pd_miss_first++;
+        else if (d.in_dead > 0) pd_miss_dead++;
+        else if (d.last_destroy) {
+            pd_miss_destroyed[d.last_reason]++;
+            const uint64_t dist = frame_no - d.last_destroy;
+            pd_hist[d.last_reason][dist <= 8 ? 0 : dist <= 16 ? 1 : dist <= 32 ? 2 : dist <= 64 ? 3 : dist <= 128 ? 4 : dist <= 512 ? 5 : 6]++;
+        } else pd_miss_alive++;
+        d.seen++;
+    }
+}
+void pool_diag_event(uint64_t key, int what, int reason = 0) {   // what: 0 dead (in flight), 1 put in pool, 2 taken, 3 destroyed from pool
+    if (!key || !pool_diag_on()) return;
+    std::lock_guard lk(pool_shapes_mu);
+    PoolDiag& d = pool_diag[key];
+    if (what == 0) d.in_dead++;
+    else if (what == 1) d.in_dead--, d.in_pool++;
+    else if (what == 2) d.in_pool--;
+    else d.in_pool--, d.last_destroy = frame_no, d.last_reason = reason;
 }
 std::string pool_shapes_report() {
     std::lock_guard lk(pool_shapes_mu);
@@ -320,6 +366,17 @@ std::string pool_shapes_report() {
     char b[96];
     snprintf(b, sizeof b, "%zu shapes;", v.size());
     s += b;
+    if (pool_diag_on()) {
+        char d[600];
+        snprintf(d, sizeof d, " MISS WHY: first-of-key %llu, key had dead in flight %llu, all alive %llu, destroyed idle %llu (dist<=8 %llu <=16 %llu <=32 %llu <=64 %llu <=128 %llu <=512 %llu more %llu), "
+                 "destroyed cap %llu (<=8 %llu <=16 %llu <=32 %llu <=64 %llu <=128 %llu <=512 %llu more %llu);",
+                 (unsigned long long)pd_miss_first, (unsigned long long)pd_miss_dead, (unsigned long long)pd_miss_alive,
+                 (unsigned long long)pd_miss_destroyed[1], (unsigned long long)pd_hist[1][0], (unsigned long long)pd_hist[1][1], (unsigned long long)pd_hist[1][2],
+                 (unsigned long long)pd_hist[1][3], (unsigned long long)pd_hist[1][4], (unsigned long long)pd_hist[1][5], (unsigned long long)pd_hist[1][6],
+                 (unsigned long long)pd_miss_destroyed[2], (unsigned long long)pd_hist[2][0], (unsigned long long)pd_hist[2][1], (unsigned long long)pd_hist[2][2],
+                 (unsigned long long)pd_hist[2][3], (unsigned long long)pd_hist[2][4], (unsigned long long)pd_hist[2][5], (unsigned long long)pd_hist[2][6]);
+        s += d;
+    }
     for (size_t i = 0; i < v.size() && i < 14; i++) {
         snprintf(b, sizeof b, " %ux%ux%u vk %u: %llu;", v[i].w, v[i].h, v[i].layers, v[i].format, (unsigned long long)v[i].n);
         s += b;
@@ -403,6 +460,16 @@ uint64_t pool_cap() {
     }();
     return mb << 20;
 }
+// (RX_VK_POOL_SHAPES=2) what destroying a pooled target image costs the thread that does it, ns, by size class (MB: <=1 <=4 <=16 more)
+std::atomic<uint64_t> pt_destroy_ns[4], pt_destroy_n[4];
+int pt_class(uint64_t bytes) { return bytes <= (1u << 20) ? 0 : bytes <= (4u << 20) ? 1 : bytes <= (16u << 20) ? 2 : 3; }
+std::string pool_time_report() {
+    char b[300];
+    snprintf(b, sizeof b, " DESTROY us per image (n): <=1MB %.0f (%llu) <=4MB %.0f (%llu) <=16MB %.0f (%llu) more %.0f (%llu);",
+             pt_destroy_ns[0] / 1e3 / std::max<uint64_t>(pt_destroy_n[0], 1), (unsigned long long)pt_destroy_n[0], pt_destroy_ns[1] / 1e3 / std::max<uint64_t>(pt_destroy_n[1], 1), (unsigned long long)pt_destroy_n[1],
+             pt_destroy_ns[2] / 1e3 / std::max<uint64_t>(pt_destroy_n[2], 1), (unsigned long long)pt_destroy_n[2], pt_destroy_ns[3] / 1e3 / std::max<uint64_t>(pt_destroy_n[3], 1), (unsigned long long)pt_destroy_n[3]);
+    return b;
+}
 uint64_t pool_key_of(const VkImageCreateInfo& ci) {
     uint64_t k = mix((uint64_t)ci.flags, (uint64_t)ci.imageType << 32 | (uint64_t)ci.format);
     k = mix(k, (uint64_t)ci.extent.width << 32 | ci.extent.height);
@@ -418,22 +485,31 @@ bool pool_take(uint64_t key, VkImage& image, VmaAllocation& allocation, std::uno
     Pooled& p = it->second.back();
     image = p.image, allocation = p.allocation, views = std::move(p.views);
     pool_bytes -= std::min(pool_bytes, p.bytes), pool_n--;
+    if (p.bytes <= target_pool::kSmallBytes) pool_small_bytes -= std::min(pool_small_bytes, p.bytes);
     it->second.pop_back();
     if (it->second.empty()) target_pool.erase(it);
     st_pool_reused++;
+    pool_diag_event(key, 2);
+    pool_trace('N', key, 0, true);
     return true;
 }
-void pool_destroy(Pooled& p) {
+void pool_destroy(Pooled& p, int reason = 1) {
+    pool_diag_event(p.key, 3, reason);
     if (!p.views.empty())   // (RX_VK_REAP: before the image on the reaper's thread, as here)
         reap([views = std::move(p.views)] { for (auto& kv : views) if (kv.second) vkDestroyImageView(dev.device, kv.second, nullptr); });
+    const auto t0 = pool_diag_on() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     destroy_image(p.image, p.allocation);
+    if (pool_diag_on()) { const int c = pt_class(p.bytes); pt_destroy_ns[c] += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(); pt_destroy_n[c]++; }
     st_pool_destroyed++;
 }
 /// (texture_frame) a dead render target's image the GPU is done with, into the pool
 void pool_put(Dead& d) {
     std::lock_guard lk(pool_mu);
-    target_pool[d.pool_key].push_back(Pooled{d.image, d.allocation, std::move(d.view_map), d.bytes, frame_no});
+    target_pool[d.pool_key].push_back(Pooled{d.image, d.allocation, std::move(d.view_map), d.bytes, frame_no, d.pool_key});
     pool_bytes += d.bytes, pool_n++;
+    if (d.bytes <= target_pool::kSmallBytes) pool_small_bytes += d.bytes;
+    pool_diag_event(d.pool_key, 1);
+    pool_trace('R', d.pool_key, d.bytes);
 }
 /// (texture_frame, each present) the pool over its bound, or half of it while VRAM is short and all of it while critical, and what waits in it unused for 120
 /// presents: destroyed, at most 16 a present (64 while VRAM is short). Returns how many
@@ -441,20 +517,42 @@ size_t pool_trim() {
     // (longshot #1255) RX_VK_POOL_IDLE=<presents>, 8 (120 before): target_pool.h
     static const uint64_t idle =
         getenv("RX_VK_POOL_IDLE") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_POOL_IDLE"))) : target_pool::kIdlePresents;
+    // (REFONTE, RECRUN4) the small images' longer wait and its bound, target_pool.h (RX_VK_POOL_SMALL_MB=0: as before)
+    static const uint64_t small_cap = (getenv("RX_VK_POOL_SMALL_MB") ? (uint64_t)std::max(0, atoi(getenv("RX_VK_POOL_SMALL_MB"))) : target_pool::kSmallMB) << 20;
+    static const uint64_t small_idle =
+        getenv("RX_VK_POOL_SMALL_IDLE") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_POOL_SMALL_IDLE"))) : target_pool::kSmallIdlePresents;
     std::lock_guard lk(pool_mu);
     const uint64_t full_cap = pool_cap();
     const uint64_t cap = pool_pressure >= 2 ? 0 : pool_pressure == 1 ? std::max<uint64_t>(full_cap / 2, 96ull << 20) : full_cap;
     const size_t most = pool_pressure ? 64 : 16;
     size_t n = 0;
+    for (; small_cap && pool_small_bytes > small_cap && n < most; n++) {   // (over the small images' bound: the oldest of those past the usual wait first)
+        std::vector<Pooled>* from = nullptr;
+        size_t at = 0;
+        for (auto& kv : target_pool)
+            for (size_t i = 0; i < kv.second.size(); i++) {
+                const Pooled& q = kv.second[i];
+                if (q.bytes <= target_pool::kSmallBytes && target_pool::idle_out(frame_no, q.since, idle) && (!from || q.since < (*from)[at].since))
+                    from = &kv.second, at = i;
+            }
+        if (!from) break;
+        pool_destroy((*from)[at], 1);
+        pool_bytes -= std::min(pool_bytes, (*from)[at].bytes), pool_n--;
+        pool_small_bytes -= std::min(pool_small_bytes, (*from)[at].bytes);
+        from->erase(from->begin() + (ptrdiff_t)at);
+    }
     for (auto it = target_pool.begin(); it != target_pool.end() && n < most;) {
         auto& v = it->second;
         for (size_t i = 0; i < v.size() && n < most;) {   // (the oldest of a shape first: the front)
-            if (pool_bytes <= cap && !target_pool::idle_out(frame_no, v[i].since, idle)) {
+            if (pool_bytes <= cap &&
+                !target_pool::idle_out(frame_no, v[i].since,
+                                       target_pool::idle_for(v[i].bytes, idle, small_idle, small_cap && pool_small_bytes <= small_cap))) {
                 ++i;
                 continue;
             }
-            pool_destroy(v[i]);
+            pool_destroy(v[i], pool_bytes > cap ? 2 : 1);
             pool_bytes -= std::min(pool_bytes, v[i].bytes), pool_n--, n++;
+            if (v[i].bytes <= target_pool::kSmallBytes) pool_small_bytes -= std::min(pool_small_bytes, v[i].bytes);
             v.erase(v.begin() + (ptrdiff_t)i);
         }
         it = v.empty() ? target_pool.erase(it) : std::next(it);
@@ -679,13 +777,20 @@ Staging staging(uint64_t n, uint64_t align = 256) {
     MemKindScope mem_kind_(MemKind::Staging);   // (TICK-038: RX_VK_RES_LOG)
     const auto t_make = std::chrono::steady_clock::now();
     // (RX_VK_STAGING_HOST) without resizable BAR the DEVICE_LOCAL | HOST_VISIBLE heap is 256 MB (RX 9070 XT, BAR0 256 MB), and two
-    // 64 MB arenas kept through the Market took it to 347 of 256 MB with the recording streams and the page table. Also on <= 4.5 GB
-    // VRAM cards, spill staging arenas to host memory once VRAM exceeds 75% so textures and mirrors keep priority over staging.
+    // 64 MB arenas kept through the Market took it to 347 of 256 MB with the recording streams and the page table: the GPU took
+    // 9.1 ms a frame there, 8.1 once they were freed. When that heap is 512 MB or less, an arena goes there only while it fits
+    // under the driver's budget with 32 MB to spare, else in system memory. Every arena in system memory cost Kokiri Forest
+    // 3.6 fps (suite cl36), so it is only the fallback. RX_VK_STAGING_HOST=0 / 1: always as before / always in system memory
     static const int staging_mode = [] {   // (0 as before, 1 always system memory, 2 budget-aware)
         const char* e = getenv("RX_VK_STAGING_HOST");
         const uint64_t bar = bar_heap_size();
         const bool small_bar = bar && bar <= (512ull << 20);
+        // (without VK_EXT_memory_budget the driver cannot say when that heap is full: the arenas stay there, as before, rather
+        // than all going to system memory, the slower place in Kokiri Forest)
         const int m = e ? (atoi(e) != 0 ? 1 : 0) : (small_bar && bar_heap_budgeted() ? 2 : 0);
+        if (!e && small_bar && !m)
+            logf("vk: staging arenas: in the device-local host-visible heap, as before (it is %llu MB, but the driver has no "
+                 "VK_EXT_memory_budget to say when it is full)", (unsigned long long)(bar >> 20));
         if (m) logf("vk: staging arenas: %s (RX_VK_STAGING_HOST; the device-local host-visible heap is %llu MB)",
                     m == 1 ? "in system memory" : "in system memory when the device-local host-visible heap has no room", (unsigned long long)(bar >> 20));
         return m;
@@ -694,9 +799,13 @@ Staging staging(uint64_t n, uint64_t align = 256) {
     const bool vram_tight = vram_usage(&v_used, &v_allowed) && v_allowed && v_allowed <= (4ull << 30) + (512ull << 20) &&
                             v_used + a.size > v_allowed / 10 * 9;
     const bool staging_host = staging_mode == 1 || (staging_mode == 2 && !bar_heap_fits(a.size)) || vram_tight;
-    if (!(staging_host ? create_buffer_host(a.size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, a.buffer, a.allocation, &m)
-                       : create_buffer(a.size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, a.buffer,
-                                       a.allocation, &m)) || !m)
+    if (staging_mode == 2) {
+        static std::atomic<int> placed_logged{0};
+        if (placed_logged.fetch_add(1, std::memory_order_relaxed) < 16)
+            logf("vk: staging arena of %llu MB placed in %s", (unsigned long long)(a.size >> 20), staging_host ? "system memory (no room)" : "the device-local host-visible heap");
+    }
+    const VkBufferUsageFlags su = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    if (!(staging_host ? create_buffer_host(a.size, su, a.buffer, a.allocation, &m) : create_buffer(a.size, su, true, a.buffer, a.allocation, &m)) || !m)
         return {};
     {   // (hookshot: what making a staging arena costs the replay thread: on a card with resizable BAR it is VRAM the driver hands
         // out, and a scene change made several right after the idle ones were freed)
@@ -851,7 +960,7 @@ VkPipelineLayout bc_layout = VK_NULL_HANDLE;
 VkPipeline bc_pipe = VK_NULL_HANDLE;
 // (TICK-031) and this engine's BC1 / BC7 encoder (shaders/astc_bc_encode.comp), same layout: what decoded ASTC is kept as
 VkPipeline bc17_pipe = VK_NULL_HANDLE;
-bool bc1_ok = false, bc7_ok = false;   // (the formats sample on this device and the encoder was made)
+bool bc1_ok = false, bc7_ok = false, bc5_ok = false;   // (the formats sample on this device and the encoder was made)
 constexpr uint32_t kBcDim = 2048, kBcLayers = 8;   // the scratch: the largest level a BC3 texture may have
 /// The scratch's layers (Longshot #384: it held 8 whatever a run used, 140 of its 160 MB never written on one-layer runs): 8
 /// when the batched transcodes (TICK-051) can use them, 1 on a card with under 8 GB of video memory (20 MB, not 160: the batch
@@ -1044,10 +1153,11 @@ bool bc_ready() {
         }
         bc1_ok = bc17_pipe && samples(VK_FORMAT_BC1_RGBA_UNORM_BLOCK) && samples(VK_FORMAT_BC1_RGBA_SRGB_BLOCK);
         bc7_ok = bc17_pipe && samples(VK_FORMAT_BC7_UNORM_BLOCK) && samples(VK_FORMAT_BC7_SRGB_BLOCK);
+        bc5_ok = bc17_pipe && samples(VK_FORMAT_BC5_UNORM_BLOCK);   // (Longshot de091ae29 port: BC5 has no sRGB twin, so no second check)
     }
     if (bc7_ok)
-        logf("vk: ASTC textures are kept as BC7, or BC1 where their blocks have no alpha (encoded on the GPU; "
-             "RX_VK_ASTC_BC3=1: big ones as BC3; RX_VK_ASTC_RGBA8=1: all as RGBA8)");
+        logf("vk: ASTC textures are kept as BC7, BC1 where their blocks have no alpha, BC5 where they are all gray "
+             "(encoded on the GPU; RX_VK_ASTC_BC3=1: big ones as BC3; RX_VK_ASTC_RGBA8=1: all as RGBA8)");
     else
         logf("vk: big ASTC textures are kept as BC3 (re-encoded on the GPU; RX_VK_ASTC_RGBA8=1: as RGBA8)");
     return true;
@@ -1163,10 +1273,138 @@ int astc_block_alpha(const uint8_t* blk) {
     }
     return 0;
 }
+// (RX_VK_ASTC_ALPHA_FAST, on by default; =0: the reference scan alone) The same verdict as astc_block_alpha, from a table made once per
+// 11-bit block mode: what the mode alone decides (reserved or not, the weight bits, a 3-D block) is looked up, and the endpoint-mode
+// bits that follow are read with shifts instead of a bit loop. Exact by construction (the table is built by the reference's own
+// steps) and checked: RX_VK_ASTC_ALPHA_CHECK=1 runs both on every block, counts the blocks they disagree on, and logs each one's time.
+struct AlphaMode { uint8_t kind; uint8_t d; uint8_t wbits; };   // kind: 0 invalid, 1 valid, 2 void extent
+const AlphaMode* alpha_modes() {
+    static AlphaMode tab[2048];
+    static bool made = false;
+    if (made) return tab;
+    for (uint32_t mode = 0; mode < 2048; mode++) {
+        AlphaMode m{0, 0, 0};
+        if ((mode & 0x1FF) == 0x1FC) { m.kind = 2; tab[mode] = m; continue; }
+        uint32_t xw = 0, yw = 0, qbase = (mode >> 4) & 1, H = (mode >> 9) & 1, D = (mode >> 10) & 1;
+        const uint32_t A = (mode >> 5) & 3;
+        bool bad = false;
+        if (mode & 3) {
+            qbase |= (mode & 3) << 1;
+            uint32_t B = (mode >> 7) & 3;
+            switch ((mode >> 2) & 3) {
+            case 0: xw = B + 4, yw = A + 2; break;
+            case 1: xw = B + 8, yw = A + 2; break;
+            case 2: xw = A + 2, yw = B + 8; break;
+            default:
+                B &= 1;
+                if (mode & 0x100) xw = B + 2, yw = A + 2;
+                else xw = A + 2, yw = B + 6;
+            }
+        } else {
+            qbase |= ((mode >> 2) & 3) << 1;
+            if (((mode >> 2) & 3) == 0) bad = true;
+            const uint32_t B = (mode >> 9) & 3;
+            switch ((mode >> 7) & 3) {
+            case 0: xw = 12, yw = A + 2; break;
+            case 1: xw = A + 2, yw = 12; break;
+            case 2: xw = A + 6, yw = B + 6, D = 0, H = 0; break;
+            default:
+                if (((mode >> 5) & 3) == 0) xw = 6, yw = 10;
+                else if (((mode >> 5) & 3) == 1) xw = 10, yw = 6;
+                else bad = true;
+            }
+        }
+        if (!bad) {
+            const uint32_t count = xw * yw * (D + 1);
+            if (qbase < 2) bad = true;
+            const uint32_t quant = qbase - 2 + 6 * H;
+            if (!bad && (quant > 11 || count > 64)) bad = true;
+            if (!bad) {
+                const uint32_t wbits = ise_bits(count, quant);
+                if (wbits < 24 || wbits > 96) bad = true;
+                else m.kind = 1, m.d = (uint8_t)D, m.wbits = (uint8_t)wbits;
+            }
+        }
+        tab[mode] = m;
+    }
+    made = true;
+    return tab;
+}
+int astc_block_alpha_fast(const AlphaMode* tab, const uint8_t* blk) {
+    uint64_t lo, hi;
+    std::memcpy(&lo, blk, 8), std::memcpy(&hi, blk + 8, 8);
+    if (!lo && !hi) return -1;
+    const uint32_t mode = (uint32_t)(lo & 0x7FF);
+    const AlphaMode m = tab[mode];
+    if (m.kind == 2) {
+        if (mode & 0x200) return 1;
+        return (hi >> 48) != 0xFFFF ? 1 : 0;
+    }
+    if (!m.kind) return -1;
+    const uint32_t parts = (uint32_t)((lo >> 11) & 3) + 1;
+    if (parts == 4 && m.d) return -1;
+    auto alpha_cem = [](uint32_t c) { return c == 4 || c == 5 || c >= 10; };
+    if (parts == 1) return alpha_cem((uint32_t)((lo >> 13) & 15)) ? 1 : 0;
+    const uint32_t cem = (uint32_t)((lo >> 23) & 63);
+    if ((cem & 3) == 0) return alpha_cem(cem >> 2) ? 1 : 0;
+    const uint32_t base = (cem & 3) - 1;
+    const uint32_t extra = 3 * parts - 4;
+    const uint32_t below = 128 - m.wbits;
+    if (below < extra + 29) return -1;
+    const uint32_t pos = below - extra;
+    uint32_t bits;   // (extra <= 8 bits from bit pos of the 128-bit block)
+    if (pos >= 64) bits = (uint32_t)((hi >> (pos - 64)) & ((1u << extra) - 1));
+    else if (pos + extra <= 64) bits = (uint32_t)((lo >> pos) & ((1u << extra) - 1));
+    else bits = (uint32_t)(((lo >> pos) | (hi << (64 - pos))) & ((1u << extra) - 1));
+    const uint32_t enc = (cem >> 2) | (bits << 4);
+    for (uint32_t i = 0; i < parts; i++) {
+        const uint32_t c = (enc >> i) & 1, mm = (enc >> (parts + 2 * i)) & 3;
+        if (alpha_cem(((base + c) << 2) | mm)) return 1;
+    }
+    return 0;
+}
+struct AlphaScanStats { std::atomic<uint64_t> blocks{0}, ref_ns{0}, fast_ns{0}, differing{0}, calls{0}; } alpha_scan_st;
+bool alpha_fast_on() {
+    static const bool v = !getenv("RX_VK_ASTC_ALPHA_FAST") || atoi(getenv("RX_VK_ASTC_ALPHA_FAST")) != 0;
+    return v;
+}
+bool alpha_check_on() {
+    static const bool v = getenv("RX_VK_ASTC_ALPHA_CHECK") && atoi(getenv("RX_VK_ASTC_ALPHA_CHECK")) != 0;
+    return v;
+}
 /// Over n bytes of ASTC blocks: 1 alpha seen (stops there), 0 none; *valid += the blocks that said either
 int astc_bytes_alpha(const uint8_t* p, uint64_t n, uint64_t* valid) {
+    const bool fast = alpha_fast_on(), check = alpha_check_on();
+    const AlphaMode* tab = fast || check ? alpha_modes() : nullptr;
+    if (check) {
+        using clk = std::chrono::steady_clock;
+        uint64_t v_ref = 0, v_fast = 0;
+        int r_ref = 0, r_fast = 0;
+        const auto t0 = clk::now();
+        for (uint64_t at = 0; at + 16 <= n; at += 16) {
+            const int a = astc_block_alpha(p + at);
+            if (a >= 0) ++v_ref;
+            if (a > 0) { r_ref = 1; break; }
+        }
+        const auto t1 = clk::now();
+        for (uint64_t at = 0; at + 16 <= n; at += 16) {
+            const int a = astc_block_alpha_fast(tab, p + at);
+            if (a >= 0) ++v_fast;
+            if (a > 0) { r_fast = 1; break; }
+        }
+        const auto t2 = clk::now();
+        uint64_t diff = (r_ref != r_fast || v_ref != v_fast) ? 1 : 0, blocks = 0;
+        for (uint64_t at = 0; at + 16 <= n; at += 16, blocks++)   // (every block, not only up to the first alpha)
+            if (astc_block_alpha(p + at) != astc_block_alpha_fast(tab, p + at)) diff++;
+        alpha_scan_st.blocks += blocks, alpha_scan_st.calls++;
+        alpha_scan_st.ref_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
+        alpha_scan_st.fast_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count();
+        alpha_scan_st.differing += diff;
+        *valid += v_ref;
+        return r_ref;
+    }
     for (uint64_t at = 0; at + 16 <= n; at += 16) {
-        const int a = astc_block_alpha(p + at);
+        const int a = fast ? astc_block_alpha_fast(tab, p + at) : astc_block_alpha(p + at);
         if (a >= 0) ++*valid;
         if (a > 0) return 1;
     }
@@ -1194,7 +1432,13 @@ int astc_storage_alpha(uint64_t gpu, uint64_t size) {
     return valid ? 0 : -1;
 }
 std::atomic<int> remake_pending{0};   // (BC1 textures an upload found alpha in: made again as BC7 by texture_frame)
-struct AstcBcStats { uint64_t bc1 = 0, bc7 = 0, bc3 = 0, scan_ns = 0, remade = 0; } astc_bc_st;
+/// 1 any block not gray (Longshot de091ae29 port, RX_VK_ASTC_BC5: a BC5 texture an upload found a block not gray in is made
+/// again as BC7 by texture_frame, as a BC1 one with alpha is): whole blocks, the zero padding between them skipped
+int astc_bytes_gray(const uint8_t* p, uint64_t n, uint32_t bw, uint32_t bh) {
+    bool any = false;
+    return astc_block_kinds::blocks_kinds(p, n, bw, bh, astc_block_kinds::kAstcGray, any) ? 0 : 1;
+}
+struct AstcBcStats { uint64_t bc1 = 0, bc5 = 0, bc7 = 0, bc3 = 0, scan_ns = 0, remade = 0; } astc_bc_st;
 
 /// (TICK-031) formats of 8 bytes a 4x4 block (half a byte a texel)
 bool half_byte_bc(VkFormat f) {
@@ -1202,10 +1446,12 @@ bool half_byte_bc(VkFormat f) {
     return f == VK_FORMAT_BC1_RGB_UNORM_BLOCK || f == VK_FORMAT_BC1_RGBA_UNORM_BLOCK || f == VK_FORMAT_BC4_UNORM_BLOCK ||
            f == VK_FORMAT_BC4_SNORM_BLOCK;
 }
-/// (TICK-031) which encoder a BC image of decoded ASTC takes: 1 BC1, 7 BC7, 3 BC3 (Eden's)
+/// (TICK-031) which encoder a BC image of decoded ASTC takes: 1 BC1, 2 BC5 (Longshot de091ae29 port), 7 BC7, 3 BC3 (Eden's)
 uint32_t bc_mode(VkFormat f) {
     f = linear_twin(f);
-    return f == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ? 1u : f == VK_FORMAT_BC7_UNORM_BLOCK ? 7u : 3u;
+    return f == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ? 1u : f == VK_FORMAT_BC5_UNORM_BLOCK ? 2u
+         : f == VK_FORMAT_BC7_UNORM_BLOCK                                              ? 7u
+                                                                                        : 3u;
 }
 
 /// Encodes scratch layers [0, n) (a w x h region at its corner) and copies the blocks into dst's level and layers
@@ -1542,6 +1788,190 @@ void bcc_trim_locked() {
         bcc.erase(old);
     }
 }
+
+// ---- (Longshot de091ae29 port, RX_VK_ASTC_BC1/BC5) what the storage's ASTC blocks are: all opaque, kept as BC1 (4 bits a
+// texel); all gray (red, green and blue one value: the luminance modes, or gray endpoints), kept as BC5 (8 bits a texel, the
+// gray in red and the alpha in green, its sampled views swizzled back). Read from the blocks' endpoints alone
+// (astc_block_kind.h), remembered by the storage and the footprint with the memory generation they were read at, and by the
+// contents' hash in a file of the last run's: the game makes the same textures every run ----
+bool astc_bc5_on() {
+    static const bool on = [] { const char* e = getenv("RX_VK_ASTC_BC5"); return !e || atoi(e) != 0; }();
+    return on;
+}
+bool is_bc1(const Texture& t) { return t.bc && t.format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK; }
+bool is_bc5(const Texture& t) { return t.bc && t.format == VK_FORMAT_BC5_UNORM_BLOCK; }
+using astc_block_kinds::kAstcGray, astc_block_kinds::kAstcOpaque;
+
+struct KindsMemo { uint8_t kinds, asked; uint64_t gen; };
+std::mutex kinds_memo_mu;
+std::unordered_map<uint64_t, KindsMemo> kinds_memo;   // (kinds_memo_mu)
+std::atomic<int64_t> st_bc5_made{0}, st_bc5_saved_bytes{0}, st_kinds_content_hits{0}, st_kinds_memo_hits{0}, st_bc_remake{0};
+/// The same blocks met again at another address or after their pages were written (an area loaded again): what they are,
+/// by their bytes' hash, size and footprint (kinds_memo_mu)
+std::unordered_map<uint64_t, KindsMemo> kinds_by_content;
+/// kinds_by_content read from the last run's file at its first use, and written back when it has new entries
+/// (astc_kinds_file.h says why; kinds_memo_mu)
+bool kinds_file_read = false, kinds_file_dirty = false;
+const char* kinds_file_path() {
+    static std::string p;
+    if (p.empty()) p = (game_dir_path() / "hookshot_astc_kinds.bin").string();
+    return p.c_str();
+}
+void kinds_file_load() {   // (kinds_memo_mu held)
+    if (kinds_file_read) return;
+    kinds_file_read = true;
+    astc_kinds_file::Map m;
+    const bool ok = astc_kinds_file::load(kinds_file_path(), &m);
+    for (const auto& [k, v] : m) kinds_by_content.emplace(k, KindsMemo{(uint8_t)v, (uint8_t)(v >> 8), 0});
+    logf("vk: ASTC blocks' kinds: %zu contents known from the last run%s", m.size(), ok ? "" : " (no file yet: this run starts it)");
+}
+/// Every 300 frames: kinds_by_content written to its file, if it has new entries. The write goes to a thread of its
+/// own (Sacrappy's PR 168 review: up to ~3 MB serialized and written on the replay thread could hitch), one at a
+/// time; a failure leaves it dirty for the next check
+std::atomic_bool kinds_file_saving{false};
+void kinds_file_frame() {
+    static uint64_t frames = 0;
+    if (++frames % 300) return;
+    astc_kinds_file::Map m;
+    {
+        std::lock_guard lk(kinds_memo_mu);
+        if (!kinds_file_dirty || kinds_file_saving.load()) return;
+        kinds_file_dirty = false;
+        m.reserve(kinds_by_content.size());
+        for (const auto& [k, v] : kinds_by_content) m.emplace(k, (uint16_t)(v.kinds | v.asked << 8));
+        kinds_file_saving = true;
+    }
+    std::thread([m = std::move(m)] {
+        const bool ok = astc_kinds_file::save(kinds_file_path(), m);
+        if (!ok) {
+            std::lock_guard lk(kinds_memo_mu);
+            kinds_file_dirty = true;   // (tried again 300 frames on)
+        }
+        static bool told = false;
+        if (!ok && !told) told = true, logf("vk: ASTC blocks' kinds: the file could not be written (the game folder)");
+        kinds_file_saving = false;
+    }).detach();   // (a cut-off run leaves the .tmp and the old file: the next run reads the old, complete one)
+}
+/// The hash of the storage's n bytes at gpu, from live memory or from the capture's copy, as range_kinds reads them
+/// (bcc_bytes_hash's fold, 64 MB at a time)
+uint64_t storage_hash(uint64_t gpu, uint64_t n) {
+    const bool guest = gpu < (1ull << 40);
+    uint64_t avail = 0;
+    const uint8_t* p = guest && !memory_has_shadow(gpu, n) ? host->gpu_ptr(gpu, &avail) : nullptr;
+    if (avail < n) p = nullptr;
+    static thread_local std::vector<uint8_t> scratch;
+    uint64_t h = 0;
+    for (uint64_t at = 0; at < n; at += 64ull << 20) {
+        const uint64_t k = std::min<uint64_t>(64ull << 20, n - at);
+        h = bcc_bytes_hash(h, p ? p + at : guest_bytes(gpu + at, k, scratch), k);
+    }
+    return h;
+}
+/// [at, at + n) of the storage at gpu, n a multiple of 16 (whole blocks from the storage's start): the kinds of `want` every
+/// block is, `any` set where a block was seen. Live memory on helper threads where it is large; where the capture kept the
+/// storage as it was at its submit, that copy (guest_bytes), as the upload reads it
+uint32_t range_kinds(uint64_t gpu, uint64_t at, uint64_t n, uint32_t bw, uint32_t bh, uint32_t want, bool& any) {
+    std::atomic<uint32_t> kinds{want};
+    std::atomic<bool> seen{false};
+    uint64_t avail = 0;
+    const uint8_t* p = gpu < (1ull << 40) && !memory_has_shadow(gpu + at, n) ? host->gpu_ptr(gpu + at, &avail) : nullptr;
+    if (p && avail >= n) {
+        // (a block takes ~7 ns: 1 MB, 65536 blocks, ~0.5 ms on one thread; more on helpers, whose start costs about as
+        // much. Sacrappy's PR 168 review: up to 7 threads for a scan of 1 MB was more than the scan is worth - four at
+        // most, and only where the scan is 4 MB or more)
+        const uint32_t nthreads = n >= (4ull << 20) ? std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u) : 1u;
+        auto part = [&](uint32_t t) {
+            const uint64_t blocks = n / 16, lo = blocks * t / nthreads * 16, hi = blocks * (t + 1) / nthreads * 16;
+            bool mine = false;
+            for (uint64_t c = lo; c < hi;) {
+                const uint32_t w = kinds.load(std::memory_order_relaxed);
+                if (!w) break;
+                const uint64_t k = std::min<uint64_t>(65536, hi - c);
+                kinds.fetch_and(astc_block_kinds::blocks_kinds(p + c, k, bw, bh, w, mine), std::memory_order_relaxed);
+                c += k;
+            }
+            if (mine) seen.store(true, std::memory_order_relaxed);
+        };
+        if (nthreads > 1) {
+            std::vector<std::thread> ts;
+            ts.reserve(nthreads - 1);
+            for (uint32_t t = 1; t < nthreads; t++) ts.emplace_back(part, t);
+            part(0);
+            for (auto& th : ts) th.join();
+        } else part(0);
+    } else {
+        static thread_local std::vector<uint8_t> scratch;
+        bool mine = false;
+        for (uint64_t c = 0; c < n && kinds.load(); c += 16ull << 20) {
+            const uint64_t k = std::min<uint64_t>(16ull << 20, n - c);
+            kinds.fetch_and(astc_block_kinds::blocks_kinds(guest_bytes(gpu + at + c, k, scratch), k, bw, bh, kinds.load(), mine));
+        }
+        if (mine) seen.store(true);
+    }
+    if (seen.load()) any = true;
+    return kinds.load();
+}
+/// The storage of `size` bytes at gpu: the kinds of `want` (kAstcOpaque, kAstcGray) its ASTC blocks of footprint bw x bh all
+/// are, one block at least. `written`: the parts of it written since it was last read (an upload's), the only ones read
+/// again where the rest is known to be those kinds; the whole where it is not. Remembered by storage and footprint with the
+/// memory generation it was read at, as the blocks' hash is: the texture's first upload, right after create() read it, reads
+/// nothing again, and one made again over storage nothing wrote since neither
+uint32_t storage_kinds(uint64_t gpu, uint64_t size, uint32_t bw, uint32_t bh, uint32_t want, const Ranges* written = nullptr) {
+    const bool memo = gpu < (1ull << 40);
+    const uint64_t key = gpu * 0x9E3779B97F4A7C15ull ^ size * 0xC2B2AE3D27D4EB4Full ^ ((uint64_t)bw << 56) ^ ((uint64_t)bh << 48);
+    const uint64_t gen0 = memo ? memory_generation() : 0;
+    if (memo) {
+        std::lock_guard lk(kinds_memo_mu);
+        const auto it = kinds_memo.find(key);
+        const bool fresh = it != kinds_memo.end() && !memory_written_since(gpu, size, it->second.gen);
+        if (fresh && (it->second.asked & want) == want) {
+            st_kinds_memo_hits.fetch_add(1, std::memory_order_relaxed);
+            return it->second.kinds & want;
+        }
+        if (it == kinds_memo.end() || (it->second.kinds & want) != want) written = nullptr;   // (the rest not known: all read)
+        if (fresh) want |= it->second.asked;   // (asked again with what it was asked before: the memo stays whole)
+    } else {
+        written = nullptr;
+    }
+    uint32_t kinds = want;
+    bool any = written != nullptr;
+    uint64_t content = 0;
+    if (!written) {   // (the whole read: what blocks of these bytes were found to be, if they were met before)
+        content = storage_hash(gpu, size) ^ size * 0xC2B2AE3D27D4EB4Full ^ ((uint64_t)bw << 56) ^ ((uint64_t)bh << 48);
+        std::lock_guard lk(kinds_memo_mu);
+        kinds_file_load();
+        const auto it = kinds_by_content.find(content);
+        if (it != kinds_by_content.end() && (it->second.asked & want) == want) {
+            st_kinds_content_hits.fetch_add(1, std::memory_order_relaxed);
+            if (memo) kinds_memo[key] = {it->second.kinds, it->second.asked, gen0};
+            return it->second.kinds & want;
+        }
+    }
+    if (written) {
+        for (const auto& r : *written) {
+            const uint64_t a = std::min(r.first, size) & ~15ull, b = std::min((std::min(r.second, size) + 15) & ~15ull, size & ~15ull);
+            if (kinds && a < b) kinds &= range_kinds(gpu, a, b - a, bw, bh, kinds, any);
+        }
+    } else {
+        kinds = range_kinds(gpu, 0, size & ~15ull, bw, bh, want, any);
+    }
+    if (!any) kinds = 0;
+    if (memo) {
+        std::lock_guard lk(kinds_memo_mu);
+        if (kinds_memo.size() > 200000) kinds_memo.clear();   // (a bound)
+        kinds_memo[key] = {(uint8_t)kinds, (uint8_t)want, gen0};
+    }
+    // (kept for later runs only where nothing wrote the storage since before it was hashed: else the kinds read may not be the
+    // hashed bytes')
+    if (content && !(memo && memory_written_since(gpu, size, gen0))) {
+        std::lock_guard lk(kinds_memo_mu);
+        if (kinds_by_content.size() >= astc_kinds_file::kMax) kinds_by_content.clear();   // (a bound: all the file takes)
+        kinds_by_content[content] = {(uint8_t)kinds, (uint8_t)want, 0};
+        kinds_file_dirty = true;
+    }
+    return kinds;
+}
+
 int64_t bcc_now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 // (FOOT2) RX_VK_BC_CACHE_IDLE_S=<seconds> (0: off, the default): an entry not served for that long goes, so that the cache holds what
 // the zone in play uses and not every zone's textures of the session (1 GB of host-cached RAM in the end, 28 blocks of 64 MB). FOOT2's
@@ -1959,10 +2389,12 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
     if (!s.buffer) return false;
     std::vector<uint8_t> scratch;
     // (TICK-031: a texture kept as BC1 whose new blocks have alpha is made again as BC7. Read from the source: the staging
-    // memory may be write-combined (VRAM behind the BAR), where reading 561 KB back took 40 ms)
-    const bool check_alpha = tex.bc && !tex.remake && half_byte_bc(tex.format);
+    // memory may be write-combined (VRAM behind the BAR), where reading 561 KB back took 40 ms.
+    // Sacrappy's PR 168 review: the same rule as create() - the endpoint rule of astc_block_kind.h, not the alpha-mode
+    // rule. An RGBA-mode block whose alpha endpoints are all 255 is opaque to create() and alpha to the mode rule, and
+    // the two disagreed at every upload: made again, made again, across runs too, each with a full re-upload)
+    const bool check_alpha = tex.bc && !tex.remake && (half_byte_bc(tex.format) || is_bc5(tex));   // (BC5: any block not gray)
     bool alpha = false;
-    uint64_t valid = 0;
     for (size_t k = 0; k < layers.size(); k++) {
         const uint64_t at = (uint64_t)layers[k] * layer_size + tail0;
         // (longshot 7daafa7a, #1553; RX_VK_ASTC_ZERO_FILL=0: left as it is) The staging memory is reused: what lies beyond the
@@ -1975,7 +2407,30 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         }
         const uint64_t n = std::min(tail, total - at);
         const uint8_t* src = guest_bytes(tex.gpu + at, n, scratch);
-        if (check_alpha && !alpha) alpha = astc_bytes_alpha(src, n, &valid) != 0;
+        if (check_alpha && !alpha) {
+            bool any = false;
+            const uint32_t want = is_bc5(tex) ? kAstcGray : kAstcOpaque;
+            // (Sacrappy's PR 168 review, then measured: the scan read the whole tail of every dirty layer on every upload,
+            // and the suite's Zora replay was 0.03 ms a frame worse with BC5 kept where main kept BC7 - the 233 gray
+            // textures main never scanned. The rest of a dirty layer's tail was seen whole at create() or at the last
+            // upload that wrote it and has not been written since, so its blocks are still those kinds (storage_kinds
+            // says the same of an upload's `written`): only the written 16-byte spans are read again, a whole tail
+            // where the upload's dirty ranges are not known)
+            uint32_t got = want;
+            if (!dirty || dirty->empty()) {
+                got = astc_block_kinds::blocks_kinds(src, n, (uint32_t)tex.block_w, (uint32_t)tex.block_h, want, any);
+            } else {
+                for (const auto& r : *dirty) {
+                    const uint64_t a = std::max<uint64_t>(r.first, at) & ~15ull,
+                                  b = std::min<uint64_t>((r.second + 15ull) & ~15ull, at + n);
+                    if (a < b)
+                        got &= astc_block_kinds::blocks_kinds(src + (a - at), b - a, (uint32_t)tex.block_w,
+                                                              (uint32_t)tex.block_h, got, any);
+                    if (!got) break;
+                }
+            }
+            alpha = any && !(got & want);   // (blocks seen, and not every one of them of the kind the texture was kept as)
+        }
         std::memcpy(s.data + k * tail, src, n);
         if (zero_fill && n < tail) std::memset(s.data + k * tail + n, 0, tail - n);
     }
@@ -1986,10 +2441,30 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         if (alpha) {
             tex.remake = true;
             remake_pending++;
+            // (Sacrappy's PR 168 review: write the upload's verdict back. The storage is no longer all of the kind this
+            // texture was kept as: clear that kind from its memo entry, leaving what else is known of it, so the next
+            // create() reads the corrected kind and does not pick this format again - the remake happens once, not with
+            // every upload and across runs. The kinds file is keyed by the content's hash: the storage's bytes changed,
+            // so its old entry no longer matches them, and the next whole read finds the corrected kinds and writes
+            // them; an entry whose bytes come back is right again, so none is ever wrong.)
+            {
+                std::lock_guard lk(kinds_memo_mu);
+                const uint64_t key = tex.gpu * 0x9E3779B97F4A7C15ull ^ tex.guest_size * 0xC2B2AE3D27D4EB4Full
+                                   ^ ((uint64_t)tex.block_w << 56) ^ ((uint64_t)tex.block_h << 48);
+                const auto it = kinds_memo.find(key);
+                const uint32_t prev = it != kinds_memo.end() ? it->second.kinds : 0u;
+                const uint32_t asked_prev = it != kinds_memo.end() ? it->second.asked : 0u;
+                const uint32_t flagged = is_bc5(tex) ? kAstcGray : kAstcOpaque;
+                kinds_memo[key] = {(uint8_t)(prev & ~flagged), (uint8_t)(asked_prev | kAstcOpaque | kAstcGray),
+                                   memory_generation()};
+            }
             static int logged;
             if (logged++ < 20)
-                logf("vk: ASTC texture %#llx %ux%u x%u kept as BC1: an upload brought alpha; made again as BC7",
-                     (unsigned long long)tex.gpu, tex.width, tex.height, tex.layers);
+                logf("vk: ASTC texture %#llx %ux%u x%u kept as %s: an upload brought %s; made again as BC7, its kind "
+                     "corrected in the memo (%d so far)",
+                     (unsigned long long)tex.gpu, tex.width, tex.height, tex.layers,
+                     is_bc5(tex) ? "BC5" : "BC1", is_bc5(tex) ? "a block not gray" : "a block not opaque",
+                     (int)st_bc_remake.load(std::memory_order_relaxed));
         }
     }
     VkCommandBuffer cmd = upload_cmd();
@@ -2336,6 +2811,20 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
     default: return false;
     }
     if (!unswizzle_ready()) return false;
+    // (longshot de091ae29, RX_VK_UNSWIZZLE_IMPORT_MB) Below RX_VK_UNSWIZZLE_IMPORT_MB (64 unless set; 0: always), a texture
+    // whose pool is not imported yet goes the CPU's way: gpu_buffer would import it first, which took 15-26 ms for 12-21 MB
+    // terrain arrays at area loads (the driver locks the pages), where the CPU unswizzles them in about 2 ms
+    static const uint64_t import_below = [] {
+        const char* e = getenv("RX_VK_UNSWIZZLE_IMPORT_MB");
+        return (uint64_t)(e ? std::max(0, atoi(e)) : 64) << 20;
+    }();
+    if (total < import_below && tex.gpu < (1ull << 40) && !memory_guest_imported(tex.gpu, tex.gpu + total)) {
+        static std::atomic<int> logged{0};
+        if (logged++ < 20)
+            logf("vk: unswizzle on the CPU, pool not imported: %ux%u x%u NVN %#x, %.1f MB", tex.width, tex.height, tex.layers,
+                 tex.nvn_format, total / 1048576.0);
+        return false;
+    }
     const BufferRef src = gpu_buffer(tex.gpu, total, kGpuBufferUnswizzle);
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minStorageBufferOffsetAlignment, 16);
     if (!src || (src.offset % align)) return false;
@@ -2706,6 +3195,61 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
     const uint8_t* p = host->gpu_ptr(tex.gpu, &avail);
     if (!p || avail < total) return false;
     const auto t0 = std::chrono::steady_clock::now();
+#if defined(_WIN32)
+    // (longshot de091ae29, RX_VK_ZERO_UNTOUCHED) Windows has no holes to seek: a committed page nothing touched reads as
+    // zero, but reading it gives it a physical page, zeroed (private memory has no shared zero page). The 12288 x 12288 D16
+    // shadow map's check read 288 MB at the first Hyrule Field load (31-51 ms) and left ~284 MB of zeroed pages in the
+    // working set. A page is skipped only when four things say it holds nothing: it is not in the working set
+    // (QueryWorkingSetEx, Valid), no page stands behind its entry anywhere, no write was ever stamped on it (memory_written_runs
+    // from generation 0), and it is in no GPU import. RX_VK_ZERO_UNTOUCHED=0 reads them all as before; =2 reads them all and
+    // says how many of the ones it would skip were not zero.
+    std::vector<uint8_t> page_keep;   // (per 4 KB page of total: 1 reads it, 0 skips; empty: read all)
+    {
+        static const int mode = [] { const char* e = getenv("RX_VK_ZERO_UNTOUCHED"); return e ? atoi(e) : 1; }();
+        if (mode && tex.gpu < (1ull << 40) && total >= 4096) {
+            /* (#169 review, Sacrappy): the final partial page is in the list too - total is almost always a
+               multiple of 4 KB, but when it is not, total >> 12 dropped that page and a chunk made only of it
+               was skipped without being checked (the chunk loop's q < page_keep.size() guard lets it through) */
+            const uint64_t pages = (total + 4095) >> 12;
+            std::vector<PSAPI_WORKING_SET_EX_INFORMATION> ws(pages);
+            for (uint64_t i = 0; i < pages; i++) ws[i].VirtualAddress = (PVOID)(p + (i << 12));
+            if (K32QueryWorkingSetEx(GetCurrentProcess(), ws.data(), (DWORD)(pages * sizeof ws[0]))) {
+                page_keep.assign(pages, 0);
+                for (uint64_t i = 0; i < pages; i++) {
+                    const ULONG_PTR f = ws[i].VirtualAttributes.Flags;
+                    if ((f & 1) || ((f >> 22) & 3) != 0) page_keep[i] = 1;
+                }
+                std::vector<std::pair<uint64_t, uint64_t>> ever;
+                memory_written_runs(tex.gpu, total, 0, ever);
+                for (const auto& [a, b] : ever)
+                    for (uint64_t i = a >> 12; i < ((b + 4095) >> 12) && i < pages; i++) page_keep[i] = 1;
+                for (uint64_t i = 0; i < pages;) {   // (a run of pages to skip inside an import: read)
+                    if (page_keep[i]) { i++; continue; }
+                    uint64_t j = i;
+                    while (j < pages && !page_keep[j]) j++;
+                    if (memory_guest_imported(tex.gpu + (i << 12), tex.gpu + (j << 12)))
+                        std::fill(page_keep.begin() + i, page_keep.begin() + j, 1);
+                    i = j;
+                }
+                if (mode == 2) {
+                    const double asked_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    uint64_t skipped = 0, dirty = 0;
+                    for (uint64_t i = 0; i < pages; i++) {
+                        if (page_keep[i]) continue;
+                        skipped++;
+                        uint64_t acc = 0, w;
+                        for (uint64_t k = 0; k < 4096; k += 8) std::memcpy(&w, p + (i << 12) + k, 8), acc |= w;
+                        dirty += acc != 0;
+                    }
+                    logf("vk: zero check (RX_VK_ZERO_UNTOUCHED=2): %llu MB it would skip of %llu, %llu pages of them not zero "
+                         "(asked in %.2f ms)", (unsigned long long)(skipped * 4096 >> 20), (unsigned long long)(total >> 20),
+                         (unsigned long long)dirty, asked_ms);
+                    page_keep.assign(pages, 1);
+                }
+            }
+        }
+    }
+#endif
     std::atomic<bool> found{false};
     const uint32_t nthreads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
     const uint64_t per = ((total / nthreads) + 4095) & ~4095ull;
@@ -2713,6 +3257,14 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
         const uint64_t a = std::min<uint64_t>(total, (uint64_t)t * per), b = std::min<uint64_t>(total, a + per);
         for (uint64_t at = a; at < b && !found.load(std::memory_order_relaxed); at += 65536) {
             const uint64_t end = std::min<uint64_t>(b, at + 65536);
+#if defined(_WIN32)
+            if (!page_keep.empty()) {   // (RX_VK_ZERO_UNTOUCHED: a chunk of pages nothing touched holds)
+                bool all_untouched = true;
+                for (uint64_t q = at >> 12; q < (end + 4095) >> 12; q++)
+                    if (q < page_keep.size() && page_keep[q]) { all_untouched = false; break; }
+                if (all_untouched) continue;
+            }
+#endif
             uint64_t acc = 0;
             uint64_t k = at;
             for (; k + 8 <= end; k += 8) {
@@ -2763,6 +3315,8 @@ bool upload(Texture& tex, const Ranges* dirty) {
     tl_first_upload = !tex.uploaded;
     tl_reupload = tex.uploaded;
     const bool ok = upload_inner(tex, dirty);
+    if (ok) tex.image_empty = false;   // (Longshot de091ae29 port, RX_VK_ASTC_BC1/BC5: one made again by bc_remake holds
+                                       // content now; the next look need not upload it whole)
     tl_first_upload = tl_reupload = false;
     const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     frame_upload_ns.fetch_add(ns, std::memory_order_relaxed);
@@ -3152,6 +3706,7 @@ void destroy_later(Texture& tex) {
     Dead d{tex.last_value, tex.image, tex.allocation, {}, {}};
     if (tex.pool_key && tex.allocation && tex.sparse_chunks.empty() && pool_cap()) {   // (a render target's: to the pool, its views too)
         d.pool_key = tex.pool_key, d.view_map = std::move(tex.views), d.bytes = tex.bytes + tex.pad;
+        pool_diag_event(d.pool_key, 0);
         tex.views.clear();
     } else {
         for (auto& kv : tex.views)
@@ -3317,6 +3872,18 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         while (!x.sparse && astc && x.skip + 1 < x.levels && bytes_at(x.skip) > skip_from &&
                (std::max(x.width, x.height) >> x.skip) > max_dim)
             x.skip++;
+        // (longshot de091ae29, RX_VK_BC_NATIVE_MIPS) the game's own BC textures under the same rule, from 1 MB, sampled ones
+        // only (not made as a render target or a copy's destination): wider than max_dim, RX_VK_TEX_MAX_DIM set - Longshot also
+        // does it on cards of small VRAM (low_vram_texture_mips/six_gb_texture_mips), which is not ported here. Most of the wide
+        // ones have a single level (2048 arrays, 649 MB on the PC; past 2048, 521 MB), which this leaves whole; the others gave
+        // 116 MB less of textures on average in a five-zone tour at RX_VK_TEX_MAX_DIM=1024, frames as smooth, and no write view
+        // of a native BC texture was made in it. RX_VK_BC_NATIVE_MIPS=0: they keep every level
+        static const bool native_mips = [] { const char* e = getenv("RX_VK_BC_NATIVE_MIPS"); return !e || atoi(e) != 0; }();
+        if (native_mips && is_bc(x.format) && !astc && !as_target && !depth && getenv("RX_VK_TEX_MAX_DIM") &&
+            (d.target == NVN_TEXTURE_TARGET_2D || d.target == NVN_TEXTURE_TARGET_2D_ARRAY))
+            while (!x.sparse && x.skip + 1 < x.levels && bytes_at(x.skip) > (1ull << 20) &&
+                   (std::max(x.width, x.height) >> x.skip) > max_dim)
+                x.skip++;
         while (!x.sparse && x.skip + 1 < x.levels && bytes_at(x.skip) > max_bytes) x.skip++;
         if (x.skip) {
             static int logged;
@@ -3351,9 +3918,10 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     }
     x.samples = d.samples > 1 ? (VkSampleCountFlagBits)d.samples : VK_SAMPLE_COUNT_1_BIT;
     {   // (decoded ASTC as BC3: 2D, at most the scratch's size; from blocks of 6 x 6 texels up (2.25 bits a texel or
-        // less: BC3's 8 keep what they have) from 2 MB as RGBA8 (RX_VK_ASTC_BC_MB), the finer ones (UI, characters)
+        // less: BC3's 8 keep what they have) from RX_VK_ASTC_BC_MB (0: every ASTC texture, Longshot de091ae29's VRAM
+        // saving — the finer ones (UI, characters) as well; the 2 MB it was is one override away), the finer ones
         // only from 64 MB)
-        static const uint64_t low = (uint64_t)(getenv("RX_VK_ASTC_BC_MB") ? atoi(getenv("RX_VK_ASTC_BC_MB")) : 2) << 20;
+        static const uint64_t low = (uint64_t)(getenv("RX_VK_ASTC_BC_MB") ? atoi(getenv("RX_VK_ASTC_BC_MB")) : 0) << 20;
         // (issue 519: on a card the driver gives under 6 GB, the finer ones too. An RTX 3050 Laptop (4 GB, 3.3 allowed)
         // held 1.75 GB of decoded ASTC in Goron City, drawn every frame: 5.6 GB used of 3.3, paged, 4 fps. As BC3, a
         // quarter. Now 8 GB cards and integrated GPUs too: astc_bc_policy.h. RX_VK_ASTC_BC_ALL=1 or 0 says so on any card)
@@ -3432,20 +4000,53 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             if (bc17) {
                 // (TICK-031) BC1 (4 bits a texel) for blocks of 6x6 texels and more (3.6 bits a texel or less) none of whose
                 // blocks has alpha, and also opaque 5x5 blocks on <=6.5 GB cards; else BC7 (8): ASTC 4x4's size, alpha kept. RX_VK_ASTC_NO_BC1=1: BC7 for all
+                // (Longshot de091ae29 port, RX_VK_ASTC_BC5) blocks all gray (the luminance modes, or gray endpoints) as BC5
+                // (8 bits a texel, a quarter of RGBA8: the gray in red, the alpha in green, its sampled views swizzled back),
+                // never sRGB (BC5 has no sRGB twin). One read of the storage for both (storage_kinds: remembered by the
+                // storage, and by the contents across runs, in the game folder's file)
                 x.format = VK_FORMAT_BC7_UNORM_BLOCK;
                 static const bool no_bc1 = getenv("RX_VK_ASTC_NO_BC1") != nullptr;
                 static const int min_block_px = [] {
                     const uint64_t vram = device_vram_bytes();
                     return (vram && vram <= (6ull << 30) + (512ull << 20)) ? 25 : 36;
                 }();
-                if (bc1_ok && !no_bc1 && bw * bh >= min_block_px) {
+                const bool srgb_astc = d.format >= 0x87 && d.format <= 0x94;   // (texture_view's rule for the ASTC sRGB ones)
+                const bool want_bc1 = bc1_ok && !no_bc1 && bw * bh >= min_block_px;
+                const bool want_bc5 = bc5_ok && astc_bc5_on() && !srgb_astc;
+                if (want_bc1 || want_bc5) {
+                    const uint32_t want = (want_bc1 ? kAstcOpaque : 0u) | (want_bc5 ? kAstcGray : 0u);
                     const auto t0 = std::chrono::steady_clock::now();
-                    const int a = astc_storage_alpha(t->gpu, t->L.size);
+                    const uint32_t kinds = storage_kinds(t->gpu, t->L.size, (uint32_t)bw, (uint32_t)bh, want);
                     astc_bc_st.scan_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
                         std::chrono::steady_clock::now() - t0).count();
-                    if (a == 0) x.format = VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+                    // (Sacrappy's PR 168 review: BC1 first. On a card with BC7, main keeps an opaque block as BC1 (8 bytes a
+                    // block) and a non-opaque one as BC7 (16 bytes a block); BC5 is 16 bytes a block too, so testing gray
+                    // first doubled the size of the gray opaque textures. BC5 is kept only where the blocks are gray and
+                    // BC1 was not taken: it ties BC7 on size and is the smaller fit on quality (gray and alpha, two
+                    // channels, no bits spent on blue).)
+                    if (want_bc1 && (kinds & kAstcOpaque)) {
+                        x.format = VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+                    } else if (want_bc5 && (kinds & kAstcGray)) {
+                        x.format = VK_FORMAT_BC5_UNORM_BLOCK;
+                        uint64_t bc5_bytes = 0, rgba8_bytes = 0;
+                        for (uint32_t l = 0; l < x.levels; l++) {
+                            const uint32_t mw = std::max(1u, x.width >> l), mh = std::max(1u, x.height >> l);
+                            bc5_bytes += (uint64_t)((mw + 3) / 4) * ((mh + 3) / 4) * 16 * x.layers;
+                            rgba8_bytes += (uint64_t)mw * mh * 4 * x.layers;
+                        }
+                        const uint64_t saved = rgba8_bytes - std::min(rgba8_bytes, bc5_bytes);
+                        const int64_t n = ++st_bc5_made;
+                        st_bc5_saved_bytes += (int64_t)saved;
+                        if (n <= 4 || n % 200 == 0)
+                            logf("vk: texture %#llx %ux%u x%u (ASTC %dx%d): its blocks all gray, BC1 not taken for them, kept as "
+                                 "BC5 (%lld so far, %lld MB less than RGBA8, the same as BC7's bytes)",
+                                 (unsigned long long)t->gpu, x.width, x.height, x.layers, bw, bh, (long long)n,
+                                 (long long)(st_bc5_saved_bytes.load() >> 20));
+                    }
                 }
-                (x.format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ? astc_bc_st.bc1 : astc_bc_st.bc7)++;
+                if (x.format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK) astc_bc_st.bc1++;
+                else if (x.format == VK_FORMAT_BC5_UNORM_BLOCK) astc_bc_st.bc5++;
+                else astc_bc_st.bc7++;
             } else {
                 astc_bc_st.bc3++;
             }
@@ -3685,6 +4286,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
                  o->key_layout, o->key_cls, o->nvn_format, o->d.target, o->gpu_written ? " (rendered)" : "");
         }
     }
+    p->ci = ci;   // (Longshot de091ae29 port: its image's create info as made, so bc_remake can make it again of another BC format)
     textures.emplace(key, std::move(tex));
     by_gpu.emplace(p->gpu, p);
     if (write_history_on()) {
@@ -4278,9 +4880,80 @@ unsigned view_layer(const nvn_view* v) {
     return v && v->set_layers ? v->min_layer : 0;
 }
 
+// (RX_VK_TEX_GET_MEMO, Longshot 4e762a4b2 by siantm "64x2 TexGetMemo", rewritten for this tree; off by default, =1 on, =check each hit is looked up
+// the long way too and compared) The texture a descriptor's raw fields found last time, kept by this thread while no texture has gone since
+// (texture_destroy_generation: every erase from `textures` is behind a destroy_later, which bumps it). The slow path below works the key from
+// exactly these fields, so the same fields are the same key and the same texture
+struct TexGetKey {
+    uint64_t gpu;
+    uint32_t width, height, depth, levels, stride, tiles;
+    uint16_t format, target;
+    uint8_t samples, linear;
+    bool operator==(const TexGetKey& o) const {
+        return gpu == o.gpu && width == o.width && height == o.height && depth == o.depth && levels == o.levels && stride == o.stride &&
+               tiles == o.tiles && format == o.format && target == o.target && samples == o.samples && linear == o.linear;
+    }
+};
+struct TexGetSlot {
+    TexGetKey key;
+    Texture* tex;
+    uint64_t gen;
+};
+struct TexGetMemo {
+    TexGetSlot slot[64][2];
+    uint64_t victim_bits;
+};
+thread_local TexGetMemo tex_get_memo;
+std::atomic<int64_t> st_tgm_hits{0}, st_tgm_checked{0}, st_tgm_bad{0};
+int tex_get_memo_mode() {
+    static const int m = [] {
+        const char* e = getenv("RX_VK_TEX_GET_MEMO");
+        if (!e) return 0;   // (off by default: the textures' slot section did not get cheaper, 2.98 -> 2.92 ms Market with it off)
+        if (!strcmp(e, "check")) return 2;
+        return atoi(e) != 0 ? 1 : 0;
+    }();
+    return m;
+}
+inline bool tex_get_key(const nvn_tex* t, TexGetKey& k) {
+    const bool linear = nvn_tex_is_linear(&t->d) != 0;
+    const int samples = std::max(1, t->d.samples);
+    if ((uint32_t)t->d.format > 0xFFFFu || (uint32_t)t->d.target > 0xFFFFu || samples > 0xFF || t->L.tileH > 0xFFFFu || t->L.tileD > 0xFFFFu) return false;
+    k.gpu = t->gpu, k.width = t->d.width, k.height = t->d.height, k.depth = t->d.depth, k.levels = t->d.levels;
+    k.stride = linear ? t->d.stride : 0;
+    k.tiles = linear ? 0 : (uint32_t)t->L.tileH << 16 | (uint32_t)t->L.tileD;
+    k.format = (uint16_t)t->d.format, k.target = (uint16_t)t->d.target, k.samples = (uint8_t)samples, k.linear = linear;
+    return true;
+}
+inline uint32_t tex_get_set(const TexGetKey& k) {
+    uint64_t h = k.gpu ^ (k.gpu >> 17) ^ (k.gpu >> 33);
+    h ^= (uint64_t)k.width * 0x9e3779b97f4a7c15ull;
+    h ^= (uint64_t)k.height * 0xbf58476d1ce4e5b9ull;
+    h ^= (uint64_t)k.format << 16 | k.target;
+    h ^= h >> 30;
+    return (uint32_t)h & 63;
+}
+
 Texture* texture_get(const nvn_tex* t, bool for_sampling, bool need_attach) {
     PROF_HOT(PROF_TEXGET);
     if (!t || !t->gpu || t->d.target == NVN_TEXTURE_TARGET_BUFFER) return nullptr;
+    const int memo_mode = tex_get_memo_mode();
+    TexGetKey mk{};
+    bool memo_ok = false;
+    uint32_t memo_set = 0;
+    Texture* memo_hit = nullptr;
+    if (memo_mode && tex_get_key(t, mk)) {
+        memo_ok = true;
+        memo_set = tex_get_set(mk);
+        const uint64_t gen = destroy_gens.generation();
+        for (int w = 0; w < 2; w++) {
+            const TexGetSlot& sl = tex_get_memo.slot[memo_set][w];
+            if (sl.tex && sl.gen == gen && sl.key == mk) {
+                memo_hit = sl.tex;
+                break;
+            }
+        }
+        if (memo_hit && memo_mode == 1 && !(need_attach && memo_hit->no_attach)) return texture_touch(memo_hit, for_sampling);
+    }
     const VkFormatInfo fi = vk_format(t->d.format);
     if (fi.format == VK_FORMAT_UNDEFINED) {
         static int seen[256];
@@ -4340,6 +5013,22 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling, bool need_attach) {
         }
     } else {
         tex = it->second.get();
+    }
+    if (memo_ok) {
+        if (memo_mode == 2 && memo_hit) {
+            const int64_t nchk = st_tgm_checked.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (memo_hit != tex && st_tgm_bad.fetch_add(1, std::memory_order_relaxed) < 8)
+                logf("vk: TEX_GET_MEMO check: gpu %#llx memo %p, the long way %p", (unsigned long long)t->gpu, (const void*)memo_hit, (const void*)tex);
+            if (!(nchk & 0xFFFFF))
+                logf("vk: TEX_GET_MEMO check: %lld memo hits compared, %lld differing", (long long)nchk, (long long)st_tgm_bad.load());
+        }
+        const uint64_t gen = destroy_gens.generation();
+        TexGetMemo& m = tex_get_memo;
+        int w = -1;
+        for (int i = 0; i < 2; i++)
+            if (m.slot[memo_set][i].tex && m.slot[memo_set][i].key == mk) w = i;
+        if (w < 0) w = (m.victim_bits >> memo_set & 1) ? 1 : 0, m.victim_bits ^= 1ull << memo_set;
+        m.slot[memo_set][w] = {mk, tex, gen};
     }
     return texture_touch(tex, for_sampling);
 }
@@ -4571,7 +5260,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     // (a buffer the GPU wrote over its storage, done since: all of it again; the tiles of MKW's terrain are filled so
     // and stayed the flat placeholder they were made with)
     const uint64_t gpu_dirty = tex->uploaded ? gpu_wrote_into(*tex) : 0;   // (the newest such write's submission, 0: none)
-    const bool partial = !no_partial && !gpu_dirty && tex->uploaded && !tex->gpu_written && !tex->released;
+    const bool partial = !no_partial && !gpu_dirty && !tex->image_empty && tex->uploaded && !tex->gpu_written && !tex->released;
     // (a texture the GPU drew and the game finalized: only what the CPU wrote since then. Its memory never got the
     // GPU's texels, and a write before (another variable in the same page) re-uploaded garbage over a drawn LUT:
     // the rainbow sky)
@@ -4584,7 +5273,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  "%llu)", tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format,
                  (unsigned long long)frame_no, (unsigned long long)tex->last_written);
     }
-    if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty)) return tex;
+    if (tex->uploaded && !gpu_dirty && !tex->image_empty && !texture_dirty(*tex, since, dirty)) return tex;
     const uint32_t gen = memory_generation();
     // (storage render targets took last, which the CPU has not written since: nothing to upload, the memory holds
     // nothing the GPU's images did not replace. The game's transient heaps move with the dynamic resolution, and a
@@ -4713,7 +5402,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             if (partial) for (const auto& r : dirty) part += r.second - r.first;
             logf("vk: slow upload %.1f ms: #%u %#llx %ux%ux%u x%u levels %u NVN %#x%s%s, %llu of %llu KB%s", ms, tex->id,
                  (unsigned long long)tex->gpu, tex->width, tex->height, tex->depth, tex->layers, tex->levels,
-                 tex->nvn_format, tex->astc ? " ASTC" : "", tex->bc ? (bc_mode(tex->format) == 1 ? " (BC1)" : bc_mode(tex->format) == 7 ? " (BC7)" : " (BC3)") : "",
+                 tex->nvn_format, tex->astc ? " ASTC" : "", tex->bc ? (bc_mode(tex->format) == 1 ? " (BC1)" : bc_mode(tex->format) == 2 ? " (BC5)" : bc_mode(tex->format) == 7 ? " (BC7)" : " (BC3)") : "",
                  (unsigned long long)((partial ? part : tex->guest_size) >> 10), (unsigned long long)(tex->guest_size >> 10),
                  tex->uploaded ? " again" : "");
         }
@@ -4774,6 +5463,8 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     return tex;
 }
 
+bool bc_remake(Texture& t);   // (defined below with texture_for_copy; texture_view's sRGB case calls it)
+
 VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType type, ViewUse use,
                          VkFormat* format_out, VkFormat force_format) {
     if (!tex) return VK_NULL_HANDLE;
@@ -4786,8 +5477,21 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
     if (tex->astc) f = (nf >= 0x87 && nf <= 0x94) ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
     if (tex->bc) {
         if (use != ViewUse::Sample) return VK_NULL_HANDLE;
-        const VkFormat u = linear_twin(tex->format);   // (TICK-031: BC1 / BC3 / BC7 UNORM; its sRGB twin is the next format)
-        f = f == VK_FORMAT_R8G8B8A8_SRGB ? (VkFormat)(u + 1) : u;
+        if (tex->format == VK_FORMAT_BC5_UNORM_BLOCK) {
+            if (f == VK_FORMAT_R8G8B8A8_SRGB && bc_remake(*tex)) {
+                // (Sacrappy's PR 168 review: a linear ASTC texture sampled through an sRGB view lost the gamma decode
+                // BC7's sRGB view gave, BC5 having no sRGB twin. Made BC7 (the same 16 bytes a block) it keeps it, and
+                // its content is uploaded again: the made-again image holds nothing until it is.)
+                upload(*tex, nullptr);
+                f = (VkFormat)(linear_twin(tex->format) + 1);   // (TICK-031: BC7 UNORM; its sRGB twin is the next format)
+            } else {
+                f = VK_FORMAT_BC5_UNORM_BLOCK;   // (Longshot de091ae29 port, RX_VK_ASTC_BC5: BC5 has no sRGB twin; its sampled
+                                                // views are swizzled below: the gray in red, the alpha in green)
+            }
+        } else {
+            const VkFormat u = linear_twin(tex->format);   // (TICK-031: BC1 / BC3 / BC7 UNORM; its sRGB twin is the next format)
+            f = f == VK_FORMAT_R8G8B8A8_SRGB ? (VkFormat)(u + 1) : u;
+        }
     }
     if (use == ViewUse::Storage) f = force_format != VK_FORMAT_UNDEFINED ? force_format : storage_view_format(f);
     if (use == ViewUse::Attachment && is_astc(f)) return VK_NULL_HANDLE;
@@ -4866,6 +5570,13 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
         }
         static const bool swap_9e5 = getenv("RX_VK_9E5_SWAP") != nullptr;   // (hookshot, diagnosis: R and B swapped)
         if (swap_9e5 && nf == NVN_FORMAT_RGB9E5F) std::swap(sw[0], sw[2]);
+        if (is_bc5(*tex))   // (Longshot de091ae29 port, RX_VK_ASTC_BC5: the image holds the gray in red and the alpha in
+                            // green; the game's swizzles asked for its red, green and blue all the gray, and its alpha the
+                            // green, so they come to it: any of G or B asked for reads the gray, A the alpha)
+            for (unsigned& s : sw)
+                s = s == NVN_TEXTURE_SWIZZLE_G || s == NVN_TEXTURE_SWIZZLE_B ? NVN_TEXTURE_SWIZZLE_R
+                  : s == NVN_TEXTURE_SWIZZLE_A                               ? NVN_TEXTURE_SWIZZLE_G
+                                                                             : s;
         cm = {component(sw[0]), component(sw[1]), component(sw[2]), component(sw[3])};
         static const bool log_swizzle = getenv("RX_VK_LOG_SWIZZLE") != nullptr;   // (hookshot: RGB9E5 and R11G11B10 views)
         static int swizzle_logged;
@@ -4896,11 +5607,84 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
     return view;
 }
 
+/// (Longshot de091ae29 port, RX_VK_ASTC_BC1/BC5) A BC1 or BC5 texture the copy or a re-upload now needs another format of:
+/// its image is made again of that (BC7: the blocks keep their alpha and colour whatever they are), the old one and its views
+/// go once the GPU is done with them, and it is uploaded whole (image_empty, until an upload succeeds). false: no image
+/// made, it stays as it was
+bool bc_remake(Texture& t) {
+    const bool bc1 = is_bc1(t);
+    if (!(bc1 || is_bc5(t)) || !t.image || t.sparse) return false;
+    if (!(t.ci.format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK || t.ci.format == VK_FORMAT_BC5_UNORM_BLOCK)) return false;
+    VkImageCreateInfo ci = t.ci;
+    ci.format = VK_FORMAT_BC7_UNORM_BLOCK;
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation allocation = nullptr;
+    if (!create_image(ci, image, allocation, false, false)) {
+        static int told;
+        if (told++ < 8)
+            logf("vk: %s texture #%u %#llx: no BC7 image could be made of it: it stays so", bc1 ? "BC1" : "BC5", t.id,
+                 (unsigned long long)t.gpu);
+        return false;
+    }
+    Dead d{std::max(t.last_value, rec_value), t.image, t.allocation, {}, {}};
+    d.memory = t.sparse_chunks;
+    d.ci_key = t.ci_key;
+    for (auto& kv : t.views)
+        if (kv.second) d.views.push_back(kv.second);
+    t.views.clear();   // (made again when next asked for)
+    dead.push_back(std::move(d));
+    destroy_gen_bump(&t);
+    total_bytes -= std::min(total_bytes, t.bytes + t.pad);
+    t.image = image, t.allocation = allocation, t.format = ci.format, t.ci = ci;
+    t.ci_key = t.pool_key ? 0 : image_key(ci);
+    t.image_empty = true;
+    if (bc1) t.bytes *= 2;   // (BC1's 8 bytes a block become BC7's 16; BC5's were already 16)
+    t.pad = std::max<uint64_t>(t.bytes, allocation_size(allocation)) - t.bytes;
+    total_bytes += t.bytes + t.pad;
+    VkCommandBuffer cmd = upload_cmd();
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = image;
+    b.subresourceRange = {t.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1;
+    di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &di);
+    const int64_t n = ++st_bc_remake;
+    if (n <= 16 || n % 100 == 0)
+        logf("vk: %s texture #%u %#llx %ux%u x%u: made BC7 and uploaded whole (its blocks no longer all %s, or a copy into "
+             "it; %lld so far)",
+             bc1 ? "BC1" : "BC5", t.id, (unsigned long long)t.gpu, t.width, t.height, t.layers, bc1 ? "opaque" : "gray",
+             (long long)n);
+    return true;
+}
+/// A BC-kept ASTC texture about to be written or read by a copy: ready to be, a BC1 one staying BC1 (Sacrappy's PR 168
+/// review: the copy encodes into it as main did, at 8 bytes a block instead of BC7's 16), a BC5 one made BC7 (its raw
+/// blocks give red and green, not its sampled views' gray, and a copy into it would spend the two channels on colour
+/// it cannot keep) and uploaded whole
+bool texture_for_copy(Texture* tex) {
+    // (its content is what its storage holds: nothing but uploads wrote it, every copy into it coming through here first)
+    if (is_bc5(*tex)) {
+        if (!bc_remake(*tex)) return false;
+    } else if (is_bc1(*tex)) {
+        if (tex->image_empty && !upload(*tex, nullptr)) return false;   // (a made-again image holds nothing: filled before any copy)
+        return true;
+    } else if (!tex->image_empty) {   // (else one made again whose upload has failed so far: filled before any copy)
+        return true;
+    }
+    return upload(*tex, nullptr);
+}
+
 bool texture_copy_into_bc(VkCommandBuffer cmd, Texture* src, uint32_t src_level, uint32_t src_layer, int sx, int sy,
                           Texture* dst, uint32_t dst_level, uint32_t dst_layer, int dx, int dy, uint32_t w, uint32_t h,
                           uint32_t layers) {
     if (!src || !dst || !dst->bc || !src->astc || !bc_ready() || w > kBcDim || h > kBcDim || (dx & 3) || (dy & 3))
         return false;
+    if (is_bc5(*dst)) return false;   // (Longshot de091ae29 port: a BC5 destination is made BC7 by texture_for_copy first; a BC1 one is encoded into as main did, mode 1 of this tree's encoder)
     if (src->bc) {   // (TICK-031: from another BC format: decompressed by a blit into the scratch, encoded again)
         VkFormatProperties fp{};
         vkGetPhysicalDeviceFormatProperties(dev.physical, src->format, &fp);
@@ -6239,6 +7023,19 @@ uint64_t dead_min_unused_presents() {
     static const uint64_t n = getenv("RX_VK_DEAD_MIN_UNUSED") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_DEAD_MIN_UNUSED"))) : 1;
     return n;
 }
+// (longshot de091ae29, #3259) The dead render targets' own switches. RX_VK_TARGET_LAYERS_OVER=0: a target of several layers
+// goes only one of one layer does (an eighth of one layer drawn over); on, seven eighths of one let the whole go
+bool target_layers_over_on() {
+    static const bool on = !getenv("RX_VK_TARGET_LAYERS_OVER") || atoi(getenv("RX_VK_TARGET_LAYERS_OVER")) != 0;
+    return on;
+}
+// (longshot de091ae29, #3259) RX_VK_STALE_ALIAS=0: a texture the GPU never drew stays while within the budget; on, a
+// render target from the same start drawing over all of its storage after its last use lets it go (the game's 4096 x 4096
+// R32F view of its D32F shadow target, 64 MB, uploaded once at the start and never used again)
+bool stale_alias_on() {
+    static const bool on = !getenv("RX_VK_STALE_ALIAS") || atoi(getenv("RX_VK_STALE_ALIAS")) != 0;
+    return on;
+}
 uint64_t st_dead_swept, st_dead_swept_bytes;   // (let go by dead_targets_sweep so far)
 /// (longshot #1255) Between the eviction's passes (dead_targets.h): the render targets another target was drawn over from another
 /// start since their last use (target_overlap.h), unused for RX_VK_DEAD_MIN_UNUSED presents and done with by the GPU, let go as that
@@ -6259,14 +7056,15 @@ void dead_targets_sweep(uint64_t completed) {
         Texture* tex = kv.second.get();
         if (!tex->gpu_written || !tex->first_render_frame || !tex->guest_size ||
             !dead_targets::candidate(frame_no, tex->last_frame, need, tex->last_value, completed,
-                                     tex->levels == 1 && tex->layers == 1 && tex->depth <= 1))
+                                     tex->levels == 1 && (tex->layers == 1 || target_layers_over_on()) &&
+                                     tex->depth <= 1))
             continue;
         const uint64_t lo = tex->gpu, hi = tex->gpu + tex->guest_size;
         auto it = std::lower_bound(by_start.begin(), by_start.end(), lo > longest ? lo - longest : 0,
                                    [](const Texture* t, uint64_t g) { return t->gpu < g; });
         for (; it != by_start.end() && (*it)->gpu < hi; ++it)
             if (*it != tex && target_overlap::shifted_over(lo, hi, tex->last_frame, (*it)->gpu, (*it)->gpu + (*it)->guest_size,
-                                                           (*it)->last_written)) {
+                                                           (*it)->last_written, target_layers_over_on() && tex->layers > 1)) {
                 gone.insert(tex);
                 break;
             }
@@ -6448,6 +7246,7 @@ bool finalized_obsolete(const Texture& t) {
     return sum * 4 >= t.guest_size * 3;
 }
 void texture_frame(uint64_t completed) {
+    kinds_file_frame();   // (Longshot de091ae29 port, RX_VK_ASTC_BC1/BC5: the kinds file's age, one frame a check)
     ledger_frame();   // (RX_VK_LEDGER)
     upload_frame_report();
     if (bcc_cap() || bcd_on()) {   // (TICK-051: the BC cache's entries let go, and every 600 frames what it did)
@@ -6537,6 +7336,9 @@ void texture_frame(uint64_t completed) {
             return (vram_usage(&used, &allowed) && allowed <= (6ull << 30) + (512ull << 20) ? 64ull : 256ull) << 20;
         }();
         uint64_t kept = 0;
+        // (RX_VK_STAGING_HOST budget-aware) an idle arena in the small device-local host-visible heap is freed at once while that heap
+        // is over the driver's budget: it had room when it was made, then the recording streams and the page table grew (Market:
+        // one kept arena held it at 291 of 256 MB until its 30 s were up). The next one made goes to system memory
         bool bar_over = false;
         for (const Arena& x : arenas) if (x.in_bar) { bar_over = bar_heap_over(); break; }
         for (auto it = arenas.begin(); it != arenas.end();) {
@@ -6916,10 +7718,10 @@ void texture_frame(uint64_t completed) {
         vma_log_image_blocks();
         {
             std::lock_guard lk(pool_mu);
-            if (pool_shapes_on()) logf("vk: render target images made new, by shape (RX_VK_POOL_SHAPES): %s", pool_shapes_report().c_str());
+            if (pool_shapes_on()) logf("vk: render target images made new, by shape (RX_VK_POOL_SHAPES): %s%s", pool_shapes_report().c_str(), pool_diag_on() ? pool_time_report().c_str() : "");
             logf("vk: render target images: %llu reused from the pool, %llu made new, %llu destroyed from it; it holds %llu "
-                 "(%llu MB)%s", (unsigned long long)st_pool_reused, (unsigned long long)st_pool_made,
-                 (unsigned long long)st_pool_destroyed, (unsigned long long)pool_n, (unsigned long long)(pool_bytes >> 20),
+                 "(%llu MB, %llu MB of them small)%s", (unsigned long long)st_pool_reused, (unsigned long long)st_pool_made,
+                 (unsigned long long)st_pool_destroyed, (unsigned long long)pool_n, (unsigned long long)(pool_bytes >> 20), (unsigned long long)(pool_small_bytes >> 20),
                  pool_cap() ? (pool_pressure >= 2 ? ", VRAM critical: given back" : pool_pressure == 1 ? ", VRAM short: halved" : "") : " (RX_VK_TARGET_POOL_MB=0)");
         }
         if (compute_only_on())
@@ -6964,7 +7766,7 @@ void texture_frame(uint64_t completed) {
         {   // (TICK-031) decoded ASTC by block size, kept format and shape (2D / array / cube; mips), MB: and what all of it
             // would take as BC7 (8 bits a texel) and as BC1 for 6x6 blocks and up (4 bits), the bound a better target saves
             struct Agg { uint64_t n = 0, b = 0; };
-            std::map<std::tuple<int, int, int, int>, Agg> by;   // (block w, block h, kept format 0 RGBA8 1 BC1 3 BC3 7 BC7, shape)
+            std::map<std::tuple<int, int, int, int>, Agg> by;   // (block w, block h, kept format 0 RGBA8 1 BC1 2 BC5 3 BC3 7 BC7, shape)
             uint64_t all = 0, as_bc7 = 0, as_bc17 = 0, rgba8_big = 0;
             std::vector<const Texture*> rgba8;
             for (auto& kv : textures) {
@@ -6996,7 +7798,7 @@ void texture_frame(uint64_t completed) {
                 const auto& [bw, bh, kept, shape] = k;
                 char r[96];
                 snprintf(r, sizeof r, " %dx%d %s %s%s: %llu (%llu MB);", bw, bh,
-                         kept == 0 ? "RGBA8" : kept == 1 ? "BC1" : kept == 7 ? "BC7" : "BC3",
+                         kept == 0 ? "RGBA8" : kept == 1 ? "BC1" : kept == 2 ? "BC5" : kept == 7 ? "BC7" : "BC3",
                          (shape & 3) == 2 ? "cube" : (shape & 3) == 1 ? "array" : "2D", shape & 4 ? "+mips" : "",
                          (unsigned long long)g.n, (unsigned long long)(g.b >> 20));
                 rows.push_back({g.b, r});
@@ -7005,11 +7807,17 @@ void texture_frame(uint64_t completed) {
             std::string line;
             for (size_t i = 0; i < rows.size() && i < 14; i++) line += rows[i].second;
             logf("vk: ASTC kept: %llu MB (as BC7 it would be %llu, BC1 for 6x6 blocks and up %llu; RGBA8 ones of 1 MB and up %llu "
-                 "MB); made as BC1 %llu, BC7 %llu, BC3 %llu, made again as BC7 %llu, alpha scans %.0f ms; by block, format, "
+                 "MB); made as BC1 %llu, BC5 %llu, BC7 %llu, BC3 %llu, made again as BC7 %llu, alpha scans %.0f ms; by block, format, "
                  "shape:%s", (unsigned long long)(all >> 20), (unsigned long long)(as_bc7 >> 20),
                  (unsigned long long)(as_bc17 >> 20), (unsigned long long)(rgba8_big >> 20),
-                 (unsigned long long)astc_bc_st.bc1, (unsigned long long)astc_bc_st.bc7, (unsigned long long)astc_bc_st.bc3,
-                 (unsigned long long)astc_bc_st.remade, (double)astc_bc_st.scan_ns / 1e6, line.c_str());
+                 (unsigned long long)astc_bc_st.bc1, (unsigned long long)astc_bc_st.bc5, (unsigned long long)astc_bc_st.bc7,
+                 (unsigned long long)astc_bc_st.bc3, (unsigned long long)astc_bc_st.remade, (double)astc_bc_st.scan_ns / 1e6,
+                 line.c_str());
+            if (alpha_check_on())
+                logf("vk: ASTC alpha scan check (RX_VK_ASTC_ALPHA_CHECK): %llu scans, %llu blocks, reference %.1f ms, table %.1f ms, "
+                     "differing %llu", (unsigned long long)alpha_scan_st.calls.load(), (unsigned long long)alpha_scan_st.blocks.load(),
+                     (double)alpha_scan_st.ref_ns.load() / 1e6, (double)alpha_scan_st.fast_ns.load() / 1e6,
+                     (unsigned long long)alpha_scan_st.differing.load());
             if (!kept_rgba8.empty()) logf("vk: ASTC kept as RGBA8, the largest:%s", kept_rgba8.c_str());
             logf("vk: spare images: %zu held (%llu MB); %llu kept, %llu taken by new textures, %llu freed unused so far",
                  spares.size(), (unsigned long long)(spare_bytes >> 20), (unsigned long long)spare_st.kept,
@@ -7162,24 +7970,26 @@ void texture_frame(uint64_t completed) {
     // goes like any other. Kept, they were 3.6 GB of 4.5 GB rendered, VRAM near the driver's limit, and the
     // driver's paging made submissions of seconds (5-9 fps for a minute)
     const auto drawn_over = [&](const Texture* tex) {
-        if (!tex->gpu_written) return false;
+        if (!tex->gpu_written && !stale_alias_on()) return false;
         auto [a, e] = by_gpu.equal_range(tex->gpu);
-        for (auto o = a; o != e; ++o)
-            if (o->second != tex && o->second->last_written > tex->last_frame) return true;
+        for (auto o = a; o != e; ++o)   // (one never drawn: by a target over all of its storage, RX_VK_STALE_ALIAS)
+            if (o->second != tex && o->second->last_written > tex->last_frame &&
+                (tex->gpu_written || (o->second->gpu_written && o->second->guest_size >= tex->guest_size)))
+                return true;
         return false;
     };
     // (hookshot-amd) a render target of one level and layer whose storage another render target drew over from another start
     // after its last use (target_overlap.h): the transient targets above. Its texels are gone from that memory on the console too
     const auto drawn_over_shifted = [&](const Texture* tex) {
         if (!dead_targets || !tex->gpu_written || !tex->first_render_frame || !tex->guest_size || tex->levels != 1 ||
-            tex->layers != 1 || tex->depth > 1)
+            (tex->layers != 1 && !target_layers_over_on()) || tex->depth > 1)
             return false;
         const uint64_t lo = tex->gpu, hi = tex->gpu + tex->guest_size;
         auto it = std::lower_bound(by_start.begin(), by_start.end(), lo > longest ? lo - longest : 0,
                                    [](const Texture* t, uint64_t g) { return t->gpu < g; });
         for (; it != by_start.end() && (*it)->gpu < hi; ++it)
             if (*it != tex && target_overlap::shifted_over(lo, hi, tex->last_frame, (*it)->gpu, (*it)->gpu + (*it)->guest_size,
-                                                           (*it)->last_written))
+                                                           (*it)->last_written, target_layers_over_on() && tex->layers > 1))
                 return true;
         return false;
     };

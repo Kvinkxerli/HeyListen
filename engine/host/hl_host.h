@@ -28,6 +28,10 @@ void hl_answer(uint64_t guest, A64Fn fn, HlOn on, const char *what);
     __attribute__((constructor)) static void hl_gate_decl_##addr(void) { hl_gate_declared(0x##addr##ULL); } \
     volatile int hl_gate_on_##addr; int hl_gate_##addr(Ctx *c)
 
+/* HL_CHECK_GATE(804f5030, "<hash>"): HL_GATE for a CHECK build only: nx2/hl_gates.py asks for it only when RX_STORE_LOG=1, so a normal
+   build's lifted code has no line for it (host/hl_storelog.c). */
+#define HL_CHECK_GATE(addr, hash) HL_GATE(addr, hash)
+
 /* HL_STEP_HOOK(80706be0, "<hash>", <vreg>, <probe>); a line nx2/hl_gates.py puts after f_80706be0's one float divide of a
    time step, making it base x hos_frame_seconds_bits when that is not 0 (host/hl_step.c). Nothing in C. */
 #define HL_STEP_HOOK(addr, hash, reg, probe) \
@@ -82,8 +86,18 @@ void hl_answer(uint64_t guest, A64Fn fn, HlOn on, const char *what);
 #define HL_OCB_HOOK(addr, hash)     __attribute__((constructor)) static void hl_ocb_decl_##addr(void) { hl_gate_declared(0x##addr##ULL); }     extern const int hl_ocb_hook_##addr
 
 /* HL_PROBE_HOOK(81b5a3c0, "<hash>", "<label> ..."[, <base>]): a lift hook (nx2/hl_gates.py), a measurement: hl_math_probe_hit(c,
-   base + i) after the head of each loop label listed (host/hl_math.c). Nothing in C. */
+   base + i) after the head of each loop label listed (host/hl_math.c). A label written with a trailing ~ ("81786544~") only measures
+   (RECRUN3): the lift has no call there unless HL_PROBES=1 (its place in the list still counts, the others' ids do not move). Nothing in C. */
 #define HL_PROBE_HOOK(addr, hash, ...)     __attribute__((constructor)) static void hl_probe_decl_##addr(void) { hl_gate_declared(0x##addr##ULL); }     extern const int hl_probe_hook_##addr
+
+/* HL_PROBED_HOOK(8009bb80, "<hash>", "<label> ..."[, <base>]): the same as HL_PROBE_HOOK, for probes that only measure: nx2/hl_gates.py
+   puts it in the lift only when HL_PROBES=1 is set where the lift's gates are made (a build for a measurement), so the shipped lift
+   has no call at those labels. Nothing in C. */
+#define HL_PROBED_HOOK(addr, hash, ...)     __attribute__((constructor)) static void hl_probed_decl_##addr(void) { hl_gate_declared(0x##addr##ULL); }     extern const int hl_probed_hook_##addr
+
+/* HL_SCAN_HOOK(80364080, "<hash>"): a lift hook (nx2/hl_gates.py) in the slot scan 0x80364080: before the lock of a slot's mutex,
+   hl_scan_skip (host/hl_scan.c) may say the slot is empty and take the loop on at the place after its unlock. Nothing in C. */
+#define HL_SCAN_HOOK(addr, hash)     __attribute__((constructor)) static void hl_scan_decl_##addr(void) { hl_gate_declared(0x##addr##ULL); }     extern const int hl_scan_hook_##addr
 
 /* HL_TALK_HOOK(826df3c0, "<hash>", <event>): a lift hook (nx2/hl_gates.py) at the entry of a function: hos_oot_talk_event(<event>)
    (host/hl_talklog.c, a diagnostic: how long a talk takes to show its text box). Nothing in C. */

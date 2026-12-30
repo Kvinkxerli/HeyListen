@@ -34,7 +34,7 @@ def main():
     fn = block(source, "bool submitted_page_reuse(")
     # (memory_read_as_submitted asks the per-page cache before the pool lock, and keeps an answer only for a page no capture holds)
     read = block(source, "bool memory_read_as_submitted(")
-    lock_at = read.index("std::lock_guard lk(pools_mu)")
+    lock_at = min(i for i in (read.find("std::lock_guard lk(pools_mu)"), read.find("std::unique_lock<SrwMutex> lk(pools_mu)")) if i >= 0)   # (RX_VK_LATE_WAIT_OUT takes it as a unique_lock to release it for a late slot's wait)
     if not 0 <= read.find("submitted_known(") < lock_at:
         raise SystemExit("the page is looked up under the pool lock before the cache")
     if "page0 == page1 && !late_read && from == 0" not in read:

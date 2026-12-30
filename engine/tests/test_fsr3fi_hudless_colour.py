@@ -14,6 +14,8 @@ This check
   - compiles `hudless_colour` (and `srgb`) cut out of the shader as C++: no HUD gives the presented pixel bit for bit, the HUD gives
     the sRGB-encoded copy clamped as the RGBA8 frame is, never the linear copy;
   - makes fg_hud_comp_spv.h from the shader (--write), and with glslang compares the header with its output byte for byte;
+    the header records the glslang version that made it, and a different version (WSL and other machines)
+    checks the shader's sha256 and skips the byte comparison;
   - reads the wiring: the shader's bindings and push constants against vk_framegen.cpp's pipeline, FSR 3.1's inputs (`present`, the
     factor, the history reset when the kind of source changes, binding 2 of the inpainting pass).
 
@@ -21,6 +23,7 @@ This check
 """
 import argparse
 import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -84,8 +87,28 @@ int main() {
 '''
 
 
-def source_line(comp):
+def glslang_version(glslang):
+    """(the version a header is compared against) The version string glslangValidator reports, or None."""
+    try:
+        r = subprocess.run([glslang, "--version"], capture_output=True, text=True, timeout=60)
+        m = re.search(r"Glslang Version:\s*(\S+)", r.stdout)
+        return m.group(1) if m else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def recorded_version(line):
+    """(the version a header says made it) The glslang version in a header's first line, or None for a
+    header made before the version was recorded."""
+    m = re.search(rb"glslangValidator (\S+) -V", line)
+    return m.group(1).decode() if m else None
+
+
+def source_line(comp, version):
     digest = hashlib.sha256(comp.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    if version:
+        return ("// %s sha256 %s (tests/test_fsr3fi_hudless_colour.py --write: glslangValidator %s -V --target-env %s --vn %s)\n"
+                % (comp.name, digest, version, ENV, VAR)).encode()
     return ("// %s sha256 %s (tests/test_fsr3fi_hudless_colour.py --write: glslangValidator -V --target-env %s --vn %s)\n"
             % (comp.name, digest, ENV, VAR)).encode()
 
@@ -145,13 +168,22 @@ def main():
         if a.write:
             if not a.glslang:
                 raise SystemExit("--write needs glslangValidator")
-            HEADER.write_bytes(source_line(SHADER) + compile_header(a.glslang, SHADER, Path(tmp) / HEADER.name))
+            HEADER.write_bytes(source_line(SHADER, glslang_version(a.glslang)) + compile_header(a.glslang, SHADER, Path(tmp) / HEADER.name))
         header = HEADER.read_bytes()
         first, _, rest = header.partition(b"\n")
-        assert first + b"\n" == source_line(SHADER), "fg_hud_comp_spv.h was not made from fg_hud.comp as it is (--write)"
+        recorded = recorded_version(first)
+        assert first + b"\n" == source_line(SHADER, recorded), "fg_hud_comp_spv.h was not made from fg_hud.comp as it is (--write)"
         if a.glslang:
-            assert compile_header(a.glslang, SHADER, Path(tmp) / HEADER.name) == rest, \
-                "fg_hud_comp_spv.h is not glslang's output for fg_hud.comp"
+            mine = glslang_version(a.glslang)
+            if recorded and mine and mine != recorded:
+                # (WSL and any machine with another glslang: the header records the version that made it, and
+                # another version's bytes differ for the same shader. The shader's sha256 is still checked
+                # above, so only the byte comparison is skipped.)
+                print("fg_hud_comp_spv.h was made with glslang %s; this one is %s - the shader's sha256 is checked, the bytes are not compared"
+                      % (recorded, mine))
+            else:
+                assert compile_header(a.glslang, SHADER, Path(tmp) / HEADER.name) == rest, \
+                    "fg_hud_comp_spv.h is not glslang's output for fg_hud.comp"
     print("fsr3fi hudless colour: ok, header %s" % ("compiled and compared" if a.glslang else "hashed (no glslang)"))
 
 

@@ -47,6 +47,9 @@ void memory_written_runs(uint64_t guest, uint64_t size, uint32_t gen, Ranges& ou
     if (it != written_since_release.end() && it->second) out.push_back({0, it->second});
 }
 uint64_t dead_min_unused_presents() { return 1; }
+// (the switches the drawn_over and drawn_over_shifted cuts read, both on as the game has them; Longshot de091ae29)
+bool stale_alias_on() { return true; }
+bool target_layers_over_on() { return true; }
 void logf(const char*, ...) {}
 
 #include OBSOLETE   // (finalized_obsolete, as the source has it)

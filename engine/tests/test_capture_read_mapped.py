@@ -62,7 +62,8 @@ struct Host {
         return true;
     }
 } api, *host = &api;
-std::mutex pools_mu;
+using SrwMutex = std::mutex;   // (the source's slim lock; the fixture's stand-in)
+SrwMutex pools_mu;
 std::atomic<bool> captures_seen{true};
 std::atomic<uint64_t> cap_view_gen{1};
 static bool capture_on() { return true; }

@@ -185,6 +185,11 @@ static int reserve_guest(void) {
        runtime hands memory out (hos_commit) or on first touch */
     void hos_commit_init(void);
     hos_commit_init();
+#if defined(A64_WRITE_TRACK)
+    /* (HOS_GUEST_LARGE=1, hos_guestlarge.c: parts of the window in large pages when the account holds the right; 0 and one
+       line when not, and the window is reserved as below, as without the option) */
+    if (hos_gl_wanted() && hos_gl_reserve(GUEST_SPACE)) return 1;
+#endif
     int hos_reserve_guest_pages(int write_watch);   /* (mkw_glue.c: HOS_GUEST_PAGES=1, the heap and regions over a placeholder) */
     if (hos_reserve_guest_pages(watch != 0)) return 1;
     return VirtualAlloc((void *)A64_HOST_BASE, GUEST_SPACE, MEM_RESERVE | watch, PAGE_NOACCESS) == (void *)A64_HOST_BASE;
@@ -206,6 +211,7 @@ static int reserve_guest(void) {
         int usable = 0;
         {
             const int u = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+            const int oe = errno;   /* (issue 166) why it failed, for the line below */
             if (u >= 0) {
                 close(u);
                 /* (issue 1135) usable whatever size_limit_mb says: the renderer reads the limit itself and takes udmabuf's
@@ -218,9 +224,17 @@ static int reserve_guest(void) {
                     hos_log("mem: udmabuf's size_limit_mb cannot be read (in a container?): its default, 64 MB, assumed");
                 usable = 1;
             }
-            if (!usable && !e)
-                hos_log("mem: guest memory stays host-pointer imports for the GPU (slow submissions on AMD): "
-                        "/dev/udmabuf cannot be opened");
+            if (!usable && !e) {
+                /* (issue 166) the reason and its fix on the line itself: on a stock distro the device is root:kvm 0660 and
+                   no player is in the kvm group, and "cannot be opened" alone gives them nothing to act on. The renderer
+                   names the same causes (gpu/vk/vk_memory.cpp import_dma_buf); this is the host's own summary line */
+                const char *why = oe == ENOENT
+                        ? "/dev/udmabuf is missing: the udmabuf kernel module is not loaded (sudo modprobe udmabuf)"
+                        : (oe == EACCES || oe == EPERM)
+                          ? "/dev/udmabuf is not open to this user (sudo usermod -aG kvm $USER, then log out and back in)"
+                          : "/dev/udmabuf cannot be opened";
+                hos_log("mem: guest memory stays host-pointer imports for the GPU (slow submissions on AMD): %s", why);
+            }
         }
         /* RX_VK_NO_DMABUF (set: the renderer makes no dma-bufs, gpu/vk/vk_memory.cpp import_dma_buf): anonymous memory, so
            its pools can be the host-pointer imports that switch asks for. Over the memfd they were no imports at all, every
@@ -812,6 +826,29 @@ static void driver_env_choose(void) {
         unsetenv("RADV_FORCE_VRS_CONFIG_FILE");
     }
     fprintf(stderr, "%s\n", driver_env_said);
+}
+/* (Linux, an AMD card) RADV_PERFTEST=nosam before anything loads Vulkan. With resizable BAR RADV puts its command streams and
+   upload buffers in VRAM ("SAM"), and the replay thread writes every frame's commands there across PCIe. On an RX 9070 XT with
+   resizable BAR on, suite cl42: the replay thread 5.65 -> 5.37 ms a frame in Kokiri Forest (127.9 -> 131.2 fps) and 7.34 ->
+   6.90 ms in Zora's Domain (116.0 -> 119.3 fps), 4 rounds of 4 each. Set only when RADV_PERFTEST is unset: a value the
+   user gave is kept as it is. RX_VK_RADV_SAM=1 leaves RADV's own choice. Decided in main() beside driver_env_choose (the
+   setenv is safe only while this is the one thread); the note goes to stderr now and to the game's log once it is open */
+static char radv_sam_said[256];
+static void radv_sam_choose(void) {
+    if (!hos_drm_has_amdgpu("/sys/class/drm")) return;
+    const char *keep = getenv("RX_VK_RADV_SAM");
+    const char *user = getenv("RADV_PERFTEST");
+    if (keep && !strcmp(keep, "1"))
+        snprintf(radv_sam_said, sizeof radv_sam_said,
+                 "env: RADV's command streams left where RADV puts them (RX_VK_RADV_SAM=1)");
+    else if (user && *user)
+        snprintf(radv_sam_said, sizeof radv_sam_said, "env: RADV_PERFTEST=%.120s left as the user set it", user);
+    else {
+        setenv("RADV_PERFTEST", "nosam", 1);
+        snprintf(radv_sam_said, sizeof radv_sam_said,
+                 "env: RADV_PERFTEST=nosam: RADV's command streams in system memory, not VRAM (RX_VK_RADV_SAM=1: RADV's choice)");
+    }
+    fprintf(stderr, "%s\n", radv_sam_said);
 }
 #endif
 
@@ -2248,6 +2285,7 @@ static int game_main(int argc, char **argv) {
     if (submit_thread_note[0])   /* (decided in main, before any thread: submit_thread_at_start) */
         hos_log("env: Mesa's submit thread %s", submit_thread_note);
     if (driver_env_said[0]) hos_log("%s", driver_env_said);   /* (decided in main: driver_env_choose) */
+    if (radv_sam_said[0]) hos_log("%s", radv_sam_said);   /* (decided in main: radv_sam_choose) */
 #endif
     hos_env_notes_log();
     /* (heylisten) the window after a crash: a helper that waits for this run to end (host/hos_crash_dialog.c), started before
@@ -2285,6 +2323,10 @@ static int game_main(int argc, char **argv) {
             return 3;
         }
         else if (!image) image = argv[i];
+    }
+    {   /* (RecompLauncher) its data folder ({data}, RECOMPLAUNCHER_DATA) holds what user/ holds, saves in its save/, on every system; --user still wins */
+        const char *data = getenv("RECOMPLAUNCHER_DATA");
+        if (!hos_user_dir && data && *data) hos_user_dir = data;
     }
 #ifdef _WIN32
     {   /* (hookshot) the Discord status (discord_rpc.c), a game run only (a --prepare-shaders run returned above). Linux starts
@@ -2511,6 +2553,7 @@ int main(int argc, char **argv) {
        exception, as for load_hookshot_env's own setenv) */
     submit_thread_at_start();
     driver_env_choose();
+    radv_sam_choose();
 #endif
     game_argc = argc, game_argv = argv;
     int prepare_shaders = 0;

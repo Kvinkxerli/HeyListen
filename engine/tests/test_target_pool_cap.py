@@ -29,7 +29,15 @@ int main() {
     expect(9500, 768);    // (a 12 GB card with other programs open)
     expect(11229, 768);
     expect(23000, 768);   // (a 24 GB card: no more than 768)
-    if (!fails) std::puts("PASS: the render target pool's default bound is a twelfth of the allowance, 256 to 768 MB");
+    // (RECRUN4) the small images' longer wait: only an image of 1 MB or less, only while the small images held are within their bound
+    using mkwvk::target_pool::idle_for;
+    const unsigned long long small = 600ull << 10, big = 4ull << 20;
+    if (idle_for(small, 8, 200, true) != 200) { std::puts("FAIL: a small image waits the small wait"); fails++; }
+    if (idle_for(small, 8, 200, false) != 8) { std::puts("FAIL: a small image over the small bound waits the usual wait"); fails++; }
+    if (idle_for(big, 8, 200, true) != 8) { std::puts("FAIL: a big image waits the usual wait"); fails++; }
+    if (idle_for(1ull << 20, 8, 200, true) != 200 || idle_for((1ull << 20) + 1, 8, 200, true) != 8) { std::puts("FAIL: the small bound is 1 MB"); fails++; }
+    if (idle_for(small, 300, 200, true) != 300) { std::puts("FAIL: the longer of the two waits"); fails++; }
+    if (!fails) std::puts("PASS: the render target pool's default bound is a twelfth of the allowance, 256 to 768 MB; the small images' wait is longer within its bound");
     return fails ? 1 : 0;
 }
 '''

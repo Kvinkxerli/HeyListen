@@ -337,6 +337,7 @@ def texts(cc, src, tmp):
     check(r.returncode == 0 and r.stdout.strip() == "ok", "text_code: %s%s" % (r.stdout, r.stderr))
 
 BOXES = r"""
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -344,6 +345,10 @@ typedef long LONG;
 typedef int SRWLOCK;
 #define SRWLOCK_INIT 0
 #define HOS_PROMPT_N 6
+#define MEM_COMMIT 0x1000
+#define PAGE_GUARD 0x100
+#define PAGE_NOACCESS 0x1
+typedef struct { void *BaseAddress; size_t RegionSize; unsigned State, Protect; } MEMORY_BASIC_INFORMATION;
 #define BINDS 32
 static LONG InterlockedIncrement(volatile LONG *p) { return ++*p; }
 static int64_t now_ns;
@@ -351,10 +356,19 @@ static int64_t hos_now_ns(void) { return now_ns; }
 static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
 static int logs;
-static void hos_log(const char *fmt, ...) { (void)fmt; logs++; }
+static char last_log[512];
+static void hos_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vsnprintf(last_log, sizeof last_log, fmt, ap); va_end(ap); logs++; }
 enum { WINDOW = 1 << 20 };
-static uint8_t window[WINDOW];   /* (guest addresses: offsets into it, from 0x1000) */
-static void *hos_guest_range(uint64_t a, uint64_t n) { return a >= 0x1000 && a < WINDOW && n <= WINDOW - a ? window + a : NULL; }
+static uint8_t window[WINDOW];   /* (guest addresses: offsets into it; the first page is in the window but not committed, as the real one's) */
+static void *hos_guest_range(uint64_t a, uint64_t n) { return a < WINDOW && n <= WINDOW - a ? window + a : NULL; }
+static size_t VirtualQuery(const void *p, MEMORY_BASIC_INFORMATION *m, size_t n) {
+    (void)n;
+    const size_t at = (size_t)((const uint8_t *)p - window), page = at & ~(size_t)4095;
+    m->BaseAddress = window + page;
+    m->State = page >= 0x1000 ? MEM_COMMIT : 0x10000, m->Protect = 4;
+    m->RegionSize = page >= 0x1000 ? WINDOW - page : 4096;
+    return sizeof *m;
+}
 static volatile LONG font_changes, text_seen, text_with_codes, text_rewritten, text_codes_told;
 static int live_face_now = 2, live_bind_now[BINDS];
 static int text_code(unsigned c, int face, const int *bind) { (void)face; (void)bind; return c == 0xE040 ? 0xF123 : c == 0xF123 ? 0xE040 : -1; }
@@ -431,6 +445,24 @@ int main(void) {
         text_rewrite(0x10000 + (uint64_t)i * 0x200);
     }
     CHECK(seen_n == BOXES);
+    /* (CRASH0412) a box the game freed: its status field is a small number now (0x416: no page there). The polls (boxes_dump, boxes_rewrite)
+       read it with guest_peek and find nothing; they read through it before (11 reports of v0.4.4, hos_prompts_live+0x395 and +0x352) */
+    memset(window + 0x400, 0xAA, 0x40);
+    CHECK(guest_peek(0x416, 8) == NULL && guest_peek(0xff8, 16) == NULL && guest_peek(0x1000, 16) == window + 0x1000);   /* (a range over the edge of a page that is not there too) */
+    CHECK(guest_peek(WINDOW - 8, 16) == NULL && guest_plain(0x416, 8) != NULL);
+    seen_n = 1;
+    seen_box[0].box = 0x2000, seen_box[0].status = 0x416, seen_box[0].vtable = 0;
+    make(0x2000, 0x3000, 0x4000, "Back î", 8);
+    *(uint64_t *)(window + 0x2000 + 8) = 0x416;   /* (the status pointer, garbage now) */
+    CHECK(box_text_at(guest_peek, 0x2000, &(uint64_t){0}, &(uint32_t){0}) != NULL);   /* (a box whose text is there is read) */
+    mark_box_at(guest_peek, 0x2000, 0x20000);
+    CHECK(window[0x416] == 0xAA && window[0x41a] == 0xAA);   /* (nothing written through the garbage) */
+    *(uint64_t *)(window + 0x2000 + 0xf0) = 0x418;   /* (the text pointer garbage too) */
+    CHECK(box_text_at(guest_peek, 0x2000, &(uint64_t){0}, &(uint32_t){0}) == NULL);
+    CHECK(box_rewrite_at(guest_peek, 0x2000, 0) == 0);
+    last_log[0] = 0;
+    boxes_dump();
+    CHECK(strstr(last_log, "status 0 of 0") != NULL && strstr(last_log, "aaaaaaaa") == NULL);   /* (the stale pointer's bytes not read) */
     puts("ok");
     return 0;
 }

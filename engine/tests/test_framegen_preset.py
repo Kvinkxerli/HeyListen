@@ -44,6 +44,9 @@ FIXTURE = r"""
 Options opts;
 /* TABS */
 /* ROW */
+#include <string>
+#include <vector>
+std::vector<std::string> screen_names;   // (the Screen row's monitors, which set_row reads: none here)
 int saves = 0;
 void save() { ++saves; }
 void apply_pad_layout(int) {}

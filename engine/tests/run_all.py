@@ -122,6 +122,7 @@ ARGS = {
     "tests/test_capture_past_end.py": ["--cxx", "{cxx}"],
     "tests/test_target_pool_cap.py": ["--cxx", "{cxx}"],
     "tests/test_present_mode.py": ["--cxx", "{cxx}"],
+    "tests/test_display_mode.py": ["--cxx", "{cxx}"],
     "tests/test_shadow_fast.py": ["--cxx", "{cxx}"],
     "tests/test_wb_shadow_sync.py": ["--cxx", "{cxx}"],
     "tests/test_collect_fast.py": ["--cc", "{cxx}"],
@@ -177,6 +178,7 @@ ARGS = {
     "tests/test_input_options.py": ["--cc", "gcc", "--cxx", "g++"],
     "tests/test_movie_frame_count.py": ["--cc", "gcc"],
     "tests/test_high_fps_fixes.py": ["--cc", "gcc"],
+    "tests/test_cloth_gate.py": ["--cc", "gcc"],
     "tests/test_frame_whole.py": ["--cc", "gcc"],
     "tests/test_web_floor_steps.py": ["--cc", "gcc"],
     "tests/test_scarecrow_timing.py": ["--cc", "gcc"],
@@ -285,6 +287,8 @@ ARGS = {
     "nx2/test_coop_spirv.py": ["--headers", "{spirv_headers}", "--spirv-val", "{spirv_val}"],
     "nx2/test_spirv_struct_identity.py": ["--headers", "{spirv_headers}", "--spirv-val", "{spirv_val}"],
     "tests/test_astc_bc_policy.py": ["--cxx", "g++"],
+    "tests/test_astc_opaque.py": ["--cxx", "{cxx}"],
+    "tests/test_astc_kinds_file.py": ["--cxx", "{cxx}"],
     "tests/test_pseudo_fold_semantics.py": ["--cxx", "{cxx}"],
     "tests/test_dce_convergent_ops.py": ["--cxx", "{cxx}"],
     "tests/test_tex_low.py": ["--cxx", "{cxx}"],
@@ -443,6 +447,10 @@ def cpp_checks(tools, timeout):
     out.append((regmap, build_and_run(regmap, ["-O1", "-Wno-everything", "-I" + eden, "-I" + compat], [])))
     ldsm = "gpu/vk/tests/ldsm_address_test.cpp"   # (LDSM's row addresses kept apart from its shuffles' registers)
     out.append((ldsm, build_and_run(ldsm, ["-O1", "-Wno-everything", "-I" + eden, "-I" + compat], [])))
+    gp32 = "gpu/vk/tests/guest_page_fast32_test.cpp"   # (RX_VK_GP_FAST32: the 32-bit page lookup against the 64-bit form)
+    out.append((gp32, build_and_run(gp32, ["-O1", "-Wall", "-Wextra", "-Werror"], [])))
+    cw = "gpu/vk/tests/wb_cpu_words_set_test.cpp"   # (RX_VK_WB_CPU_WORDS_FAST: the page bitset against a std::set)
+    out.append((cw, build_and_run(cw, ["-O1", "-Wall", "-Wextra", "-Werror"], [])))
     return out, ([] if cxx else ["a C++ compiler"])
 
 
