@@ -534,7 +534,14 @@ static DWORD WINAPI cold_main(void *unused) {
     (void)unused;
     {
         const char *lm = getenv("HL_MEM_COLD_LOWMEM");
-        if (lm && lm[0]) lowmem_mb = (uint64_t)atoll(lm);
+        if (lm && lm[0]) {
+            lowmem_mb = (uint64_t)atoll(lm);
+        } else {
+            MEMORYSTATUSEX tms;
+            memset(&tms, 0, sizeof tms);
+            tms.dwLength = sizeof tms;
+            if (GlobalMemoryStatusEx(&tms) && tms.ullTotalPhys <= (18ULL << 30)) lowmem_mb = 1536;
+        }
         /* (STUT3, HL_MEM_COLD_LOW_MB=<MB>, default 4096; HL_MEM_COLD_HIGH_MB=<MB>, default 6144) the pass, pools and heaps, runs only
            while the PC is short of RAM: it starts when the available RAM falls under the LOW line and stops once it is back at the
            HIGH line (never under LOW). HL_MEM_COLD_LOW_MB=0: whatever the free RAM, as before. On the PC 3050 (32 GB, 4.4 GB free at

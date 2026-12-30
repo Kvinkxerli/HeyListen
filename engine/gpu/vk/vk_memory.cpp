@@ -6878,7 +6878,7 @@ bool presync_stats_on() {
 bool msync_fast_on() {
     // (TICK-060) on by default where the chunk diff is on (links of 8 GB/s or less: PC 3050's confirm, with RX_VK_LATE_DEFER and
     // RX_VK_CAPTURE_HASH); elsewhere off as TICK-056 left it. RX_VK_MSYNC_FAST=0 / 1: off / on anywhere
-    static const bool v = getenv("RX_VK_MSYNC_FAST") ? atoi(getenv("RX_VK_MSYNC_FAST")) != 0 : diff_mode() != 0;
+    static const bool v = getenv("RX_VK_MSYNC_FAST") ? atoi(getenv("RX_VK_MSYNC_FAST")) != 0 : true;
     return v;
 }
 
@@ -9614,7 +9614,7 @@ bool shadow_room(uint64_t n) {   // (the shadows' budget, and VRAM 85% full at m
     static const uint64_t cap = [] {
         if (const char* e = getenv("RX_VK_WB_SHADOW_MB")) return (uint64_t)atoll(e) << 20;
         uint64_t used = 0, allowed = 0;
-        if (vram_usage(&used, &allowed) && allowed && allowed <= (4ull << 30) + (512ull << 20)) return (uint64_t)96 << 20;
+        if (vram_usage(&used, &allowed) && allowed && allowed <= (4ull << 30) + (512ull << 20)) return (uint64_t)208 << 20;
         const uint64_t eighth = vram_usage(&used, &allowed) && allowed ? allowed / 8 : (uint64_t)512 << 20;   // (unsigned long on Linux)
         // (an integrated GPU's VRAM is the system's RAM: 512 MB at most there)
         return dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? std::min<uint64_t>(eighth, (uint64_t)512 << 20) : eighth;
@@ -9622,7 +9622,7 @@ bool shadow_room(uint64_t n) {   // (the shadows' budget, and VRAM 85% full at m
     if (shadow_bytes + n > cap) return false;
     uint64_t used = 0, allowed = 0;
     if (!(vram_usage(&used, &allowed) && allowed)) return true;
-    const uint64_t pct = allowed <= (4ull << 30) + (512ull << 20) ? 90 : 85;
+    const uint64_t pct = allowed <= (4ull << 30) + (512ull << 20) ? 93 : 85;
     return used + n <= allowed / 100 * pct;
 }
 bool shadow_make(Pool& p) {
@@ -9648,7 +9648,7 @@ void shadows_check_room() {
     static int64_t n;
     if (!shadow_bytes || ++n % 120) return;
     uint64_t used = 0, allowed = 0;
-    const uint64_t line = (vram_usage(&used, &allowed) && allowed && allowed <= (4ull << 30) + (512ull << 20)) ? 94 : 95;
+    const uint64_t line = (vram_usage(&used, &allowed) && allowed && allowed <= (4ull << 30) + (512ull << 20)) ? 96 : 95;
     if (!allowed || used <= allowed / 100 * line) return;
     const uint64_t had = shadow_bytes;
     for (auto& [lo, p] : imported) shadow_free(p);

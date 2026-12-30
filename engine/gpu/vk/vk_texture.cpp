@@ -2041,7 +2041,7 @@ uint64_t bcd_pool_cap() {
         if (GlobalMemoryStatusEx(&ms)) {
             def = (int)texcache::pool_mb_for_ram(ms.ullTotalPhys);
             const uint64_t vram = device_vram_bytes();
-            if (vram && vram <= (4ull << 30) + (768ull << 20) && ms.ullTotalPhys <= (18ull << 30)) def = std::min(def, 192);
+            if (vram && vram <= (4ull << 30) + (768ull << 20) && ms.ullTotalPhys <= (18ull << 30)) def = std::min(def, 96);
         }
 #else
         def = 512;
@@ -2216,7 +2216,7 @@ void bcc_free_done(uint64_t completed) {
                 }
             }
             // (TEXCACHE) RX_VK_BC_DISK_POOL_MS=<ms> (60000 by default): blocks read ahead and not taken within it go
-            static const uint64_t keep = getenv("RX_VK_BC_DISK_POOL_MS") ? (uint64_t)std::max(1000, atoi(getenv("RX_VK_BC_DISK_POOL_MS"))) : 60000;
+            static const uint64_t keep = getenv("RX_VK_BC_DISK_POOL_MS") ? (uint64_t)std::max(1000, atoi(getenv("RX_VK_BC_DISK_POOL_MS"))) : 15000;
             const uint64_t now_ms = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
                                         std::chrono::steady_clock::now().time_since_epoch()).count();
             if (frame_no % 60 == 0)
