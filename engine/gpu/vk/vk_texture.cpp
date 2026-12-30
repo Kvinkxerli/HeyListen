@@ -3816,7 +3816,14 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         // coordinates sees the same map at up to bucket / 2 texels more or fewer a side
         static const uint32_t bucket = [] {
             const char* e = getenv("RX_VK_DEPTH_BUCKET");
-            const uint32_t v = e ? (uint32_t)std::clamp(atoi(e), 0, 1024) : 0u;
+            uint32_t v = 0u;
+            if (e) {
+                v = (uint32_t)std::clamp(atoi(e), 0, 1024);
+            } else {
+                const uint64_t vram = device_vram_bytes();
+                if (dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && vram && vram <= (4608ull << 20))
+                    v = 128u;
+            }
             if (v) logf("vk: sliding depth-only targets made at multiples of %u texels (RX_VK_DEPTH_BUCKET)", v);
             return v;
         }();

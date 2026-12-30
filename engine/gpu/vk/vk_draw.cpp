@@ -6637,16 +6637,16 @@ int shadow_rate_count() {
     static const int r = [] {
         if (const char* e = getenv("RX_VK_SHADOW_RATE")) return std::clamp(atoi(e), 0, 16);
         const uint64_t vram = device_vram_bytes();
-        const int def = (vram && vram <= (4ull << 30) + (768ull << 20)) ? 2 : 0;
+        const int def = (vram && vram <= (4ull << 30) + (768ull << 20)) ? 3 : 0;
         if (def > 1)
-            logf("vk: large square depth-only shadow maps (>=1024px) rendered every %d frames (RX_VK_SHADOW_RATE=0: every frame)", def);
+            logf("vk: large square depth-only shadow maps (>=768px) rendered every %d frames (RX_VK_SHADOW_RATE=0: every frame)", def);
         return def;
     }();
     return r;
 }
 bool shadow_rate_skip(const Targets& at) {
     const int rate = shadow_rate_count();
-    if (rate <= 1 || dump_on() || at.n != 0 || !at.depth || at.width < 1024 || at.width != at.height) return false;
+    if (rate <= 1 || dump_on() || at.n != 0 || !at.depth || at.width < 768 || at.width != at.height) return false;
     const uint64_t f = texture_frame_no();
     if (f < 180) return false;
     const uint64_t phase = ((uint64_t)at.depth->id ^ (uint64_t)at.depth_layer);

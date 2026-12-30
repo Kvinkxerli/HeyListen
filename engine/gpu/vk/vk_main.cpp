@@ -735,7 +735,7 @@ bool create_device() {
     // for single frames (the black flashes); with it, neither in A/B runs at the same GPU time. Lichii's OoT branch keeps it on too.
     // The 'Robust buffers' row of hookshot_options.ini chooses (0 Auto: on, on every vendor; 1 Off; 2 On); RX_VK_ROBUST=0 or 1
     // over it. Off is null descriptors only: some NVIDIA cards ran slower with it on, issues 394, 418, 419)
-    static const bool robust = []() -> bool {
+    static const bool robust = [&]() -> bool {
         if (const char* e = getenv("RX_VK_ROBUST")) return atoi(e) != 0;
         char exe[MAX_PATH];
         const DWORD n = game_module_path(exe, MAX_PATH);   // (the game folder, not bin beside the launcher: vk_paths.h)
@@ -751,7 +751,16 @@ bool create_device() {
                 }
             fclose(f);   // (once: the PR closed it twice when the row said Auto)
         }
-        return v != 1;   // (Auto and On: on)
+        if (v == 1) return false;
+        if (v == 2) return true;
+        // Auto (0): on 4.5 GB or less NVIDIA cards with null descriptors, default off to skip per-load bounds checks.
+        const uint64_t vram = device_vram_bytes();
+        if (dev.props.vendorID == 0x10de && vram && vram <= (4ull << 30) + (768ull << 20) && robust2.nullDescriptor) {
+            logf("vk: robust buffer access auto-disabled on small NVIDIA card (%llu MB VRAM; robust_buffers=2 or RX_VK_ROBUST=1: on)",
+                 (unsigned long long)(vram >> 20));
+            return false;
+        }
+        return true;   // (Auto on other cards: on)
     }();
     const bool robust_ok = robust && robust2.robustBufferAccess2 && f.features.robustBufferAccess;
     robust2.robustBufferAccess2 = robust_ok ? VK_TRUE : VK_FALSE;
